@@ -1808,11 +1808,11 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const latestDraftOrder = React.useMemo(() => sortedOrders.find((item) => item.status === 'DRAFT') || null, [sortedOrders]);
   const selectedInvoiceIdentifier = invoicePollingEnabled && selectedOrder?.guid === selectedGuid
     ? getClientOrderInvoiceIdentifier(selectedOrder)?.toLowerCase() : null;
-  const pendingInvoiceIdentifiersKey = Array.from(new Set(sortedOrders
+  const pendingInvoiceIdentifiersKey = React.useMemo(() => Array.from(new Set(sortedOrders
     .filter(order => hasPendingClientOrderInvoice(order))
     .map(order => getClientOrderInvoiceIdentifier(order))
     .filter((identifier): identifier is string => !!identifier && identifier.toLowerCase() !== selectedInvoiceIdentifier)))
-    .sort().join('\n');
+    .sort().join('\n'), [sortedOrders, selectedInvoiceIdentifier]);
   const pendingInvoiceIdentifiers = React.useMemo(() => pendingInvoiceIdentifiersKey ? pendingInvoiceIdentifiersKey.split('\n') : [], [pendingInvoiceIdentifiersKey]);
 
   const hasQueuedOrders = React.useMemo(

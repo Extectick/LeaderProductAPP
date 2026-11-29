@@ -1,3 +1,4 @@
+import * as invoiceHelpers from '../src/features/clientOrders/lib/clientOrderInvoices';
 import { DraftProductSelection, draftSelectionKey } from '../src/features/clientOrders/lib/draftProductSelection';
 import { API_BASE_URL } from '../utils/config';
 import {ONEC_CONNECTION_UNAVAILABLE_MESSAGE, SERVER_CONNECTION_UNAVAILABLE_MESSAGE} from '@/src/shared/errors/userErrorMessage';
@@ -555,6 +556,29 @@ describe('useClientOrdersWorkspace', () => {
       },
     };
   }
+
+  it('checks pending invoices when the order list changes and reuses the result for twenty quantity edits', async () => {
+    const items = Array.from({length: 500}, (_, i) => queuedOrder(0, {
+      guid: 'invoice-scan-' + i, status: 'CONFIRMED', syncState: 'SYNCED',
+    }));
+    jest.mocked(getClientOrders).mockResolvedValue({items, meta: {total: 500, limit: 500, offset: 0}} as any);
+    const scan = jest.spyOn(invoiceHelpers, 'hasPendingClientOrderInvoice');
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => { await harness.current.refreshOrders(); });
+      const scanned = () => scan.mock.calls.filter(([item]) => item?.guid?.startsWith('invoice-scan-')).length;
+      expect(scanned()).toBeGreaterThanOrEqual(500);
+      scan.mockClear();
+      for (let i = 0; i < 20; i++) {
+        await act(async () => { harness.current.changePickerQuantity({guid: 'test-product', name: 'Product', basePrice: 10}, {delta: 1}); });
+      }
+      expect(harness.current.draft.items[0]?.quantity).toBe('20');
+      expect(scanned()).toBe(0);
+    } finally {
+      await act(async () => harness.renderer.unmount());
+      scan.mockRestore();
+    }
+  });
 
   it('shows a new cancellation refusal once without putting it on the document or list', async () => {
     const service = jest.requireMock('@/utils/clientOrdersService');

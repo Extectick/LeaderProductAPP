@@ -98,6 +98,7 @@ import { getClientOrderItems } from './lib/orderItems';
 import { DraftProductSelection, draftSelectionKey, remainingSelection } from './lib/draftProductSelection';
 import { API_BASE_URL } from '@/utils/config';
 import { ProductPickerSnapshot } from './lib/productPickerSnapshot';
+import { hasProductImage, useProductImageRefreshCandidates } from './lib/useProductImageRefreshCandidates';
 import { indexPickerBaseQuantities, type ProductQuantityChange } from './lib/productPickerQuantity';
 import { ProductPickerRow, ProductPickerMetrics } from './screen/mobile/ProductPickerRow';
 import { getClientOrderInvoices, getClientOrderProductsBatch, getClientOrderReferenceDetails, requestClientOrderInvoice } from '@/utils/clientOrdersService';
@@ -393,9 +394,6 @@ async function hasCachedProductImage(imageCacheKey?: string | null, imageUri?: s
     }
   }
   return false;
-}
-function hasProductImage(item: any) {
-  return getProductGalleryImages(item).length > 0;
 }
 function productImagePatchFromSource(source?: Partial<ClientOrderProduct> | null) {
   if (!source || !hasProductImage(source)) return null;
@@ -2411,19 +2409,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.draft.warehouseGuid,
     workspace.searchProducts,
   ]);
-  const productImageRefreshCandidates = React.useMemo(() => {
-    const byGuid = new Map<string, any>();
-    const addCandidate = (item: any, guid?: string | null) => {
-      const productGuid = guid || item?.guid || item?.productGuid || null;
-      if (!productGuid || hasProductImage(item) || byGuid.has(productGuid)) return;
-      byGuid.set(productGuid, item);
-    };
-    if (pickerKind === 'product') pickerItems.forEach((item) => addCandidate(item, item.guid));
-    itemsSearchResults.forEach((item) => addCandidate(item, item.guid));
-    if (pendingProductItem) addCandidate(pendingProductItem, pendingProductItem.productGuid);
-    workspace.draft.items.forEach((item: DraftItem) => addCandidate(item, item.productGuid));
-    return [...byGuid.keys()].slice(0, 18);
-  }, [itemsSearchResults, pendingProductItem, pickerItems, pickerKind, workspace.draft.items]);
+  const productImageRefreshCandidates = useProductImageRefreshCandidates(
+    pickerKind === 'product' ? pickerItems : null, itemsSearchResults, pendingProductItem, workspace.draft.items);
   const productImageRefreshSignature = productImageRefreshCandidates.join('|');
   React.useEffect(() => {
     if (!productImageRefreshCandidates.length || !workspace.draft.counterpartyGuid) return undefined;
