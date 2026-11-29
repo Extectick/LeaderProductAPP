@@ -1,5 +1,6 @@
 // app/(main)/_layout.tsx
 import Navigation from '@/components/Navigation/Navigation';
+import { alertEmployeeId, adminAlertPushMatches } from '@/src/features/admin/adminAlertPush';
 import { AuthContext } from '@/context/AuthContext';
 import { useAppealUpdates } from '@/hooks/useAppealUpdates';
 import { useNotify } from '@/components/NotificationHost';
@@ -20,6 +21,7 @@ import { AppState, StyleSheet, View } from 'react-native';
 
 function AppealsNotificationsBridge() {
   const auth = useContext(AuthContext);
+  const activeEmployeeId = alertEmployeeId(auth?.profile);
   const startupNavigationPending=useContext(StartupNavigationContext);
   const router = useRouter();
   const pathname = usePathname();
@@ -61,6 +63,10 @@ function AppealsNotificationsBridge() {
       if(!alive||target?.recipientUserId!==undefined&&target.recipientUserId!==Number(auth?.profile?.id))return false;
       router.push(helpPushNavigationTarget({ ...target, ticketId }) as any);
       return true;
+    }, recipientUserId => {
+      if (!alive || !adminAlertPushMatches(recipientUserId, activeEmployeeId)) return false;
+      router.navigate('/admin/alerts');
+      return true;
     })
       .then((cb) => {
         if(!alive)cb();else cleanup = cb;
@@ -71,7 +77,7 @@ function AppealsNotificationsBridge() {
     return () => {
       alive=false;cleanup?.();
     };
-  }, [auth?.isAuthenticated, auth?.profile?.id,router,startupNavigationPending]);
+  }, [auth?.isAuthenticated, auth?.profile?.id, activeEmployeeId, router, startupNavigationPending]);
 
   const rememberShown = useCallback((key: string) => {
     if (!key) return false;
