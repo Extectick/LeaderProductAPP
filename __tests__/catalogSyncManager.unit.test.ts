@@ -41,7 +41,10 @@ it('replays page progress to a joining caller and reports 100% only after the SQ
   api.fetchCatalogSnapshotPage
     .mockResolvedValueOnce({ epoch: 'new', schemaVersion: 1, snapshotRevision: '2', items: [{}, {}], hasMore: true, nextCursor: 'next' })
     .mockImplementationOnce(() => new Promise((resolve) => { nextPage = resolve; }));
-  db.replaceCatalog.mockImplementationOnce(() => new Promise((resolve) => { commit = resolve; }));
+  db.replaceCatalog.mockImplementationOnce(async ({ products }: { products: AsyncIterable<unknown[]> }) => {
+    for await (const _page of products) { /* The database stages each page before requesting the next. */ }
+    return new Promise((resolve) => { commit = resolve; });
+  });
   const first = jest.fn();
   const second = jest.fn();
   const background = syncProductCatalog({ onProgress: first });
@@ -79,4 +82,48 @@ it('counts actual catalog delta rows instead of global revision numbers', async 
   expect(await syncProductCatalog({ force: true, onProgress: progress })).toBe(true);
   expect(progress).toHaveBeenCalledWith(expect.objectContaining({ itemsLoaded: 2, itemsTotal: null }));
   expect(progress).toHaveBeenLastCalledWith({ progress: 1, updating: true, itemsLoaded: 3, itemsTotal: 3 });
+});
+
+it('skips SQLite and the manifest on repeated searches after a successful check but retries failures', async () => {
+  jest.resetModules();
+  const api = require('../src/features/productCatalog/api/catalogApi');
+  const db = require('../src/features/productCatalog/data/catalogDatabase');
+  const { syncProductCatalog } = require('../src/features/productCatalog/sync/catalogSyncManager');
+  db.readCatalogMeta.mockResolvedValue({ epoch: 'e', schemaVersion: 1, productCount: 10, revision: '10' });
+  api.fetchCatalogManifest.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+    epoch: 'e', schemaVersion: 1, productCount: 10, revision: '10',
+  });
+  expect(await syncProductCatalog({ silent: true })).toBe(false);
+  expect(await syncProductCatalog()).toBe(true);
+  for (let i = 0; i < 20; i++) await syncProductCatalog();
+  expect(db.readCatalogMeta).toHaveBeenCalledTimes(2);
+  expect(api.fetchCatalogManifest).toHaveBeenCalledTimes(2);
+  await syncProductCatalog({ force: true });
+  expect(api.fetchCatalogManifest).toHaveBeenCalledTimes(3);
+});
+
+it('checks the manifest again for a new login and rejects a late response for the old login', async () => {
+  jest.resetModules();
+  const api = require('../src/features/productCatalog/api/catalogApi');
+  const db = require('../src/features/productCatalog/data/catalogDatabase');
+  const { resetOwnProfileSession } = require('../src/features/profile/model/ownProfileCache');
+  const { syncProductCatalog } = require('../src/features/productCatalog/sync/catalogSyncManager');
+  const meta = { epoch: 'shared', revision: '1', schemaVersion: 1, productCount: 1 };
+  db.readCatalogMeta.mockResolvedValue(meta);
+  api.fetchCatalogManifest.mockResolvedValue(meta);
+  await expect(syncProductCatalog()).resolves.toBe(true);
+  resetOwnProfileSession();
+  let reply!: (value: unknown) => void;
+  api.fetchCatalogManifest.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  const old = syncProductCatalog({ silent: true });
+  for (let i = 0; i < 24; i++) await Promise.resolve();
+  expect(api.fetchCatalogManifest).toHaveBeenCalledTimes(2);
+  resetOwnProfileSession();
+  const current = syncProductCatalog();
+  reply({ ...meta, epoch: 'old-login' });
+  expect(await old).toBe(false);
+  expect(await current).toBe(true);
+  expect(api.fetchCatalogManifest).toHaveBeenCalledTimes(3);
+  expect(db.replaceCatalog).not.toHaveBeenCalled();
+  expect(db.applyCatalogChanges).not.toHaveBeenCalled();
 });

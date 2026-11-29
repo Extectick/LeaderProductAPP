@@ -1,3 +1,5 @@
+import { API_BASE_URL } from '@/utils/config';
+import { draftSelectionKey, DraftProductSelection } from './lib/draftProductSelection';
 import type { PendingLineInputReader } from './lib/pendingLineInput';
 import { OrderScreenFailed } from './screen/orderErrorRecovery';
 import {orderConnectionReadUpdate} from './lib/orderConnectionStatus';
@@ -149,6 +151,7 @@ type DiscardConfirmContext = {
   blockingMessage: string | null;
 };
 type UseClientOrdersWorkspaceOptions = {
+  pickerSelection?: React.RefObject<DraftProductSelection | null>;
   pendingLineInput?: React.RefObject<PendingLineInputReader | null>;
   confirmPriceReview?: (prompt: PriceReviewPrompt) => Promise<PriceReviewChoice | null>;
   notifyCancelDenied?: (message: string) => void;
@@ -1657,6 +1660,9 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     return () => controller.abort();
   }, [beginRead, offlineUserId, ordersPollingEnabled, todayDateKey, todaySummary?.refreshPending, todaySummaryStorageKey]);
 
+  const savedPickerDraft = React.useMemo(() => deviceDraftEntries.find(entry =>
+    entry.clientOrderId === draft.clientOrderId || (!!draft.guid && entry.order.guid === draft.guid))?.payload,
+  [deviceDraftEntries, draft.clientOrderId, draft.guid]);
   const draftMode = !draft.guid;
   const filtersSignature = React.useMemo(() => ordersFilterSignature(filters), [filters]);
   const verificationRequired = !!pendingDetail || !!selectedOrder?.readState?.verificationRequired;
@@ -1802,11 +1808,11 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const latestDraftOrder = React.useMemo(() => sortedOrders.find((item) => item.status === 'DRAFT') || null, [sortedOrders]);
   const selectedInvoiceIdentifier = invoicePollingEnabled && selectedOrder?.guid === selectedGuid
     ? getClientOrderInvoiceIdentifier(selectedOrder)?.toLowerCase() : null;
-  const pendingInvoiceIdentifiersKey = Array.from(new Set(sortedOrders
+  const pendingInvoiceIdentifiersKey = React.useMemo(() => Array.from(new Set(sortedOrders
     .filter(order => hasPendingClientOrderInvoice(order))
     .map(order => getClientOrderInvoiceIdentifier(order))
     .filter((identifier): identifier is string => !!identifier && identifier.toLowerCase() !== selectedInvoiceIdentifier)))
-    .sort().join('\n');
+    .sort().join('\n'), [sortedOrders, selectedInvoiceIdentifier]);
   const pendingInvoiceIdentifiers = React.useMemo(() => pendingInvoiceIdentifiersKey ? pendingInvoiceIdentifiersKey.split('\n') : [], [pendingInvoiceIdentifiersKey]);
 
   const hasQueuedOrders = React.useMemo(
@@ -2024,20 +2030,26 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setAutosaveState('idle');
   }, []);
 
-  const patchDraft = React.useCallback((patch: Partial<DraftOrder> | ((prev: DraftOrder) => DraftOrder)) => {
+  const patchDraft = React.useCallback((
+    patch: Partial<DraftOrder> | ((prev: DraftOrder) => DraftOrder),
+    options?: { reuseIfUnchanged: boolean },
+  ) => {
     if (typeof patch !== 'function') for (const field of DEFAULT_SUGGESTION_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(patch, field)) defaultsTouchedRef.current.add(field);
     }
     // Keep the defaults merge view current even when a customer change and an
     // immediately resolved cache read share a React batch.
     const currentDraft = defaultsViewRef.current.draft;
-    defaultsViewRef.current.draft = normalizeDraftOrder(typeof patch === 'function' ? patch(currentDraft) : {...currentDraft, ...patch}, currentDraft);
+    const apply = (previous: DraftOrder) => normalizeDraftOrder(
+      typeof patch === 'function' ? patch(previous) : { ...previous, ...patch }, previous,
+    );
+    const prepared = apply(currentDraft);
+    defaultsViewRef.current.draft = prepared;
     const editVersion = ++draftEditVersionRef.current;
     dirtyRef.current = true;
-    setDraft((prev) => normalizeDraftOrder(
-      typeof patch === 'function' ? patch(prev) : { ...prev, ...patch },
-      prev
-    ));
+    // Pure picker edits can share the prepared result. Rebase on React's actual
+    // state if another tap or a background price update has changed it.
+    setDraft(previous => options?.reuseIfUnchanged && previous === currentDraft ? prepared : apply(previous));
     // Commit the version in the same React lane as the draft. A previous autosave
     // closure must never save old quantities as the latest edit during a transition.
     setAppliedDraftEditVersion(editVersion);
@@ -4799,7 +4811,9 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const changePickerQuantity = React.useCallback((product: ClientOrderProduct, change: ProductQuantityChange) => {
     if (readOnly || mutationLocked) return;
     const newItem = buildNewItem(product);
-    patchDraft(previous => ({ ...previous, items: applyProductPickerQuantity(previous.items, product, change, newItem) }));
+    patchDraft(previous => ({
+      ...previous, items: applyProductPickerQuantity(previous.items, product, change, newItem),
+    }), { reuseIfUnchanged: true });
     // The draft ref includes all taps in the current React batch. An explicit edit
     // can retry a line whose first automatic pricing request already finished.
     for (const line of defaultsViewRef.current.draft.items) {
@@ -4819,6 +4833,26 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     queueNewItemPricing(nextItem);
     return nextItem.key;
   }, [draft.items, patchDraft, queueNewItemPricing]);
+
+  const addProducts = React.useCallback((products: ClientOrderProduct[], options: { quantity?: string | number }) => {
+    if (readOnly || mutationLocked) return [];
+    const existing = new Set(defaultsViewRef.current.draft.items.map(item => item.productGuid));
+    const additions: DraftItem[] = [];
+    for (const product of products) {
+      if (existing.has(product.guid)) continue;
+      existing.add(product.guid);
+      additions.push(buildNewItem(product, options));
+    }
+    if (additions.length) {
+      patchDraft(previous => {
+        const current = new Set(previous.items.map(item => item.productGuid));
+        const fresh = additions.filter(item => !current.has(item.productGuid));
+        return fresh.length ? {...previous, items: [...previous.items, ...fresh]} : previous;
+      }, {reuseIfUnchanged: true});
+      additions.forEach(queueNewItemPricing);
+    }
+    return additions.map(item => item.key);
+  }, [mutationLocked, patchDraft, queueNewItemPricing, readOnly]);
 
   const addDraftItem = React.useCallback((draftItem: DraftItem) => {
     const existing = draft.items.find((item) => item.productGuid === draftItem.productGuid);
@@ -4984,6 +5018,17 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setRefreshing(false);
   }, [loadDetail, loadOrders, loadSettings, ordersPollingEnabled, refreshTodaySummary, selectedGuid]);
 
+  const pickerSelection = options.pickerSelection;
+  const assertPickerTransferred = React.useCallback(async (input: DraftOrder) => {
+    const key = draftSelectionKey(API_BASE_URL, offlineUserId, input);
+    if (!key) return;
+    const open = pickerSelection?.current;
+    const selected = open?.owns(key) ? open : new DraftProductSelection(key, AsyncStorage, () => {});
+    const count = await selected.pendingCount(input.items);
+    if (count) throw new Error('В подборе остались товары (' + count + '). Откройте подбор и перенесите их в заказ или очистите подборку.');
+  }, [offlineUserId, pickerSelection]);
+  const editorCanSubmit = React.useRef(canSubmitOrder);
+  editorCanSubmit.current = canSubmitOrder;
   const submitOrder = React.useCallback(async () => {
     addMonitoringBreadcrumb('order.submit_requested');
     if (submitActionInFlightRef.current || foregroundSaveRef.current || deviceDraftSyncingRef.current) return;
@@ -5001,6 +5046,12 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       let revision = draft.revision;
       const editVersion = draftEditVersionRef.current;
       const selectedAtStart = selectedGuidRef.current;
+      if (pickerSelection) {
+        const open = pickerSelection.current;
+        await assertPickerTransferred(draft);
+        if (!open || pickerSelection.current !== open || activeOfflineUserRef.current !== offlineUserId || !editorCanSubmit.current
+          || editVersion !== draftEditVersionRef.current || selectedGuidRef.current !== selectedAtStart) return;
+      }
       const deviceEntry = findDeviceDraftEntry(targetGuid, draft.clientOrderId);
       if (deviceEntry && await reconcileDeviceDraft(deviceEntry)) return;
       if (editVersion !== draftEditVersionRef.current || selectedAtStart !== selectedGuidRef.current) return;
@@ -5043,7 +5094,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       submitActionInFlightRef.current = false;
       setSubmitting(false);
     }
-  }, [applyOrderDetail, applySavedOrderToList, canSubmitOrder, dirty, draft.clientOrderId, draft.guid, draft.revision, findDeviceDraftEntry, loadOrders, mergeServerRevisionIntoOpenDraft, saveDraft, selectedGuid, selectedOrder, selectedOrderQueued, offlineUserId, requestPriceReview, serverStatus.isReachable, validation.blockingMessage, reconcileDeviceDraft]);
+  }, [assertPickerTransferred, pickerSelection, applyOrderDetail, applySavedOrderToList, canSubmitOrder, dirty, draft.clientOrderId, draft.guid, draft.revision, findDeviceDraftEntry, loadOrders, mergeServerRevisionIntoOpenDraft, saveDraft, selectedGuid, selectedOrder, selectedOrderQueued, offlineUserId, requestPriceReview, serverStatus.isReachable, validation.blockingMessage, reconcileDeviceDraft]);
 
   const submitOrderFromList = React.useCallback(async (target: ClientOrder) => {
     addMonitoringBreadcrumb('order.list_submit_requested');
@@ -5058,6 +5109,15 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       setOrdersError(null);
 
       const deviceEntry = findDeviceDraftEntry(target.guid);
+      if (pickerSelection) {
+        const open = pickerSelection.current;
+        await assertPickerTransferred(orderToDraft(deviceEntry?.order ?? target));
+        const current = ordersRef.current.find(order => order.guid === target.guid);
+        if (activeOfflineUserRef.current !== offlineUserId || pickerSelection.current !== open
+          || (deviceEntry && findDeviceDraftEntry(target.guid) !== deviceEntry)
+          || current?.readState?.verificationRequired || current?.readOnly || current?.hasRealization
+          || (current && current.revision !== targetRevision)) return null;
+      }
       if (deviceEntry) {
         const accepted = await reconcileDeviceDraft(deviceEntry);
         if (accepted) return accepted;
@@ -5142,7 +5202,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       submitActionInFlightRef.current = false;
       setSubmitting(false);
     }
-  }, [applySavedOrderToList, findDeviceDraftEntry, loadOrders, offlineUserId, replaceDeviceDraftEntries, submitting, syncDeviceDrafts, requestPriceReview, reconcileDeviceDraft]);
+  }, [assertPickerTransferred, pickerSelection, applySavedOrderToList, findDeviceDraftEntry, loadOrders, offlineUserId, replaceDeviceDraftEntries, submitting, syncDeviceDrafts, requestPriceReview, reconcileDeviceDraft]);
 
   const unqueueOrder = React.useCallback(async (target?: { guid: string; revision: number }) => {
     let targetGuid = target?.guid || draft.guid || selectedGuid;
@@ -5434,6 +5494,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     hasEditableDocument,
     documentHeaderDefaultsState,
     documentHeaderLoadingState,
+    savedPickerDraft,
     deviceDraftsCount: deviceDraftEntries.length,
     readyDeviceDraftsCount: deviceDraftEntries.filter((entry) => isDeviceDraftReadyForSend(entry)).length,
     queuedDeviceDraftsCount: deviceDraftEntries.filter((entry) => (
@@ -5506,6 +5567,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     changePickerQuantity,
     pendingItemPriceKeys,
     addProduct,
+    addProducts,
     addDraftItem,
     searchCounterparties,
     searchAgreements: searchClientOrderAgreements,

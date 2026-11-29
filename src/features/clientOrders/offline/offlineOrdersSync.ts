@@ -106,7 +106,7 @@ async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevis
       afterRevision: revision,
       untilRevision: remote.revision,
       epoch: remote.epoch,
-      limit: PAGE_SIZE,
+      limit: 100, // A delta page holds the shared SQLite writer through its revision commit.
     });
     if (page.epoch !== remote.epoch || page.schemaVersion !== remote.schemaVersion) {
       throw new Error(`Набор ${remote.entity} изменился во время загрузки`);

@@ -348,7 +348,7 @@ export function getSelectedProducts(selection: ReadonlyMap<string, ClientOrderPr
 }
 
 export function formatProductTransferLabel(count: number) {
-  return `Перенести · ${Math.max(0, count)} поз.`;
+  return `Добавить в заказ · ${Math.max(0, count)}`;
 }
 
 export function transferSelectedProductsToOrder(

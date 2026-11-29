@@ -675,6 +675,108 @@ it('repeatedly updates and searches FTS alongside drafts and survives reopening 
   expect(await db.getFirstAsync('PRAGMA integrity_check')).toEqual({ integrity_check: 'ok' });
 });
 
+it('checkpoints 20 lines between snapshot pages, preserves the old FTS after disconnection and publishes a retry atomically', async () => {
+  const product = (guid: string) => ({ guid, name: guid, revision: '1', isActive: true, packages: [] });
+  const snapshot = { epoch: 'catalog', schemaVersion: 1 };
+  const old = product('Старый');
+  const fresh = Array.from({ length: 120 }, (_, i) => product(`Новый-${i}`));
+  await catalog.replaceCatalog({ ...snapshot, revision: '1', products: [old] });
+  const lines = fresh.slice(0, 20).map((item, i) => ({ productGuid: item.guid, quantity: i + 1 }));
+  const currentDraft = { ...draft, clientRevision: 20, order: { ...draft.order, items: lines }, payload: { items: lines } };
+  async function* interruptedPages() {
+    yield fresh.slice(0, 100);
+    await offline.upsertOfflineDraft('u1', currentDraft);
+    expect((await offline.readOfflineDrafts('u1'))[0].payload.items).toEqual(lines);
+    expect((await catalog.searchCatalogProducts('Старый', 1, 0))?.items).toHaveLength(1);
+    expect((await catalog.searchCatalogProducts('Новый', 1, 0))?.items).toHaveLength(0);
+    throw new Error('disconnected');
+  }
+  await expect(catalog.replaceCatalog({ ...snapshot, revision: '2', products: interruptedPages() })).rejects.toThrow('disconnected');
+  expect(await catalog.readCatalogMeta()).toMatchObject({ revision: '1', productCount: 1 });
+  // Opening a fresh runtime/connection after reconnecting must retain the draft.
+  await db.closeAsync();
+  db = new SQLiteTestDatabase(join(directory, 'catalog.db'));
+  jest.resetModules();
+  require('expo-sqlite').openDatabaseAsync.mockResolvedValue(db);
+  catalog = require('../src/features/productCatalog/data/catalogDatabase');
+  offline = require('../src/features/clientOrders/offline/offlineOrdersDatabase');
+  expect((await offline.readOfflineDrafts('u1'))[0].order.items).toEqual(lines);
+  await expect(catalog.replaceCatalog({ ...snapshot, revision: '2', products: fresh, expectedCount: 121 })).rejects.toThrow('Количество');
+  expect((await catalog.searchCatalogProducts('Старый', 1, 0))?.items).toHaveLength(1);
+  await catalog.replaceCatalog({ ...snapshot, revision: '2', products: fresh, expectedCount: fresh.length });
+  expect(await catalog.readCatalogMeta()).toMatchObject({ revision: '2', productCount: 120 });
+  expect((await catalog.searchCatalogProducts('Старый', 1, 0))?.items).toHaveLength(0);
+  expect((await catalog.searchCatalogProducts('Новый', 1, 0))?.items).toHaveLength(1);
+  expect((await offline.readOfflineDrafts('u1'))[0].payload.items).toEqual(lines);
+});
+
+it('rolls back a publication if logout occurs during native FTS replacement', async () => {
+  const initial = { guid: 'old', name: 'Старый', isActive: true, revision: '1', packages: [] };
+  const scope = { epoch: 'e', schemaVersion: 1 };
+  await catalog.replaceCatalog({ ...scope, revision: '1', products: [initial] });
+  let active = true;
+  const write = db.withExclusiveTransactionAsync.bind(db);
+  const spy = jest.spyOn(db, 'withExclusiveTransactionAsync').mockImplementation(task => write(async tx => {
+    const exec = tx.execAsync.bind(tx);
+    tx.execAsync = async sql => {
+      await exec(sql);
+      if (sql.includes('INSERT INTO catalog_products_fts(guid')) active = false;
+    };
+    await task(tx);
+  }));
+  try {
+    await expect(catalog.replaceCatalog({ ...scope, revision: '2', products: [
+      { ...initial, guid: 'new', name: 'Новый' },
+    ], assertSession: () => { if (!active) throw Error('session ended'); } })).rejects.toThrow('session ended');
+    expect(await catalog.readCatalogMeta()).toMatchObject({ revision: '1', productCount: 1 });
+    expect((await catalog.searchCatalogProducts('Старый', 1, 0))?.items.map(item => item.guid)).toEqual(['old']);
+    expect((await catalog.searchCatalogProducts('Новый', 1, 0))?.items).toEqual([]);
+  } finally { spy.mockRestore(); }
+});
+
+it('allows an order checkpoint inside a single background reference page', async () => {
+  const stage = await offline.beginOfflineEntitySnapshot('u1', 'agreements');
+  const write = db.withExclusiveTransactionAsync.bind(db);
+  let checkpoint: Promise<number> | undefined;
+  const spy = jest.spyOn(db, 'withExclusiveTransactionAsync').mockImplementation(task => write(async tx => {
+    const run = tx.runAsync.bind(tx);
+    tx.runAsync = async (sql, ...params) => {
+      if (!checkpoint && sql.includes('INSERT INTO offline_entities')) {
+        checkpoint = offline.upsertOfflineDraft('u1', draft).then(async () => {
+          const row = await db.getFirstAsync<{ count: number }>(
+            'SELECT COUNT(*) AS count FROM offline_entities WHERE user_id=? AND entity=?', stage, 'agreements');
+          return row?.count ?? 0;
+        });
+      }
+      return run(sql, ...params);
+    };
+    await task(tx);
+  }));
+  try {
+    const items = Array.from({ length: 200 }, (_, i) => ({ guid: String(i), name: `A${i}` }));
+    await offline.appendOfflineEntitySnapshot(stage!, 'agreements', items);
+    expect(await checkpoint).toBeGreaterThan(0);
+    expect(await checkpoint).toBeLessThan(items.length);
+    expect(await offline.readOfflineDrafts('u1')).toEqual([draft]);
+    expect(await offline.readOfflineEntityItems('u1', 'agreements')).toEqual([]);
+  } finally { spy.mockRestore(); }
+});
+
+it('prevents an older snapshot from publishing or discarding a replacement runtime snapshot', async () => {
+  const current = { epoch: 'e', schemaVersion: 1 };
+  const product = { guid: 'fresh', name: 'Новый', isActive: true, revision: '2', packages: [] };
+  async function* oldSnapshot() {
+    yield [{ ...product, guid: 'old' }];
+    await catalog.replaceCatalog({ ...current, revision: '2', products: [product] });
+    yield [{ ...product, guid: 'old2' }];
+  }
+  await expect(catalog.replaceCatalog({ ...current, revision: '1', products: oldSnapshot() })).rejects.toThrow('заменена');
+  expect(await catalog.readCatalogMeta()).toMatchObject({ revision: '2', productCount: 1 });
+  expect((await catalog.searchCatalogProducts('Новый', 10, 0))?.items.map(item => item.guid)).toEqual(['fresh']);
+  await expect(catalog.applyCatalogChanges({ ...current, fromRevision: '1', revision: '3', changes: [] })).rejects.toThrow('версия каталога');
+  expect(await catalog.readCatalogMeta()).toMatchObject({ revision: '2' });
+});
+
 it('rolls back failed catalog/FTS replacement and keeps the previous draft and index', async () => {
   await offline.upsertOfflineDraft('u1', draft);
   const product = { guid: 'p', name: 'Молоко', isActive: true, revision: '1', packages: [] };
@@ -694,6 +796,21 @@ it('rolls back failed catalog/FTS replacement and keeps the previous draft and i
   expect(await offline.readOfflineDrafts('u1')).toEqual([draft]);
 });
 
+it('indexes only the final row for repeated GUIDs in one catalog delta and retains unrelated matches', async () => {
+  const products = ['a', 'b', 'c'].map(guid => ({ guid, name: 'Первый', isActive: true, revision: '1', packages: [] }));
+  const scope = { epoch: 'e', schemaVersion: 1 };
+  await catalog.replaceCatalog({ ...scope, revision: '1', products });
+  const [a,b] = products;
+  await catalog.applyCatalogChanges({ ...scope, fromRevision: '1', revision: '5', changes: [
+    { revision: '2', productGuid: a.guid, operation: 'DELETE', item: null },
+    { revision: '3', productGuid: a.guid, operation: 'UPSERT', item: { ...a, name: 'Новый' } },
+    { revision: '4', productGuid: b.guid, operation: 'UPSERT', item: { ...b, name: 'Новый' } },
+    { revision: '5', productGuid: b.guid, operation: 'DELETE', item: null },
+  ] });
+  expect((await catalog.searchCatalogProducts('Новый', 10, 0))?.items.map(p => p.guid)).toEqual(['a']);
+  expect((await catalog.searchCatalogProducts('Первый', 10, 0))?.items.map(p => p.guid)).toEqual(['c']);
+  expect((await catalog.readCatalogMeta()).productCount).toBe(2);
+});
 it('stores shared delivery addresses for both clients and applies scoped deletes without losing other users', async () => {
   const first = { guid: 'partner:address', counterparty: { guid: 'c1' }, fullAddress: 'Street', comment: '10–18' };
   const second = { ...first, counterparty: { guid: 'c2' } };
