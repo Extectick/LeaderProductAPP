@@ -4,6 +4,7 @@ import { apiClient } from './apiClient';
 import type { OrderGeoEventInput } from './orderGeo';
 import { isNetworkUnavailableError, toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
 import { getCatalogProductsByGuids, scheduleProductCatalogSync, searchCatalogProducts } from '@/src/features/productCatalog';
+import { ownProfileFence, ownProfileSessionMatches } from '@/src/features/profile/model/ownProfileCache';
 import { getServerStatus } from '@/src/shared/network/serverStatus';
 import { refreshPendingProductSearch } from './clientOrdersProductSearchRefresh';
 import {
@@ -1223,9 +1224,11 @@ export async function getClientOrderProductsBatch(payload: {
   warehouseGuid?: string;
   priceTypeGuid?: string;
   receiptPriceAt?: string;
-}, options: { onlineOnly?: boolean } = {}) {
+}, options: { onlineOnly?: boolean; expectedUserId?: number } = {}) {
+  const session = ownProfileFence();
   const productGuids = [...new Set(payload.productGuids)].sort();
   const contextKey = JSON.stringify({
+    session: session.session,
     organizationGuid: payload.organizationGuid || '',
     counterpartyGuid: payload.counterpartyGuid || '',
     agreementGuid: payload.agreementGuid || '',
@@ -1247,7 +1250,7 @@ export async function getClientOrderProductsBatch(payload: {
   if (!missingGuids.length) return productGuids.map((guid) => cachedByGuid.get(guid)!).filter(Boolean);
 
   const requestPayload = { ...payload, productGuids: missingGuids };
-  const key = `POST ${API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH} ${JSON.stringify(requestPayload)}`;
+  const key = `POST ${API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH} ${session.session} ${JSON.stringify(requestPayload)}`;
   let freshItems: ClientOrderProduct[];
   if (!getServerStatus().isReachable) {
     if (options.onlineOnly) throw new Error('Для уточнения цены требуется подключение');
@@ -1261,7 +1264,7 @@ export async function getClientOrderProductsBatch(payload: {
     const loadBatch = async () => {
       const res = await apiClient<typeof requestPayload, { items: ClientOrderProduct[] }>(
         API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH,
-        { method: 'POST', body: requestPayload, timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS }
+        { method: 'POST', body: requestPayload, timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS, expectedUserId: options.expectedUserId }
       );
       if (!res.ok || !res.data) {
         const error = new Error(getErrorMessage('Не удалось обновить цены и остатки товаров', res.message)) as Error & { status?: number };
@@ -1282,6 +1285,9 @@ export async function getClientOrderProductsBatch(payload: {
       organizationGuid: payload.organizationGuid,
     });
   }
+  }
+  if (!ownProfileSessionMatches(session)) {
+    throw Object.assign(new Error('Сеанс изменился во время загрузки данных товаров.'), {name: 'AbortError'});
   }
   for (const item of freshItems) {
     cachedByGuid.set(item.guid, item);

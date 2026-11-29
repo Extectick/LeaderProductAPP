@@ -231,9 +231,14 @@ export async function appendOfflineEntitySnapshot(
 ) {
   const db = await getCatalogDatabase();
   if (!db) return false;
-  await withSQLiteWriteTransaction(db, async (tx) => {
-    for (const item of items) await upsertEntityItem(tx, stagingUserId, entity, item);
-  });
+  // Staged rows are invisible until commit. Yield the shared SQLite writer
+  // between chunks so a draft checkpoint needn't queue behind a whole page.
+  const chunkSize = 50;
+  for (let offset = 0; offset < items.length; offset += chunkSize) {
+    await withSQLiteWriteTransaction(db, async tx => {
+      for (const item of items.slice(offset, offset + chunkSize)) await upsertEntityItem(tx, stagingUserId, entity, item);
+    });
+  }
   return true;
 }
 

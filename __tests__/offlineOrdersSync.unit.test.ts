@@ -115,7 +115,7 @@ it('bounds deltas by the manifest revision and applies tombstones without full d
   const changes = [{ itemKey: 'deleted', operation: 'DELETE', item: null }];
   jest.mocked(api.fetchOfflineChanges).mockResolvedValue({ epoch: 'e', schemaVersion: 1, nextRevision: '2', hasMore: false, changes } as any);
   expect(await syncOfflineOrderData('u1', { force: true })).toBe(true);
-  expect(api.fetchOfflineChanges).toHaveBeenCalledWith('stock', { afterRevision: '1', untilRevision: '2', epoch: 'e', limit: 1000 });
+  expect(api.fetchOfflineChanges).toHaveBeenCalledWith('stock', { afterRevision: '1', untilRevision: '2', epoch: 'e', limit: 100 });
   expect(db.applyOfflineChanges).toHaveBeenCalledWith('u1', expect.objectContaining({ entity: 'stock', revision: '2' }), changes);
   expect(api.fetchOfflineSnapshot).not.toHaveBeenCalled();
 });

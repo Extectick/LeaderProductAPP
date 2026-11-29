@@ -120,8 +120,8 @@ describe('clientOrdersUi', () => {
   });
 
   it('formats product transfer button label', () => {
-    expect(formatProductTransferLabel(1)).toBe('Перенести · 1 поз.');
-    expect(formatProductTransferLabel(5)).toBe('Перенести · 5 поз.');
+    expect(formatProductTransferLabel(1)).toBe('Добавить в заказ · 1');
+    expect(formatProductTransferLabel(5)).toBe('Добавить в заказ · 5');
   });
 
   it('keeps the legacy flat warehouse list when hierarchy fields are absent', () => {

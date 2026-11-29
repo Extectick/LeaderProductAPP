@@ -1,3 +1,5 @@
+import { DraftProductSelection, draftSelectionKey } from '../src/features/clientOrders/lib/draftProductSelection';
+import { API_BASE_URL } from '../utils/config';
 import {ONEC_CONNECTION_UNAVAILABLE_MESSAGE, SERVER_CONNECTION_UNAVAILABLE_MESSAGE} from '@/src/shared/errors/userErrorMessage';
 jest.mock('@/utils/apiClient', () => ({apiClient: jest.fn()}));
 
@@ -222,6 +224,50 @@ describe('useClientOrdersWorkspace', () => {
     } finally {
       await act(async () => harness.renderer.unmount());
     }
+  });
+
+  it('retains twenty distinct picker quantities while a late price response and rapid edits share a batch', async () => {
+    const harness = await editableWorkspace();
+    const products = Array.from({ length: 20 }, (_, index) => ({
+      guid: `picker-${index}`, name: `Product ${index}`, basePrice: null,
+    }));
+    const priced = products.map(product => ({ ...product, basePrice: 175 }));
+    let finishPrices!: (value: typeof priced) => void;
+    const prices = new Promise<typeof priced>(resolve => { finishPrices = resolve; });
+    jest.mocked(getClientOrderProductsBatch).mockReturnValue(prices);
+    try {
+      await act(async () => {
+        for (const product of products) harness.current.changePickerQuantity(product, {delta: 1});
+      });
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+      expect(getClientOrderProductsBatch).toHaveBeenCalledWith(
+        expect.objectContaining({productGuids: products.map(product => product.guid)}), {onlineOnly: true},
+      );
+      await act(async () => {
+        for (const product of products) harness.current.changePickerQuantity(product, {delta: 1});
+        finishPrices(priced);
+        harness.current.changePickerQuantity(products[0], {quantity: 5});
+      });
+      const rows = harness.current.draft.items.filter(line => line.productGuid.startsWith('picker-'));
+      expect(rows.map(line => [line.productGuid, line.quantity, line.basePrice]))
+        .toEqual(products.map((product, index) => [product.guid, index === 0 ? '5' : '2', 175]));
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('transfers a selection of nineteen products as one draft change, preserving the existing quantity and ignoring duplicates', async () => {
+    const harness = await editableWorkspace();
+    const selected = Array.from({length: 19}, (_, index) => ({guid: 'selected-' + index, name: 'Product ' + index, basePrice: 15}));
+    try {
+      await act(async () => {
+        const keys = harness.current.addProducts([{guid: 'product-guid', name: 'Existing'}, ...selected, selected[0]], {quantity: 0});
+        expect(new Set(keys).size).toBe(19);
+      });
+      expect(harness.current.draft.items.map(item => [item.productGuid, item.quantity])).toEqual([
+        ['product-guid', '2'], ...selected.map(product => [product.guid, '0']),
+      ]);
+      await act(async () => { expect(harness.current.addProducts(selected, {quantity: 0})).toEqual([]); });
+      expect(harness.current.draft.items.length).toBe(20);
+    } finally { await act(async () => harness.renderer.unmount()); }
   });
 
   it('prices mobile picker additions and retries an existing missing line after another tap', async () => {
@@ -485,9 +531,10 @@ describe('useClientOrdersWorkspace', () => {
     jest.useRealTimers();
   });
 
-  async function ordersListWorkspace(userId = 1, screenMode: 'orders' | 'editor' = 'orders') {
+  async function ordersListWorkspace(userId = 1, screenMode: 'orders' | 'editor' = 'orders',
+    pickerSelection?: React.RefObject<DraftProductSelection | null>) {
     let current!: ReturnType<typeof useClientOrdersWorkspace>;
-    const Harness = () => { current = useClientOrdersWorkspace({ screenMode }); return null; };
+    const Harness = () => { current = useClientOrdersWorkspace({ screenMode, pickerSelection }); return null; };
     let renderer!: TestRenderer.ReactTestRenderer;
     await act(async () => {
       renderer = TestRenderer.create(React.createElement(AuthContext.Provider, {
@@ -1236,6 +1283,33 @@ describe('useClientOrdersWorkspace', () => {
     ] } };
     return entry;
   }
+
+  it.each(['editor', 'list'] as const)('waits for markers to restore before submitting from %s and blocks partial orders', async action => {
+    const entry = priceEntry();
+    const records = memoryDraftStore([entry]);
+    const pickerSelection: React.RefObject<DraftProductSelection | null> = {current: null};
+    const harness = await ordersListWorkspace(1, action === 'editor' ? 'editor' : 'orders', pickerSelection);
+    try {
+      if (action === 'editor') {
+        await act(async () => { await harness.current.selectOrder(entry.order.guid); });
+        expect(harness.current.canSubmitOrder).toBe(true);
+        pickerSelection.current = new DraftProductSelection(draftSelectionKey(API_BASE_URL, '1', harness.current.draft), AsyncStorage, jest.fn());
+      }
+      let release!: (value: string) => void;
+      const storageRead = new Promise<string>(resolve => { release = resolve; });
+      jest.mocked(AsyncStorage.getItem).mockImplementation(key => key.startsWith('orderPickerIds.') ? storageRead : Promise.resolve(null));
+      let submitted!: Promise<unknown>;
+      await act(async () => {
+        submitted = action === 'editor' ? harness.current.submitOrder() : harness.current.submitOrderFromList(entry.order);
+        await Promise.resolve();
+      });
+      expect(jest.requireMock('react-native').Alert.alert).not.toHaveBeenCalled();
+      await act(async () => { release(JSON.stringify(['missing-product'])); await submitted; });
+      expect(action === 'editor' ? harness.current.error : harness.current.ordersError).toContain('В подборе остались товары');
+      expect(records.get(entry.id)?.status).toBe('PRICE_REVIEW');
+      expect(submitClientOrder).not.toHaveBeenCalled();
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
 
   it.each([['NEEDS_EDIT', 0], ['PRICE_REVIEW', 0], ['NEEDS_EDIT', 4]])
   ('rechecks an unchanged rejected %s above the accepted client revision %s', async (status, acceptedRevision) => {

@@ -21,6 +21,7 @@ import {
   requestClientOrderInvoice,
   submitClientOrder,
 } from "../utils/clientOrdersService";
+import { resetOwnProfileSession } from "../src/features/profile/model/ownProfileCache";
 import { apiClient } from "../utils/apiClient";
 import { setServerReachable, setServerUnavailable } from '../src/shared/network/serverStatus';
 import { readActiveOfflineEntityItems } from '../src/features/clientOrders/offline/offlineOrdersDatabase';
@@ -439,6 +440,26 @@ describe("clientOrdersService", () => {
     setServerUnavailable('test');
     await expect(getClientOrderProductsBatch(payload, {onlineOnly: true})).rejects.toThrow('подключение');
     expect(apiClientMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cached and in-flight commercial data across a new session', async () => {
+    setServerReachable();
+    const ids = {productGuids: ['session-priced']};
+    const extra = {productGuids: ['session-pending']};
+    const priced = (guid: string, basePrice: number) => ({ok: true, status: 200, data: {items: [{guid, basePrice}]}});
+    apiClientMock.mockResolvedValueOnce(priced('session-priced', 10) as any);
+    await getClientOrderProductsBatch(ids);
+    let finish!: (value: any) => void;
+    apiClientMock.mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
+    const old = getClientOrderProductsBatch(extra);
+    resetOwnProfileSession();
+    apiClientMock.mockResolvedValueOnce(priced('session-priced', 20) as any);
+    await expect(getClientOrderProductsBatch(ids)).resolves.toMatchObject([{basePrice: 20}]);
+    apiClientMock.mockResolvedValueOnce(priced('session-pending', 30) as any);
+    await expect(getClientOrderProductsBatch(extra)).resolves.toMatchObject([{basePrice: 30}]);
+    finish(priced('session-pending', 10));
+    await expect(old).rejects.toMatchObject({name: 'AbortError'});
+    await expect(getClientOrderProductsBatch(extra)).resolves.toMatchObject([{basePrice: 30}]);
   });
 
   it("deduplicates product batch requests independently of guid order", async () => {

@@ -288,13 +288,11 @@ function productBarcodes(product: CatalogProduct) {
   return (product.packages || []).map((pack) => (pack as { barcode?: string | null }).barcode).filter(Boolean).join(' ');
 }
 
-async function upsertProduct(
-  upsertStatement: SQLite.SQLiteStatement,
-  deleteFtsStatement: SQLite.SQLiteStatement,
-  insertFtsStatement: SQLite.SQLiteStatement,
-  product: CatalogProduct
-) {
-  await upsertStatement.executeAsync([
+const catalogColumns = `guid, name, code, article, sku, is_weight, is_service, is_active,
+  group_json, base_unit_json, packages_json, image_hash, revision, source_updated_at`;
+
+function productValues(product: CatalogProduct) {
+  return [
     product.guid,
     product.name,
     product.code ?? null,
@@ -309,8 +307,15 @@ async function upsertProduct(
     product.imageHash ?? null,
     product.revision || '0',
     product.sourceUpdatedAt ?? null,
-  ]);
-  await deleteFtsStatement.executeAsync([product.guid]);
+  ];
+}
+
+async function upsertProduct(
+  upsertStatement: SQLite.SQLiteStatement,
+  insertFtsStatement: SQLite.SQLiteStatement,
+  product: CatalogProduct
+) {
+  await upsertStatement.executeAsync(productValues(product));
   await insertFtsStatement.executeAsync([
     product.guid,
     product.name,
@@ -326,16 +331,12 @@ async function withCatalogStatements(
   callback: (statements: {
     upsert: SQLite.SQLiteStatement;
     deleteProduct: SQLite.SQLiteStatement;
-    deleteFts: SQLite.SQLiteStatement;
     insertFts: SQLite.SQLiteStatement;
   }) => Promise<void>
 ) {
   await withSQLiteStatements(tx, async (prepare) => {
     const upsert = await prepare(`
-      INSERT INTO catalog_products(
-        guid, name, code, article, sku, is_weight, is_service, is_active,
-        group_json, base_unit_json, packages_json, image_hash, revision, source_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO catalog_products(${catalogColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(guid) DO UPDATE SET
         name=excluded.name, code=excluded.code, article=excluded.article, sku=excluded.sku,
         is_weight=excluded.is_weight, is_service=excluded.is_service, is_active=excluded.is_active,
@@ -344,37 +345,99 @@ async function withCatalogStatements(
         revision=excluded.revision, source_updated_at=excluded.source_updated_at
     `);
     const deleteProduct = await prepare('DELETE FROM catalog_products WHERE guid = ?');
-    const deleteFts = await prepare('DELETE FROM catalog_products_fts WHERE guid = ?');
     const insertFts = await prepare(
       'INSERT INTO catalog_products_fts(guid, name, code, article, sku, barcodes) VALUES (?, ?, ?, ?, ?, ?)'
     );
-    await callback({ upsert, deleteProduct, deleteFts, insertFts });
+    await callback({ upsert, deleteProduct, insertFts });
   });
 }
+
+// Each row uses 15 bindings. Stay below the 999-variable SQLite minimum and
+// release the shared draft/outbox writer between blocks, including within a page.
+const SNAPSHOT_BATCH_SIZE = 48;
 
 export async function replaceCatalog(input: {
   epoch: string;
   schemaVersion: number;
   revision: string;
-  products: CatalogProduct[];
+  products: CatalogProduct[] | AsyncIterable<CatalogProduct[]>;
+  expectedCount?: number;
+  previous?: Pick<CatalogMeta, 'epoch' | 'revision'>;
+  assertSession?: () => void;
 }) {
   const db = await getCatalogDatabase();
   if (!db) return false;
-  await withSQLiteWriteTransaction(db, async (tx) => {
-    await tx.execAsync('DELETE FROM catalog_products_fts; DELETE FROM catalog_products;');
-    await withCatalogStatements(tx, async (statements) => {
-      for (const product of input.products) {
-        if (product.isActive === false) continue;
-        await upsertProduct(statements.upsert, statements.deleteFts, statements.insertFts, product);
-      }
-    });
-    await setMeta(tx, 'epoch', input.epoch);
-    await setMeta(tx, 'schemaVersion', input.schemaVersion);
-    await setMeta(tx, 'revision', input.revision);
-    await setMeta(tx, 'productCount', input.products.filter((product) => product.isActive !== false).length);
-    await setMeta(tx, 'lastSyncedAt', new Date().toISOString());
+  let generation = '';
+  const assertCurrent = async (tx: SQLite.SQLiteDatabase) => {
+    input.assertSession?.();
+    if (await readMetaValue(tx, 'snapshotGeneration') !== generation) throw new Error('Загрузка каталога была заменена');
+  };
+  const assertBase = async (tx: SQLite.SQLiteDatabase) => {
+    input.assertSession?.();
+    if (input.previous && (await readMetaValue(tx, 'epoch') !== input.previous.epoch
+      || (await readMetaValue(tx, 'revision') ?? '0') !== input.previous.revision)) {
+      throw new Error('Локальная версия каталога изменилась во время загрузки');
+    }
+  };
+  await withSQLiteWriteTransaction(db, async tx => {
+    await assertBase(tx);
+    const token = await tx.getFirstAsync<{ id: string }>('SELECT hex(randomblob(16)) AS id');
+    if (!token) throw new Error('Не удалось начать загрузку каталога');
+    generation = token.id;
+    // Hidden staging is recreated on retry, including after a killed JS process.
+    // No published table, FTS index, dataset epoch or draft is changed here.
+    await tx.execAsync(`DROP TABLE IF EXISTS catalog_snapshot_stage;
+      CREATE TABLE catalog_snapshot_stage AS SELECT ${catalogColumns}, '' AS barcodes FROM catalog_products WHERE 0;`);
+    await setMeta(tx, 'snapshotGeneration', generation);
   });
-  return true;
+  try {
+    const pages = Array.isArray(input.products) ? [input.products] : input.products;
+    let count = 0;
+    for await (const page of pages) {
+      for (let start = 0; start < page.length; start += SNAPSHOT_BATCH_SIZE) {
+        const items = page.slice(start, start + SNAPSHOT_BATCH_SIZE).filter(product => product.isActive !== false);
+        if (!items.length) continue;
+        const rows = items.map(product => [...productValues(product), productBarcodes(product)]);
+        const placeholders = rows.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',');
+        await withSQLiteWriteTransaction(db, async tx => {
+          await assertCurrent(tx);
+          await tx.runAsync(`INSERT INTO catalog_snapshot_stage VALUES ${placeholders}`, rows.flat());
+        });
+        count += items.length;
+      }
+    }
+    if (input.expectedCount !== undefined && input.expectedCount !== count) {
+      throw new Error('Количество товаров изменилось во время загрузки каталога');
+    }
+    await withSQLiteWriteTransaction(db, async tx => {
+      await assertCurrent(tx);
+      await assertBase(tx);
+      // Publish products, FTS and metadata together. Building FTS in SQLite
+      // avoids a full virtual-table GUID scan for each incoming product.
+      await tx.execAsync(`DELETE FROM catalog_products_fts;
+        DELETE FROM catalog_products;
+        INSERT INTO catalog_products(${catalogColumns}) SELECT ${catalogColumns} FROM catalog_snapshot_stage;
+        INSERT INTO catalog_products_fts(guid, name, code, article, sku, barcodes)
+          SELECT guid, name, coalesce(code,''), coalesce(article,''), coalesce(sku,''), barcodes FROM catalog_snapshot_stage;
+        DROP TABLE catalog_snapshot_stage;`);
+      await setMeta(tx, 'epoch', input.epoch);
+      await setMeta(tx, 'schemaVersion', input.schemaVersion);
+      await setMeta(tx, 'revision', input.revision);
+      await setMeta(tx, 'productCount', count);
+      await setMeta(tx, 'lastSyncedAt', new Date().toISOString());
+      await tx.runAsync("DELETE FROM catalog_meta WHERE key='snapshotGeneration'");
+      input.assertSession?.();
+    });
+    return true;
+  } catch (error) {
+    // A replacement runtime may already own another stage. Never delete its work.
+    await withSQLiteWriteTransaction(db, async tx => {
+      if (await readMetaValue(tx, 'snapshotGeneration') === generation) {
+        await tx.execAsync("DROP TABLE IF EXISTS catalog_snapshot_stage; DELETE FROM catalog_meta WHERE key='snapshotGeneration';");
+      }
+    }).catch(() => { /* Restart discards abandoned staging. */ });
+    throw error;
+  }
 }
 
 export async function applyCatalogChanges(input: {
@@ -382,18 +445,33 @@ export async function applyCatalogChanges(input: {
   schemaVersion: number;
   revision: string;
   changes: CatalogChange[];
+  fromRevision?: string;
+  assertSession?: () => void;
 }) {
   const db = await getCatalogDatabase();
   if (!db) return false;
   await withSQLiteWriteTransaction(db, async (tx) => {
+    input.assertSession?.();
+    if (input.fromRevision !== undefined && (await readMetaValue(tx, 'epoch') !== input.epoch
+      || await readMetaValue(tx, 'revision') !== input.fromRevision)) {
+      throw new Error('Локальная версия каталога изменилась во время обновления');
+    }
+    // FTS5's guid is UNINDEXED. Remove old entries in one scan per group
+    // instead of scanning the whole index once for each incoming product.
+    const latest = new Map<string, CatalogProduct | null>();
+    for (const change of input.changes) {
+      const item = change.operation === 'DELETE' ? null : change.item;
+      latest.set(item?.guid ?? change.productGuid, item);
+    }
+    const guids = [...latest.keys()];
+    for (let offset = 0; offset < guids.length; offset += 400) {
+      const batch = guids.slice(offset, offset + 400);
+      await tx.runAsync(`DELETE FROM catalog_products_fts WHERE guid IN (${batch.map(() => '?').join(',')})`, batch);
+    }
     await withCatalogStatements(tx, async (statements) => {
-      for (const change of input.changes) {
-        if (change.operation === 'DELETE' || !change.item) {
-          await statements.deleteFts.executeAsync([change.productGuid]);
-          await statements.deleteProduct.executeAsync([change.productGuid]);
-        } else {
-          await upsertProduct(statements.upsert, statements.deleteFts, statements.insertFts, change.item);
-        }
+      for (const [guid, item] of latest) {
+        if (item) await upsertProduct(statements.upsert, statements.insertFts, item);
+        else await statements.deleteProduct.executeAsync([guid]);
       }
     });
     const count = await tx.getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM catalog_products');
@@ -402,6 +480,7 @@ export async function applyCatalogChanges(input: {
     await setMeta(tx, 'revision', input.revision);
     await setMeta(tx, 'productCount', Number(count?.count || 0));
     await setMeta(tx, 'lastSyncedAt', new Date().toISOString());
+    input.assertSession?.();
   });
   return true;
 }

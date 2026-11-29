@@ -4,7 +4,7 @@ import { Skeleton } from 'moti/skeleton';
 import { ReadSnapshotLabel } from './components/ReadSnapshotLabel';
 import { orderProfitFreshnessHint, summaryFreshnessHint } from './lib/orderReadFreshness';
 import { productPickerReadError, type ProductPickerReadError } from './lib/productPickerReadError';
-import { fillUnknownSelectedProduct, mergeHydratedPickerProducts, mergeRefreshedProductPage, pausePendingPickerProducts } from './lib/productFreshness';
+import { mergeHydratedPickerProducts, mergeRefreshedProductPage, pausePendingPickerProducts } from './lib/productFreshness';
 ﻿import TabBarSpacer from '@/components/Navigation/TabBarSpacer';
 import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
 import { InvoiceRequestField } from './screen/mobile/InvoiceRequestField';
@@ -15,6 +15,7 @@ import { OrderShareFeedback } from './components/OrderShareFeedback';
 import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { hasPriceReview } from './lib/priceReview';
 import { recordPickerAction, type PickerAction } from '@/src/shared/monitoring/pickerActions';
+import { CoveredOrderEditor } from './screen/mobile/CoveredOrderEditor';
 import { useOrderAction } from './hooks/useOrderAction';
 import { amendmentStatusLabel, persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
 import ContextMenuTrigger from '@/components/ui/ContextMenuTrigger';
@@ -70,15 +71,11 @@ import {
   isProductAlreadyInOrder,
   packageLabel,
   pickerNeedsOrderContext,
-  removeOrderItemsFromProductSelection,
   isWarehousePickerGroupRow,
   resolveProductPickerPressAction,
   sortDeliveryAddressOptions,
   stockAvailableValue,
-  toggleProductSelection,
-  transferSelectedProductsToOrder,
   type ClientOrdersPickerKind,
-  type ProductSelectionMap,
   unitLabel,
 } from './lib/clientOrdersUi';
 import { hasMorePage } from './lib/clientOrdersPaging';
@@ -97,6 +94,9 @@ import {
 } from './lib/clientOrderInvoices';
 import { useClientOrdersWorkspace } from './hooks/useClientOrdersWorkspace';
 import { useCustomerPurchaseHistory } from './hooks/useCustomerPurchaseHistory';
+import { getClientOrderItems } from './lib/orderItems';
+import { DraftProductSelection, draftSelectionKey, remainingSelection } from './lib/draftProductSelection';
+import { API_BASE_URL } from '@/utils/config';
 import { ProductPickerSnapshot } from './lib/productPickerSnapshot';
 import { indexPickerBaseQuantities, type ProductQuantityChange } from './lib/productPickerQuantity';
 import { ProductPickerRow, ProductPickerMetrics } from './screen/mobile/ProductPickerRow';
@@ -105,7 +105,7 @@ import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderInvoice, Cl
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
 import { toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
 import { setAutomaticUpdateChecksPaused } from '@/src/shared/appUpdate/automaticUpdateChecks';
-import { scheduleProductCatalogSync } from '@/src/features/productCatalog';
+import { getCatalogProductsByGuids, scheduleProductCatalogSync } from '@/src/features/productCatalog';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
@@ -517,8 +517,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     return () => setScreenFocused(false);
   }, []));
   const pendingLineInput = React.useRef<PendingLineInputReader | null>(null);
+  const activeSelection = React.useRef<DraftProductSelection | null>(null);
   const workspace = useClientOrdersWorkspace({
     pendingLineInput,
+    pickerSelection: activeSelection,
     confirmDiscard: requestDiscardConfirm,
     screenMode: mode,
     isScreenActive: screenFocused,
@@ -575,7 +577,23 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const [pickerReferencePending, setPickerReferencePending] = React.useState(false);
   const [pickerAppendLoading, setPickerAppendLoading] = React.useState(false);
   const [pickerHasLoadedOnce, setPickerHasLoadedOnce] = React.useState(false);
-  const [selectedProducts, setSelectedProducts] = React.useState<ProductSelectionMap>(() => new Map());
+  const selectionKey = draftSelectionKey(API_BASE_URL, workspace.offlineUserId, workspace.draft);
+  // The markers belong to the order. In-memory prices also belong to its commercial context.
+  const selection = React.useMemo(() => new DraftProductSelection(selectionKey, AsyncStorage, () =>
+    Alert.alert('Не удалось сохранить или прочитать подбор', 'Оставьте заказ открытым и повторите сохранение.')), [selectionKey, workspace.draft.agreementGuid, workspace.draft.warehouseGuid, workspace.draft.priceTypeGuid]);
+  const storedSelection = React.useSyncExternalStore(selection.subscribe, selection.snapshot, selection.snapshot);
+  const selectedProducts = React.useMemo(() => remainingSelection(storedSelection, workspace.draft.items),
+    [storedSelection, workspace.draft.items]);
+  const pickerVisit = React.useRef(0);
+  const transferInFlight = React.useRef<DraftProductSelection | null>(null);
+  const [transferringSelection, setTransferringSelection] = React.useState<DraftProductSelection | null>(null);
+  React.useLayoutEffect(() => {
+    activeSelection.current = selection;
+    return () => { activeSelection.current = null; };
+  }, [selection]);
+  React.useEffect(() => {
+    if (mode === 'editor') void selection.restore();
+  }, [mode, selection]);
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [deleteDocumentOverlayVisible, setDeleteDocumentOverlayVisible] = React.useState(false);
@@ -857,8 +875,18 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     return [selectedItem, ...pickerItems.filter((item) => item?.guid !== selectedPickerGuid)];
   }, [pickerItems, pickerKind, selectedPickerGuid, productPickerContextSignature]);
   React.useEffect(() => {
-    setSelectedProducts((current) => removeOrderItemsFromProductSelection(current, workspace.draft.items));
-  }, [workspace.draft.items]);
+    if (!storedSelection.size) return;
+    const draft = workspace.draft;
+    const saved = workspace.savedPickerDraft;
+    const order = workspace.selectedOrder;
+    // Keep the markers recoverable until the corresponding draft rows are durable.
+    const confirmed = saved?.organizationGuid === draft.organizationGuid && saved.counterpartyGuid === draft.counterpartyGuid
+      ? saved.items.map(item => item.productGuid)
+      : order && order.origin !== 'device' && (order.guid === draft.guid || (draft.clientOrderId && order.clientOrderId === draft.clientOrderId))
+        && order.organization?.guid === draft.organizationGuid && order.counterparty?.guid === draft.counterpartyGuid
+        ? getClientOrderItems(order).map(item => item.product.guid) : [];
+    selection.remove(confirmed.filter(guid => storedSelection.has(guid) && !selectedProducts.has(guid)));
+  }, [selectedProducts, storedSelection, selection, workspace.draft, workspace.savedPickerDraft, workspace.selectedOrder]);
   const editorKeyboardPadding = Math.min(460, Math.max(320, Math.round(height * 0.42)));
   React.useEffect(() => {
     const nextProgress = section === 'items' ? 1 : 0;
@@ -1179,6 +1207,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   });
 
   const openPicker = React.useCallback((kind: PickerKind, lineKey?: string) => {
+    pickerVisit.current++;
     if (kind === 'product') tracePickerAction('picker_open');
     // Invalidate the previous picker request synchronously. Without this an
     // organization response can arrive between the tap on "Подбор товаров"
@@ -1198,7 +1227,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const shouldRestoreProductPicker = productPickerSnapshotRef.current.open(kind, productPickerContextSignature);
     setPickerKind(kind);
     setLinePriceTarget(kind === 'priceType' && lineKey ? lineKey : null);
-    setSelectedProducts(new Map());
     if (shouldRestoreProductPicker) {
       pickerAppendLoadingRef.current = false;
       setPickerAppendLoading(false);
@@ -1253,6 +1281,22 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     requestAnimationFrame(() => scrollPickerListToTop(false));
   }, [scrollPickerListToTop, pickerSearch, tracePickerAction]);
 
+  const denyProductAccess = React.useCallback((failure: ProductPickerReadError) => {
+    if (activeSelection.current !== selection) return;
+    pickerRequestIdRef.current++;
+    pickerProductRequestRef.current?.abort();
+    productPickerSnapshotRef.current.invalidate();
+    pickerLoadSignatureRef.current = '';
+    pickerAppendLoadingRef.current = false;
+    setPickerAppendLoading(false);
+    setPickerLoading(false);
+    setProductReadError(failure);
+    setPickerHasMore(false);
+    setPickerItems([]);
+    setPickerOffset(0);
+    selection.clear();
+  }, [selection]);
+
   const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false) => {
     const pageSize = kind === 'product' ? PRODUCT_PICKER_PAGE_SIZE : kind === 'warehouse' ? 100 : PAGE_SIZE;
     const contextSignature = [
@@ -1297,15 +1341,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const recordProductFailure = (status: unknown) => {
       if (controller.signal.aborted || pickerRequestIdRef.current !== requestId || pickerKindRef.current !== 'product') return;
       const failure = productPickerReadError(status, offset);
+      if (failure.kind !== 'retry') { denyProductAccess(failure); return; }
       setProductReadError(failure);
       setPickerHasMore(false);
       pickerLoadSignatureRef.current = '';
-      if (failure.kind === 'retry') return;
-      controller.abort();
-      productPickerSnapshotRef.current.invalidate();
-      setPickerItems([]);
-      setSelectedProducts(new Map());
-      setPickerOffset(0);
     };
     setPickerLoadError(false);
     setPickerLoading(true);
@@ -1342,12 +1381,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
             recordProductFailure(fresh.meta.accessStatus ?? 403);
             return;
           }
-          const freshByGuid = new Map(fresh.items.map(item => [item.guid, item]));
           const previousPage = refreshedPageGuids;
           refreshedPageGuids = new Set(fresh.items.map(item => item.guid));
           setPickerItems(current => mergeRefreshedProductPage(current, previousPage, fresh.items));
-          setSelectedProducts(current => new Map([...current].map(([guid, item]) =>
-            [guid, freshByGuid.has(guid) ? fillUnknownSelectedProduct(item, freshByGuid.get(guid)!) : item])));
+          selection.hydratePage(fresh.items, previousPage);
         },
       });
       if (pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
@@ -1437,6 +1474,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.draft.priceTypeGuid,
     workspace.draft.warehouseGuid,
     tracePickerAction,
+    selection,
+    denyProductAccess,
     workspace.searchAgreements,
     workspace.searchContracts,
     workspace.searchCounterparties,
@@ -1508,24 +1547,9 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setPickerKind(null);
     setLinePriceTarget(null);
     setPickerLoading(false);
-    setSelectedProducts(new Map());
     restoreEditorAfterPickerClose();
   }, [restoreEditorAfterPickerClose, suppressPickerAutoFocus]);
-  const requestClosePicker = React.useCallback(() => {
-    if (pickerKind === 'product' && selectedProducts.size > 0) {
-      setConfirmDialog({
-        title: 'Выйти из подбора?',
-        message: `Выбрано ${selectedProducts.size} поз. Если выйти, они не будут перенесены в заказ.`,
-        cancelLabel: 'Остаться',
-        confirmLabel: 'Выйти',
-        destructive: true,
-        onConfirm: closePicker,
-      });
-      return false;
-    }
-    closePicker();
-    return undefined;
-  }, [closePicker, pickerKind, selectedProducts.size]);
+  const requestClosePicker = closePicker;
   const cancelOpeningOrder = React.useCallback(() => {
     if (!openingOrderGuid) return false;
     openingOrderRequestIdRef.current += 1;
@@ -1811,11 +1835,9 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [closePicker, linePriceTarget, pickerKind, workspace]);
 
   const togglePickerProductSelection = React.useCallback((item: ClientOrderProduct) => {
-    if (workspace.readOnly || workspace.mutationLocked) return;
-    React.startTransition(() => {
-      setSelectedProducts((current) => toggleProductSelection(current, item, workspace.draft.items));
-    });
-  }, [workspace.draft.items, workspace.mutationLocked, workspace.readOnly]);
+    if (workspace.readOnly || workspace.mutationLocked || isProductAlreadyInOrder(item, workspace.draft.items)) return;
+    selection.toggle(item);
+  }, [selection, workspace.draft.items, workspace.mutationLocked, workspace.readOnly]);
 
   const handleProductPickerPress = React.useCallback((item: ClientOrderProduct) => {
     if (workspace.readOnly || workspace.mutationLocked) return;
@@ -1827,7 +1849,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const action = resolveProductPickerPressAction({
       product: item,
       orderItems: workspace.draft.items,
-      selectedCount: selectedProducts.size,
+      selectedCount: remainingSelection(selection.snapshot(), workspace.draft.items).size,
       readOnly: workspace.readOnly,
       mutationLocked: workspace.mutationLocked,
     });
@@ -1842,7 +1864,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [
     closePicker,
     openProductEditorForProduct,
-    selectedProducts.size,
+    selection,
     togglePickerProductSelection,
     workspace.draft.items,
     workspace.mutationLocked,
@@ -1853,33 +1875,78 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const action = resolveProductPickerPressAction({
       product: item,
       orderItems: workspace.draft.items,
-      selectedCount: selectedProducts.size,
+      selectedCount: remainingSelection(selection.snapshot(), workspace.draft.items).size,
       readOnly: workspace.readOnly,
       mutationLocked: workspace.mutationLocked,
       longPress: true,
     });
     if (action === 'toggleSelection') togglePickerProductSelection(item);
   }, [
-    selectedProducts.size,
+    selection,
     togglePickerProductSelection,
     workspace.draft.items,
     workspace.mutationLocked,
     workspace.readOnly,
   ]);
 
-  const clearPickerProductSelection = React.useCallback(() => {
-    setSelectedProducts(new Map());
-  }, []);
+  const clearPickerProductSelection = React.useCallback(() => selection.remove([...selectedProducts.keys()]), [selectedProducts, selection]);
 
-  const transferSelectedProducts = React.useCallback(() => {
+  const finishSelectionTransfer = useOrderAction((source: DraftProductSelection, ids: string[], products: ClientOrderProduct[]) => {
+    if (activeSelection.current !== source || pickerKindRef.current !== 'product'
+      || workspace.readOnly || workspace.mutationLocked) return;
+    const currentIds = [...remainingSelection(source.snapshot(), workspace.draft.items).keys()];
+    if (currentIds.length !== ids.length || ids.some((id, i) => currentIds[i] !== id)) return;
     const firstNewIndex = workspace.draft.items.length;
-    const addedKeys = transferSelectedProductsToOrder(selectedProducts, workspace.draft.items, workspace.addProduct, { quantity: 0 });
+    const addedKeys = workspace.addProducts(products, { quantity: 0 });
     closePicker();
     setSection('items');
-    if (addedKeys.length) {
-      requestScrollToLineItem(addedKeys[0], firstNewIndex);
+    if (addedKeys.length) requestScrollToLineItem(addedKeys[0], firstNewIndex);
+  });
+
+  const transferSelectedProducts = useOrderAction(async () => {
+    if (transferInFlight.current === selection || workspace.readOnly || workspace.mutationLocked) return;
+    transferInFlight.current = selection;
+    const visit = pickerVisit.current;
+    const isCurrent = () => activeSelection.current === selection && pickerKindRef.current === 'product' && pickerVisit.current === visit;
+    const context = workspace.draft;
+    try {
+      if (!await selection.checkpoint()) throw new Error('Не удалось сохранить подбор на устройстве. Повторите перенос.');
+      if (!isCurrent()) return;
+      const entries = remainingSelection(selection.snapshot(), context.items);
+      const ids = [...entries.keys()];
+      const products = new Map(entries);
+      const missing = ids.filter(id => !products.get(id));
+      if (missing.length) setTransferringSelection(selection);
+      // After a restart only identifiers are restored. Resolve metadata in this document's context.
+      for (let offset = 0; offset < missing.length; offset += 50) {
+        const batch = missing.slice(offset, offset + 50);
+        const restored = isReachable ? await getClientOrderProductsBatch({
+          productGuids: batch, organizationGuid: context.organizationGuid, counterpartyGuid: context.counterpartyGuid,
+          agreementGuid: context.agreementGuid || undefined, warehouseGuid: context.warehouseGuid || undefined, priceTypeGuid: context.priceTypeGuid || undefined,
+        }, {onlineOnly: true, expectedUserId: Number(workspace.offlineUserId)}) : await getCatalogProductsByGuids(batch);
+        if (!isCurrent()) return;
+        for (const product of restored) {
+          products.set(product.guid, isReachable ? product : {
+            guid: product.guid, name: product.name, code: product.code, article: product.article, sku: product.sku,
+            baseUnit: product.baseUnit, isWeight: product.isWeight, packages: product.packages,
+          });
+        }
+      }
+      const complete = ids.map(id => products.get(id)).filter((p): p is ClientOrderProduct => !!p);
+      if (complete.length !== ids.length) throw new Error('Не все выбранные товары доступны. Подбор сохранён.');
+      finishSelectionTransfer(selection, ids, complete);
+    } catch (error) {
+      if (!isCurrent()) return;
+      const status = (error as {status?: number})?.status;
+      if (status === 401 || status === 403) {
+        denyProductAccess(productPickerReadError(status, 0));
+      }
+      Alert.alert('Не удалось перенести товары', toUserErrorMessage(error, 'Повторите перенос.'));
+    } finally {
+      if (transferInFlight.current === selection) transferInFlight.current = null;
+      if (activeSelection.current === selection) setTransferringSelection(null);
     }
-  }, [closePicker, requestScrollToLineItem, selectedProducts, workspace]);
+  });
 
   const createDocument = React.useCallback(async () => {
     if (ordersOpenBusyRef.current || openingOrderGuid || openingDocument) return;
@@ -2034,6 +2101,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const submitFromMenu = useOrderAction(() => {
     if (!workspace.canSubmitOrder) return;
     setActionsMenuOpen(false);
+    const pendingCount = remainingSelection(selection.snapshot(), workspace.draft.items).size;
+    if (pendingCount) {
+      setConfirmDialog({ title: 'В подборе остались товары', message: 'Отмечено позиций: ' + pendingCount + '. Перенесите их в заказ или очистите подборку перед отправкой.',
+        confirmLabel: 'Открыть подбор', onConfirm: () => openPicker('product') });
+      return;
+    }
     if (hasPriceReview(workspace.selectedOrder)) {
       void workspace.submitOrder();
       return;
@@ -3051,9 +3124,9 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       </View>
       {editorMounted ? (
         <View
-          pointerEvents={mode === 'editor' ? 'auto' : 'none'}
-          accessibilityElementsHidden={mode !== 'editor'}
-          importantForAccessibility={mode === 'editor' ? 'auto' : 'no-hide-descendants'}
+          pointerEvents={mode === 'editor' && !pickerKind ? 'auto' : 'none'}
+          accessibilityElementsHidden={mode !== 'editor' || !!pickerKind}
+          importantForAccessibility={mode === 'editor' && !pickerKind ? 'auto' : 'no-hide-descendants'}
           style={[styles.editorStage, mode !== 'editor' && styles.editorStageHidden]}
         >
           {!workspace.readOnly && workspace.draft.counterpartyGuid && workspace.defaultsPending ? <View style={{paddingHorizontal: 16, paddingVertical: 8}}>
@@ -3084,6 +3157,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
               </View> : <DocumentOpenSkeleton styles={styles} section={section} />}
             </ScrollView>
           ) : (
+            <CoveredOrderEditor covered={pickerKind === 'product'} userId={workspace.offlineUserId}
+              documentId={workspace.draft.clientOrderId || workspace.draft.guid} readOnly={!!workspace.readOnly}>
             <GestureDetector gesture={editorPageSwipeGesture}>
               <NativeAnimatedPagerView
                 ref={editorPagerRef as any}
@@ -3159,6 +3234,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
                 </View>
               </NativeAnimatedPagerView>
             </GestureDetector>
+            </CoveredOrderEditor>
           )}
         </View>
       ) : null}
@@ -3194,6 +3270,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           pagerProgress={editorPagerProgress}
           safeBottom={safeBottom}
           layout={documentBottomBarLayout}
+          pendingSelectionCount={selectedProducts.size}
           onAddProduct={() => openPicker('product')}
           onSave={saveDraftImmediately}
           onSubmit={submitFromMenu}
@@ -3290,6 +3367,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           onContentSizeChange={handlePickerContentSizeChange}
           onEndReached={handlePickerEndReached}
           onScrollBeginDrag={suppressPickerAutoFocus}
+          transferring={transferringSelection === selection}
           selectedCount={selectedProducts.size}
           onTransfer={transferSelectedProducts}
           onClearSelection={clearPickerProductSelection}
@@ -4603,6 +4681,7 @@ function ProductPickerFullscreenPanel({
   onEndReached,
   onScrollBeginDrag,
   selectedCount,
+  transferring,
   onTransfer,
   onClearSelection,
 }: {
@@ -4630,7 +4709,7 @@ function ProductPickerFullscreenPanel({
   historyNotice: string | null;
   onRetryHistory?: () => void;
   items: ClientOrderProduct[];
-  selectedProducts: ReadonlyMap<string, ClientOrderProduct>;
+  selectedProducts: ReadonlyMap<string, ClientOrderProduct | null>;
   orderItems: DraftItem[];
   hasOrderContext: boolean;
   hasPriceType: boolean;
@@ -4649,6 +4728,7 @@ function ProductPickerFullscreenPanel({
   onEndReached: () => void;
   onScrollBeginDrag: () => void;
   selectedCount: number;
+  transferring: boolean;
   onTransfer: () => void;
   onClearSelection: () => void;
 }) {
@@ -4766,6 +4846,8 @@ function ProductPickerFullscreenPanel({
       <PaperButton
         mode="contained"
         onPress={onTransfer}
+        loading={transferring}
+        disabled={transferring || mutationLocked || !hasOrderContext}
         buttonColor="#2563EB"
         textColor="#FFFFFF"
         icon="arrow-down-circle-outline"
@@ -4823,6 +4905,7 @@ function DocumentBottomBar({
   pagerProgress,
   safeBottom,
   layout,
+  pendingSelectionCount,
   onAddProduct,
   onSave,
   onSubmit,
@@ -4833,6 +4916,7 @@ function DocumentBottomBar({
   pagerProgress: Animated.AnimatedAddition<number>;
   safeBottom: number;
   layout: ClientOrdersDocumentBottomBarLayout;
+  pendingSelectionCount: number;
   onAddProduct: () => void;
   onSave: () => void;
   onSubmit: () => void;
@@ -4936,7 +5020,7 @@ function DocumentBottomBar({
             style={({ pressed }) => [styles.documentBottomProductPickerButton, pressed && styles.flatPressed]}
           >
             <MaterialCommunityIcons name="plus-circle-outline" size={20} color="#2563EB" />
-            <Text style={styles.documentBottomProductPickerText}>Подбор товаров</Text>
+            <Text style={styles.documentBottomProductPickerText}>{pendingSelectionCount ? 'Подбор товаров · выбрано ' + pendingSelectionCount : 'Подбор товаров'}</Text>
           </Pressable>
         </Animated.View>
       ) : null}
