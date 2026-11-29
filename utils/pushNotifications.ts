@@ -4,6 +4,8 @@ import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 import {createPushRegistrationStore} from './pushRegistrationAccount';
 import {emitPushRegistrationChanged} from './pushRegistrationEvents';
+import {currentOwnProfile} from '@/src/features/profile/model/ownProfileCache';
+import {alertEmployeeId, adminAlertPushMatches, parseAdminAlertPush} from '@/src/features/admin/adminAlertPush';
 import {createPushNavigationIntent} from './pushNavigationIntent';
 import {getAccessToken,getAccessTokenForRequest} from './tokenService';
 
@@ -82,7 +84,7 @@ async function getNotificationsModule() {
   if (isExpoGo()) return null;
   if (notificationsModule) return notificationsModule;
   try {
-    const mod = await import('expo-notifications');
+    const mod: typeof import('expo-notifications') = require('expo-notifications');
     notificationsModule = mod;
     return mod;
   } catch (error) {
@@ -104,18 +106,27 @@ export async function initPushNotifications() {
   if (!handlerInitialized) {
     Notifications.addNotificationReceivedListener((notification) => { void handleTrackingPush(notification); const help=parseHelpPush(notification.request.content.data);if(help)emitHelpPushReceived({...help,title:notification.request.content.title??undefined,body:notification.request.content.body??undefined}); });
     Notifications.setNotificationHandler({
-      handleNotification: async (notification) => ({
-        shouldShowAlert: !['APPEAL_MESSAGE', 'HELP_MESSAGE', 'TRACKING_LOCATION_REQUEST'].includes(String(notification.request.content.data?.type)),
-        shouldShowBanner: !['APPEAL_MESSAGE', 'HELP_MESSAGE', 'TRACKING_LOCATION_REQUEST'].includes(String(notification.request.content.data?.type)),
-        shouldShowList: !['APPEAL_MESSAGE', 'HELP_MESSAGE', 'TRACKING_LOCATION_REQUEST'].includes(String(notification.request.content.data?.type)),
-        shouldPlaySound: !['HELP_MESSAGE','HELP_TICKET','TRACKING_LOCATION_REQUEST'].includes(String(notification.request.content.data?.type)),
-        shouldSetBadge: false,
-      }),
+      handleNotification: async notification => {
+        const data = notification.request.content.data;
+        const type = String(data?.type);
+        const adminAlert = parseAdminAlertPush(data);
+        const wrongRecipient = type === 'ADMIN_ALERT' &&
+          (!adminAlert || !adminAlertPushMatches(adminAlert.recipientUserId, alertEmployeeId(currentOwnProfile())));
+        const show = !wrongRecipient && !['APPEAL_MESSAGE', 'HELP_MESSAGE', 'TRACKING_LOCATION_REQUEST'].includes(type);
+        return {
+          shouldShowAlert: show, shouldShowBanner: show, shouldShowList: show,
+          shouldPlaySound: !wrongRecipient && !['HELP_MESSAGE', 'HELP_TICKET', 'TRACKING_LOCATION_REQUEST'].includes(type),
+          shouldSetBadge: false,
+        };
+      },
     });
     handlerInitialized = true;
   }
 
   if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('admin-alerts', {
+      name: 'Сбои сервисов', importance: Notifications.AndroidImportance.HIGH,
+    });
     await Notifications.setNotificationChannelAsync(PROFILE_CHANNEL_ID, {
       name: 'Статусы профиля',
       importance: Notifications.AndroidImportance.MAX,
@@ -212,13 +223,15 @@ function parseAppealIdFromData(data: any): number | null {
   return parseAppealId(data.appealId);
 }
 
-export async function bindPushNavigation(onOpenAppeal: (appealId: number) => boolean|void, onOpenHelp?: (ticketId: number, target?: HelpPushTarget) => boolean|void) {
+export async function bindPushNavigation(onOpenAppeal: (appealId: number) => boolean|void, onOpenHelp?: (ticketId: number, target?: HelpPushTarget) => boolean|void, onOpenAdminAlert?: (recipientUserId: number) => boolean) {
   const Notifications = await getNotificationsModule();
   if (!Notifications) return () => {};
   if(__DEV__)console.info('[push] navigation binding ready');
 
   responseListener?.remove();
   const dispatch = (response: NativePushResponse) => {
+    const alert = parseAdminAlertPush(response.notification.request.content.data);
+    if (alert) return onOpenAdminAlert?.(alert.recipientUserId) ?? false;
     const help = parseHelpPush(response.notification.request.content.data);
     if (help) return Boolean(onOpenHelp) && onOpenHelp!(help.ticketId,help) !== false;
     const appealId = parseAppealIdFromData(response.notification.request.content.data);

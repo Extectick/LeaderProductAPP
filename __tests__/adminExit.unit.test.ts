@@ -6,6 +6,7 @@ const mockRouter={replace:jest.fn(),back:jest.fn(),push:jest.fn(),canGoBack:jest
 const mockMemory={lastServiceRoute:'/services/help',clearLastServiceRoute:jest.fn(),resolveLastServiceRoute:jest.fn()};
 let mockPath='/admin',mockModel:any={loading:false,error:null,reload:jest.fn()};
 jest.mock('expo-router',()=>({useRouter:()=>mockRouter,usePathname:()=>mockPath,Slot:'Slot',Redirect:'Redirect'}));
+jest.mock("../src/features/admin/useAdminAlertAccess",()=>({useAdminAlertAccess:()=>({state:"allowed",reload:jest.fn()})}));
 jest.mock('../hooks/useIsAdmin',()=>({useIsAdmin:()=>({isAdmin:true,isCheckingAdmin:false})}));
 jest.mock('../context/AuthContext',()=>({AuthContext:require('react').createContext({profile:{id:1,firstName:'Анна'}})}));
 jest.mock('../src/features/help/helpTheme',()=>({useHelpTheme:()=>({background:'#fff'})}));

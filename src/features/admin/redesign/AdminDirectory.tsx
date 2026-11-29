@@ -16,12 +16,13 @@ import {AdminSceneHeader,ADMIN_HEADER_HEIGHT} from './AdminSceneHeader';
 import {useAdminData} from './AdminDataContext';
 import {employeeCount} from './AdminOrganization';
 
-const sections:{key:AdminTabKey;title:string;description:string;icon:string;family?:'ion'}[]=[
+const sections:{key:AdminTabKey|'alerts';title:string;description:string;icon:string;family?:'ion'}[]=[
   {key:'users',title:'Пользователи',description:'Сотрудники компании',icon:'person-outline',family:'ion'},
   {key:'departments',title:'Отделы',description:'Отделы компании',icon:'domain'},
   {key:'roles',title:'Роли и права',description:'Доступ и наследование',icon:'shield-checkmark-outline',family:'ion'},
   {key:'services',title:'Сервисы',description:'Доступность для сотрудников',icon:'apps'},
   {key:'knowledge',title:'База знаний',description:'Документы компании',icon:'book-outline',family:'ion'},
+  {key:'alerts',title:'Алерты и триггеры',description:'Сбои и настройки уведомлений',icon:'notifications-outline',family:'ion'},
   {key:'updates',title:'Обновления',description:'Версии приложения',icon:'sync-outline',family:'ion'},
 ];
 type Sheet='menu'|'profile'|'exit'|null;
@@ -33,7 +34,7 @@ const filterOptions:Partial<Record<AdminTabKey,{key:string;label:string}[]>>={
   updates:[{key:'all',label:'Все каналы'},{key:'dev',label:'Разработка'},{key:'prod',label:'Продакшн'}],
 };
 
-export default function AdminDirectory({onExit,onProfile,administratorName='Администратор'}:{onExit:()=>void;onProfile:()=>void;administratorName?:string}) {
+export default function AdminDirectory({onExit,onProfile,onOpenAlerts,administratorName='Администратор'}:{onExit:()=>void;onProfile:()=>void;onOpenAlerts?:()=>void;administratorName?:string}) {
   const {users,departments}=useAdminData();
   const t=useHelpTheme(),{setTheme}=useTheme(),insets=useSafeAreaInsets(),reducedMotion=useHelpReducedMotion();
   const focused=useIsFocused();
@@ -59,7 +60,7 @@ export default function AdminDirectory({onExit,onProfile,administratorName='Ад
   const openSection=(key:AdminTabKey)=>{if(closing.current)return;Keyboard.dismiss();setQuery('');setCreateRequest(0);setSectionFilter('all');setSceneKey(value=>value+1);setSection(key);};
   const openPending=()=>{setQueuedUserId(pending[0]?.id??null);openSection('users');};
   const rowSurface=({pressed,hovered}:any)=>({backgroundColor:pressed?t.soft:hovered?t.panel:'transparent'});
-  const visible=sections.filter(item=>(item.title+' '+item.description).toLocaleLowerCase('ru').includes(directoryQuery.trim().toLocaleLowerCase('ru')));
+  const visible=sections.filter(item=>(item.key!=='alerts'||onOpenAlerts)&&(item.title+' '+item.description).toLocaleLowerCase('ru').includes(directoryQuery.trim().toLocaleLowerCase('ru')));
 
   return <View style={[s.root,{backgroundColor:t.background}]}>
     <Reanimated.View testID="admin-directory-scene" pointerEvents={section?'none':'auto'} aria-hidden={section!==null} accessibilityElementsHidden={section!==null} importantForAccessibility={section?'no-hide-descendants':'auto'} style={[StyleSheet.absoluteFill,directoryMotion]}>
@@ -71,7 +72,7 @@ export default function AdminDirectory({onExit,onProfile,administratorName='Ад
           <Ionicons name="chevron-forward" size={22} color={t.muted}/>
         </Pressable>}
         <View style={{marginTop:pending.length&&!directoryQuery.trim()?18:0}}>
-          {visible.map(item=><Pressable key={item.key} testID={`admin-section-${item.key}`} accessibilityRole="button" accessibilityLabel={item.title} onPress={()=>openSection(item.key)} style={state=>[s.section,rowSurface(state)]}>
+          {visible.map(item=><Pressable key={item.key} testID={`admin-section-${item.key}`} accessibilityRole="button" accessibilityLabel={item.title} onPress={()=>item.key==='alerts'?onOpenAlerts?.():openSection(item.key)} style={state=>[s.section,rowSurface(state)]}>
             <View style={[s.sectionIcon,{backgroundColor:t.soft}]}>{item.family==='ion'?<Ionicons name={item.icon as React.ComponentProps<typeof Ionicons>['name']} size={28} color={t.accent}/>:<MaterialCommunityIcons name={item.icon as React.ComponentProps<typeof MaterialCommunityIcons>['name']} size={28} color={t.accent}/>}</View>
             <View style={s.copy}><Text style={[s.title,{color:t.text}]}>{item.title}</Text><Text style={[s.description,{color:t.muted}]}>{item.key==='users'?employeeCount(users.length):item.key==='departments'?`${departments.length} ${departments.length%10===1&&departments.length%100!==11?'отдел':departments.length%10>=2&&departments.length%10<=4&&(departments.length%100<12||departments.length%100>14)?'отдела':'отделов'} компании`:item.description}</Text></View>
             <Ionicons name="chevron-forward" size={22} color={t.muted}/>
