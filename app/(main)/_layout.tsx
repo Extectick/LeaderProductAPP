@@ -5,9 +5,7 @@ import { useAppealUpdates } from '@/hooks/useAppealUpdates';
 import { useNotify } from '@/components/NotificationHost';
 import { normalizeRoutePath } from '@/src/shared/lib/routePath';
 import { startAppealsOutboxAutoFlush, stopAppealsOutboxAutoFlush } from '@/src/features/appeals/sync/outbox';
-import { bindPushNavigation, helpPushNavigationTarget } from '@/utils/pushNotifications';
-import { HelpNotificationsBridge } from '@/src/features/help/HelpNotificationsBridge';
-import {StartupNavigationContext} from '@/src/features/navigation/StartupNavigationContext';
+import { bindPushNavigation } from '@/utils/pushNotifications';
 import { getProfileGate } from '@/utils/profileGate';
 import {
   getAppealMuteStatus,
@@ -20,7 +18,6 @@ import { AppState, StyleSheet, View } from 'react-native';
 
 function AppealsNotificationsBridge() {
   const auth = useContext(AuthContext);
-  const startupNavigationPending=useContext(StartupNavigationContext);
   const router = useRouter();
   const pathname = usePathname();
   const notify = useNotify();
@@ -48,30 +45,21 @@ function AppealsNotificationsBridge() {
   }, [auth?.profile?.departmentRoles, auth?.profile?.employeeProfile?.department?.id]);
 
   useEffect(() => {
-    // Startup owns the initial response until its route commits. Binding a
-    // second cold-start reader under the cover would race replace with push.
-    if (startupNavigationPending || !auth?.isAuthenticated || !Number.isSafeInteger(Number(auth.profile?.id)) || Number(auth.profile?.id)<=0) return;
+    if (!auth?.isAuthenticated) return;
     let cleanup: (() => void) | undefined;
-    let alive=true;
     bindPushNavigation((appealId) => {
-      if(!alive)return false;
       router.push(`/(main)/services/appeals/${appealId}` as any);
-      return true;
-    }, (ticketId,target) => {
-      if(!alive||target?.recipientUserId!==undefined&&target.recipientUserId!==Number(auth?.profile?.id))return false;
-      router.push(helpPushNavigationTarget({ ...target, ticketId }) as any);
-      return true;
     })
       .then((cb) => {
-        if(!alive)cb();else cleanup = cb;
+        cleanup = cb;
       })
       .catch((error) => {
         console.warn('[push] navigation binding failed', error);
       });
     return () => {
-      alive=false;cleanup?.();
+      cleanup?.();
     };
-  }, [auth?.isAuthenticated, auth?.profile?.id,router,startupNavigationPending]);
+  }, [auth?.isAuthenticated, router]);
 
   const rememberShown = useCallback((key: string) => {
     if (!key) return false;
@@ -363,7 +351,6 @@ export default function MainLayout() {
   return (
     <View style={styles.container}>
       <AppealsNotificationsBridge />
-      <HelpNotificationsBridge />
 
       {/* Общие UI элементы */}
       {/* <AppHeader /> */}
