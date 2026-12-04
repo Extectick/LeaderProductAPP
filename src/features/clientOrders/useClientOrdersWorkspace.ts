@@ -59,9 +59,9 @@ import React from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 import { isReconciledOrderOperation, isSameOrderOperation, orderChangeReview } from './lib/orderOperationIntegrity';
 import { acceptedSubmissionConfirmsDeviceDraft, sameDeviceDraftInput } from './lib/deviceDraftRecovery';
-import { matchesDeliveryDateRange, matchesOrderState, mergeOrderState } from './lib/orderStateReconciliation';
+import { isRealizedCanonicalOrder, matchesDeliveryDateRange, matchesOrderState, mergeOrderState, orderStateSummary } from './lib/orderStateReconciliation';
 import { kickOrderOutbox, retryOrderOutboxNow, isAsyncOrderOutboxEnabled } from './offline/orderOutbox';
-import { readOrderMirrors, refreshOrderMirrors, retireRedundantDeviceDraft } from './offline/orderOutboxDatabase';
+import { cacheRealizedOrderDetail, readOrderMirror, readOrderMirrors, readReconciledOrderDrafts, refreshOrderMirrors, retireRedundantDeviceDraft } from './offline/orderOutboxDatabase';
 import { orderOutboxChangeVersion, subscribeOrderOutboxChange } from './offline/orderOutboxEvents';
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
 import { getServerStatus } from '@/src/shared/network/serverStatus';
@@ -894,6 +894,7 @@ function isSameListOrder(left: ClientOrder, right: ClientOrder) {
 function isOlderSubmissionSummary(current: ClientOrder, summary: ClientOrder) {
   const rollsBackSubmission = (isQueuedClientOrder(current) && summary.syncState === 'DRAFT')
     || (!!current.isPostedIn1c && !summary.isPostedIn1c)
+    || (isRealizedCanonicalOrder(current) && !isRealizedCanonicalOrder(summary))
     || (current.syncState === 'SYNCED' && !!current.number1c
       && (isQueuedClientOrder(summary) || summary.syncState === 'DRAFT'));
   if (!rollsBackSubmission || (summary.revision || 0) > (current.revision || 0)) return false;
@@ -1373,6 +1374,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     [auth?.profile?.id, todayDateKey]
   );
   const [orders, setOrders] = React.useState<ClientOrder[]>([]);
+  const [realizedDraftOrders, setRealizedDraftOrders] = React.useState(() => new Map<string, ClientOrder>());
+  const [reconciledDrafts, setReconciledDrafts] = React.useState<{ userId: string; guid: string; drafts: ClientOrder[] }>();
   const [deviceDraftEntries, setDeviceDraftEntries] = React.useState<DeviceDraftEntry[]>([]);
   const [deviceDraftsHydrated, setDeviceDraftsHydrated] = React.useState(false);
   useDraftBackups(offlineUserId, deviceDraftEntries,
@@ -1418,7 +1421,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const [loadingOrders, setLoadingOrders] = React.useState(false);
   const [loadingMoreOrders, setLoadingMoreOrders] = React.useState(false);
   const [loadingDetail, setLoadingDetail] = React.useState(false);
-  const [pendingDetail, setPendingDetail] = React.useState<{guid: string; readState: ClientOrderReadState} | null>(null);
+  const [pendingDetail, setPendingDetail] = React.useState<{guid: string; readState: ClientOrderReadState; offlineSummary?: true} | null>(null);
   const [detailRefreshEpoch, setDetailRefreshEpoch] = React.useState(0);
   const [defaultsReadState, setDefaultsReadState] = React.useState<ClientOrderReadState | null>(null);
   const [loadingReceiptPrices, setLoadingReceiptPrices] = React.useState(false);
@@ -1543,6 +1546,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setLoadingDetail(false); setLoadingDefaults(false); setDefaultsReadState(null); setDefaultsRefreshStatus('idle'); defaultsTouchedRef.current.clear(); setError(null);
     settingsRef.current = null; setSettings(null); setPaymentFormOptions([]); setDeliveryMethodOptions([]);
     apiOrdersRef.current = []; setOrders([]); deviceDraftEntriesRef.current = []; setDeviceDraftEntries([]);
+    setRealizedDraftOrders(new Map());
     const meta = {total: 0, limit: ORDERS_PAGE_SIZE, offset: 0, statusCounts: {}};
     ordersMetaRef.current = meta; setOrdersMeta(meta);
     // Durable drafts/journals remain under the originating account's storage key.
@@ -1662,6 +1666,10 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const selectedDeviceStatus = selectedGuid
     ? deviceDraftEntries.find(entry => entry.order.guid === selectedGuid || entry.serverGuid === selectedGuid)?.status
     : undefined;
+  const selectedCanonicalOrder = React.useMemo(() => selectedOrder?.origin === 'device'
+    ? orders.find(order => isRealizedCanonicalOrder(order) && isSameListOrder(order, selectedOrder))
+      ?? realizedDraftOrders.get(selectedOrder.clientOrderId ?? '')
+    : undefined, [orders, realizedDraftOrders, selectedOrder]);
   const readOnly = !!pendingDetail || !!selectedOrder?.readConflict || !!selectedOrder?.readOnly || !!selectedOrder?.hasRealization || ['SENDING','API_ACCEPTED'].includes(selectedDeviceStatus || '');
   const mutationLocked = saving || submitting || copying || cancelling || deletingDraft;
   const selectedOrderQueued = isQueuedClientOrder(selectedOrder);
@@ -1741,7 +1749,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     settings?.deliveryDateIssueMessage,
   ]);
   const canSubmitOrder =
-    !readOnly && (!verificationRequired || isAsyncOrderOutboxEnabled()) && validation.canSubmit &&
+    !readOnly && !selectedCanonicalOrder && (!verificationRequired || isAsyncOrderOutboxEnabled()) && validation.canSubmit &&
     (!(selectedOrder?.origin === 'device' && (selectedOrder as any).offlineDraftStatus === 'READY_TO_SEND') || dirty) &&
     (!selectedOrderQueued || dirty || selectedOrderHas1cError) &&
     (!selectedOrderSynced || dirty || selectedOrderHas1cError);
@@ -1759,9 +1767,22 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const localWeight = draftMetrics.weight;
   const localProfitAvailable = draftMetrics.profitItems > 0;
   const visibleDeviceOrders = React.useMemo(
-    () => deviceDraftEntries.map((entry) => preserveSubmittedVersion(entry.order, orders.find(order => isSameListOrder(order, entry.order)), entry.payload))
-      .filter((order) => orderMatchesFilters(order, filters)),
-    [deviceDraftEntries, filters, orders]
+    () => {
+      // Multiple identities may match different rows. Preserve the earliest
+      // API list match, just as Array.find did, with one index per refresh.
+      const aliases = new Map<string, number>();
+      orders.forEach((order, index) => {
+        for (const key of orderIdentityKeys(order)) if (!aliases.has(key)) aliases.set(key, index);
+      });
+      return deviceDraftEntries.flatMap(entry => {
+        let first = orders.length;
+        for (const key of orderIdentityKeys(entry.order)) first = Math.min(first, aliases.get(key) ?? orders.length);
+        const canonical = orders[first];
+        if (isRealizedCanonicalOrder(canonical) || realizedDraftOrders.has(entry.clientOrderId)) return [];
+        return [preserveSubmittedVersion(entry.order, canonical, entry.payload)];
+      }).filter(order => orderMatchesFilters(order, filters));
+    },
+    [deviceDraftEntries, filters, orders, realizedDraftOrders]
   );
   const visibleApiOrders = React.useMemo(
     () => orders.filter((order) => orderMatchesFilters(order, filters)),
@@ -2028,18 +2049,33 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     markDirty();
   }, [markDirty]);
 
-  const applySavedOrderToList = React.useCallback((order: ClientOrder) => {
+  const applySavedOrderToList = React.useCallback((order: ClientOrder, updateTotal = true) => {
     if (activeOfflineUserRef.current !== offlineUserId || isDeviceOnlyOrder(order)) return;
     const current = apiOrdersRef.current.filter(item => !isDeviceOnlyOrder(item));
     const previous = current.find(item => isSameListOrder(item, order));
     if (previous && isOlderSubmissionSummary(previous, order)) return;
+    if (order.clientOrderId && deviceDraftEntriesRef.current.some(entry => isSameListOrder(entry.order, order))) {
+      const clientOrderId = order.clientOrderId;
+      setRealizedDraftOrders(current => {
+        const fact = current.get(clientOrderId);
+        if (fact && isOlderSubmissionSummary(fact, order)) return current;
+        if (isRealizedCanonicalOrder(order)) {
+          if (fact?.revision === order.revision && fact.updatedAt === order.updatedAt) return current;
+          return new Map(current).set(clientOrderId, order);
+        }
+        if (!fact) return current;
+        const next = new Map(current);
+        next.delete(clientOrderId);
+        return next;
+      });
+    }
     if (previous && JSON.stringify(previous) === JSON.stringify(order)) return;
     const existing = current.some(item => isSameListOrder(item, order));
     const matches = orderMatchesFilters(order, filtersRef.current);
     const remaining = current.filter(item => !isSameListOrder(item, order));
     const next = sortClientOrdersForWorkspace(matches ? [order, ...remaining] : remaining);
     const nextMeta = { ...ordersMetaRef.current,
-      total: Math.max(0, ordersMetaRef.current.total + Number(matches) - Number(existing)),
+      total: updateTotal ? Math.max(0, ordersMetaRef.current.total + Number(matches) - Number(existing)) : ordersMetaRef.current.total,
     };
     // Update refs synchronously: bulk sends and pending list reads must see the
     // server identity immediately, before React commits the next render.
@@ -2503,28 +2539,37 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       const start = queueProbeOffsetRef.current % identifiers.length;
       const batch = [...identifiers.slice(start), ...identifiers.slice(0, start)].slice(0, 50);
       queueProbeOffsetRef.current = (start + batch.length) % identifiers.length;
-      const states = await getClientOrderStates(batch, offlineUserId,
-        deviceDraftEntriesRef.current.filter(entry => ['ON_DEVICE', 'SEND_ERROR', 'NEEDS_EDIT', 'PRICE_REVIEW'].includes(entry.status)).map(entry => entry.clientOrderId));
+      const proofIds = deviceDraftEntriesRef.current
+        .filter(entry => ['ON_DEVICE', 'SEND_ERROR', 'NEEDS_EDIT', 'PRICE_REVIEW'].includes(entry.status))
+        .map(entry => entry.clientOrderId);
+      const states = await getClientOrderStates(batch, offlineUserId, proofIds, proofIds);
       if (!isCurrent()) return false;
       if (Platform.OS !== 'web') await refreshOrderMirrors(offlineUserId, states);
       for (const state of states) {
-        if (!isCurrent() || state.createdByUser?.id !== Number(offlineUserId)) break;
+        if (!isCurrent()) break;
+        if (state.createdByUser?.id !== Number(offlineUserId)) continue;
         const entry = deviceDraftEntriesRef.current.find(item => matchesOrderState(item.order, state));
         const open = entry && (selectedGuidRef.current === entry.order.guid || selectedGuidRef.current === entry.serverGuid);
         // Do not delete or replace a document currently being edited (even before its debounce commits).
         if (entry && !open && Platform.OS !== 'web') {
           const retired = await retireRedundantDeviceDraft(offlineUserId, entry, state);
           if (!isCurrent()) break;
-          if (retired) applySavedOrderToList(retired);
+          if (retired) {
+            applySavedOrderToList(retired, !isRealizedCanonicalOrder(retired));
+            continue;
+          }
         }
         const current = apiOrdersRef.current.find(item => matchesOrderState(item, state))
           || mirrors.find(item => matchesOrderState(item, state));
-        if (current) applySavedOrderToList(mergeOrderState(current, state));
+        if (current) {
+          const next = mergeOrderState(current, state);
+          applySavedOrderToList(next, !isRealizedCanonicalOrder(next));
+        }
         else if (entry) {
-          // Only canonical status enters the server list. The independent local edit still wins in the UI.
-          applySavedOrderToList({ ...entry.order, ...state, origin: 'local', items: [], events: [],
+          applySavedOrderToList({ ...entry.order, ...orderStateSummary(state), origin: 'local', items: [], events: [],
             contentToken: undefined, submittedVersion: undefined, draftReview: null, submissionErrorDetails: null,
-            readOnly: !!state.hasRealization, status1c: null, currentState1c: null, documentStatus1c: null });
+            readOnly: !!state.hasRealization, status1c: null, currentState1c: null, documentStatus1c: null },
+          !isRealizedCanonicalOrder(state));
         }
       }
       return true;
@@ -2784,7 +2829,9 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       if (cancelled) return;
       for (const order of mirrors) {
         const existing = apiOrdersRef.current.find(item => isSameListOrder(item, order));
-        if (!existing || (order.revision >= existing.revision && Date.parse(order.updatedAt || '') > Date.parse(existing.updatedAt || ''))) applySavedOrderToList(order);
+        if (!existing || (order.revision >= existing.revision && Date.parse(order.updatedAt || '') > Date.parse(existing.updatedAt || ''))) {
+          applySavedOrderToList(order, !isRealizedCanonicalOrder(order));
+        }
       }
     }).catch(() => {});
     kickOrderOutbox();
@@ -3428,23 +3475,48 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setPendingDetail(null);
     setDetailRefreshEpoch(0);
     const requestUser = activeOfflineUserRef.current;
-    const deviceEntry = findDeviceDraftEntry(guid);
-    if (deviceEntry) {
-      const order = preserveSubmittedVersion(deviceEntry.order, apiOrdersRef.current.find(item => isSameListOrder(item, deviceEntry.order)), deviceEntry.payload);
-      applyOrderDetail(order);
-      return order;
-    }
-
     const requestId = ++detailRequestIdRef.current;
+    const editVersion = draftEditVersionRef.current;
+    const isCurrent = () => !controller.signal.aborted && activeOfflineUserRef.current === requestUser
+      && detailRequestIdRef.current === requestId && selectedGuidRef.current === guid
+      && draftEditVersionRef.current === editVersion;
     setLoadingDetail(true);
     setError(null);
     try {
-      const order = await getClientOrder(guid, {signal: controller.signal, expectedUserId: Number(requestUser) > 0 ? Number(requestUser) : undefined});
-      if (controller.signal.aborted || activeOfflineUserRef.current !== requestUser || detailRequestIdRef.current !== requestId || selectedGuidRef.current !== guid) return null;
-      applyOrderDetail(order);
+      const deviceEntry = findDeviceDraftEntry(guid);
+      const matches = (order: ClientOrder) => isRealizedCanonicalOrder(order)
+        && (orderMatchesInvoiceIdentifier(order, guid) || !!deviceEntry && isSameListOrder(order, deviceEntry.order));
+      let canonical = apiOrdersRef.current.find(matches)
+        ?? (deviceEntry ? realizedDraftOrders.get(deviceEntry.clientOrderId) : undefined);
+      if (Platform.OS !== 'web' && (deviceEntry || !getServerStatus().isReachable)) {
+        const mirror = await readOrderMirror(offlineUserId, {guid, clientOrderId: deviceEntry?.clientOrderId}).catch(() => null);
+        if (mirror && matches(mirror) && (!canonical || (mirror.revision >= canonical.revision
+          && Date.parse(mirror.updatedAt || '') >= Date.parse(canonical.updatedAt || '')))) canonical = mirror;
+      }
+      if (!isCurrent()) return null;
+      if (deviceEntry && !canonical) {
+        const order = preserveSubmittedVersion(deviceEntry.order, apiOrdersRef.current.find(item => isSameListOrder(item, deviceEntry.order)), deviceEntry.payload);
+        applyOrderDetail(order);
+        return order;
+      }
+      if (canonical && !getServerStatus().isReachable) {
+        applyOrderDetail({...canonical, readOnly: true}, {refreshCommercialData: false});
+        if (!canonical.items?.length && (canonical.itemsCount ?? 0) > 0) {
+          setPendingDetail({guid: canonical.guid, offlineSummary: true,
+            readState: {source: 'local', checkedAt: null, stale: true, refreshPending: false, verificationRequired: true}});
+        }
+        return canonical;
+      }
+      const fetched = await getClientOrder(canonical?.guid ?? guid, {signal: controller.signal, expectedUserId: Number(requestUser) > 0 ? Number(requestUser) : undefined});
+      if (!isCurrent()) return null;
+      const order = canonical && isOlderSubmissionSummary(canonical, fetched) ? canonical : fetched;
+      if (Platform.OS !== 'web' && isRealizedCanonicalOrder(order)) {
+        void cacheRealizedOrderDetail(offlineUserId, order).catch(() => {});
+      }
+      applyOrderDetail(isRealizedCanonicalOrder(order) ? {...order, readOnly: true} : order);
       return order;
     } catch (e: any) {
-      if (controller.signal.aborted || activeOfflineUserRef.current !== requestUser || detailRequestIdRef.current !== requestId) return null;
+      if (!isCurrent()) return null;
       if (e?.code === 'CLIENT_ORDER_READ_PENDING') {
         documentStartedRef.current = true; setDocumentStarted(true);
         setSelectedGuid(guid); setSelectedOrder(null);
@@ -3456,7 +3528,34 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     } finally {
       if (detailRequestIdRef.current === requestId) setLoadingDetail(false);
     }
-  }, [applyOrderDetail, beginRead, findDeviceDraftEntry]);
+  }, [applyOrderDetail, beginRead, findDeviceDraftEntry, offlineUserId, realizedDraftOrders]);
+
+  React.useEffect(() => {
+    if (serverStatus.isReachable && pendingDetail?.offlineSummary && selectedGuidRef.current === pendingDetail.guid) {
+      void loadDetail(pendingDetail.guid);
+    }
+  }, [loadDetail, pendingDetail, serverStatus.isReachable]);
+
+  React.useEffect(() => {
+    if (!selectedCanonicalOrder || dirty || !selectedGuid || !getServerStatus().isReachable) return;
+    if (selectedGuidRef.current === selectedGuid) void loadDetail(selectedGuid);
+  }, [dirty, loadDetail, selectedCanonicalOrder, selectedGuid]);
+
+  const historyGuid = isRealizedCanonicalOrder(selectedOrder) ? selectedOrder?.guid : undefined;
+  React.useEffect(() => {
+    if (Platform.OS === 'web' || !historyGuid) return;
+    let active = true;
+    const refresh = () => {
+      void readReconciledOrderDrafts(offlineUserId, historyGuid).then(drafts => {
+        if (active && activeOfflineUserRef.current === offlineUserId) setReconciledDrafts({userId: offlineUserId, guid: historyGuid, drafts});
+      }).catch(() => {});
+    };
+    refresh();
+    const unsubscribe = subscribeOrderOutboxChange(event => { if (event.userId === offlineUserId && event.draftIds?.length) refresh(); });
+    return () => { active = false; unsubscribe(); };
+  }, [historyGuid, offlineUserId]);
+  const archivedDrafts = reconciledDrafts && reconciledDrafts.guid === historyGuid && reconciledDrafts.userId === offlineUserId
+    ? reconciledDrafts.drafts : undefined;
 
   const detailNeedsRefresh = !!(pendingDetail?.readState.refreshPending || selectedOrder?.readState?.refreshPending);
   React.useEffect(() => {
@@ -3923,6 +4022,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     if (readOnly || foregroundSaveRef.current || (Platform.OS === 'web' && deviceDraftSyncingRef.current)) return null;
     if (options?.reason === 'autosave' && failedAutosaveVersionRef.current === draftEditVersionRef.current) return null;
     if (activeOfflineUserRef.current !== offlineUserId) return null;
+    if (selectedCanonicalOrder && (options?.serverOnly || options?.intent === 'SUBMIT')) return null;
     if (options?.serverOnly && !getServerStatus().isReachable) {
       setError('Для создания ссылки нужно подключение к серверу. Изменения сохранены на устройстве.');
       return null;
@@ -4219,6 +4319,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     mergeSavedOrderIntoDraft,
     readOnly,
     verificationRequired,
+    selectedCanonicalOrder,
     removeDeviceDraftEntry,
     replaceDeviceDraftEntries,
     saveDraftOnDevice,
@@ -5200,14 +5301,16 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       setCopying(true);
       setOrdersError(null);
 
-      const deviceEntry = findDeviceDraftEntry(target.guid);
-      if (deviceEntry) {
+      const sourceOrder = archivedDrafts?.includes(target) ? target
+        : !isRealizedCanonicalOrder(target) ? findDeviceDraftEntry(target.guid)?.order : undefined;
+      if (sourceOrder) {
         const nowIso = new Date().toISOString();
         const localGuid = makeDeviceDraftGuid();
-        const sourceDraft = normalizeDraftOrder(orderToDraft(deviceEntry.order));
+        const sourceDraft = normalizeDraftOrder(orderToDraft(sourceOrder));
         const copiedDraft = normalizeDraftOrder({
           ...sourceDraft,
           guid: localGuid,
+          contentToken: undefined,
           deliveryMethod: deliveryMethodForNewOrder(sourceDraft.deliveryMethod),
           clientOrderId: makeClientOrderId(),
           clientRevision: 1,
@@ -5229,12 +5332,12 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           }),
         });
         const sourceSelections: DraftSelections = {
-          organization: deviceEntry.order.organization || null,
-          counterparty: deviceEntry.order.counterparty || null,
-          agreement: deviceEntry.order.agreement || null,
-          contract: deviceEntry.order.contract || null,
-          warehouse: deviceEntry.order.warehouse || null,
-          deliveryAddress: deviceEntry.order.deliveryAddress || null,
+          organization: sourceOrder.organization || null,
+          counterparty: sourceOrder.counterparty || null,
+          agreement: sourceOrder.agreement || null,
+          contract: sourceOrder.contract || null,
+          warehouse: sourceOrder.warehouse || null,
+          deliveryAddress: sourceOrder.deliveryAddress || null,
         };
         const copiedOrder = buildDeviceOrderFromDraft({
           draft: copiedDraft,
@@ -5282,7 +5385,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     } finally {
       setCopying(false);
     }
-  }, [applySavedOrderToList, copying, findDeviceDraftEntry, replaceDeviceDraftEntries]);
+  }, [applySavedOrderToList, archivedDrafts, copying, findDeviceDraftEntry, replaceDeviceDraftEntries]);
 
   const runCancel = React.useCallback(async (target?: { guid: string; revision: number }) => {
     if (!target && readOnly) {setError('Сначала проверьте актуальное состояние заказа в 1С.'); return;}
@@ -5433,6 +5536,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     clearFilters,
     selectedGuid,
     selectedOrder,
+    archivedDrafts,
     selectedOrderQueued,
     selectedOrderSynced,
     selectedOrderHas1cError,
