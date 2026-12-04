@@ -9,7 +9,7 @@ import type { ClientOrderProduct } from '@/utils/clientOrdersService';
 import type { CatalogChange, CatalogProduct, CatalogSearchResult } from '../model/catalog.types';
 
 const DATABASE_NAME = 'leader-product-catalog.db';
-const DATABASE_VERSION = 5;
+const DATABASE_VERSION = 6;
 
 type CatalogMeta = {
   epoch: string | null;
@@ -205,6 +205,12 @@ async function migrate(db: SQLite.SQLiteDatabase) {
       api_scope TEXT NOT NULL, user_id TEXT NOT NULL, client_order_id TEXT NOT NULL, client_revision INTEGER NOT NULL,
       order_json TEXT NOT NULL, updated_at TEXT NOT NULL,
       PRIMARY KEY(api_scope, user_id, client_order_id)
+    );
+    CREATE TABLE IF NOT EXISTS offline_order_draft_history (
+      api_scope TEXT NOT NULL, user_id TEXT NOT NULL, order_guid TEXT NOT NULL, client_order_id TEXT NOT NULL,
+      client_revision INTEGER NOT NULL, payload_hash TEXT NOT NULL,
+      order_json TEXT NOT NULL, payload_json TEXT NOT NULL, archived_at TEXT NOT NULL,
+      PRIMARY KEY(api_scope, user_id, order_guid, client_order_id, client_revision, payload_hash)
     );
     PRAGMA user_version = ${DATABASE_VERSION};
       `);

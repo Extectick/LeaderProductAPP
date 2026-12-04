@@ -69,6 +69,19 @@ describe("clientOrdersService", () => {
     expect(apiClientMock).not.toHaveBeenCalled();
   });
 
+  it('handles a pending canonical order response under the selected account', async () => {
+    const signal = new AbortController().signal;
+    apiClientMock.mockResolvedValueOnce({
+      ok: true, status: 202, data: { pending: true, item: null, readState: { refreshPending: true } },
+    } as any);
+    await expect(getClientOrder('order-guid', { signal, expectedUserId: '42' })).rejects.toMatchObject({
+      code: 'CLIENT_ORDER_READ_PENDING', refreshPending: true,
+    });
+    expect(apiClientMock).toHaveBeenCalledWith('/api/client-orders/order-guid', {
+      timeoutMs: 65_000, signal, expectedUserId: '42',
+    });
+  });
+
   it("builds list query and normalizes items/events arrays", async () => {
     apiClientMock.mockResolvedValueOnce({
       ok: true,

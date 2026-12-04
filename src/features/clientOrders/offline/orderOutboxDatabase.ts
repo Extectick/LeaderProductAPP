@@ -6,8 +6,8 @@ import { isAutomaticSubmission, matchingSubmissionReceipt, submittedOrderConfirm
 import { reviewFromError } from '../lib/draftReview';
 import { orderBusinessInputHash, submittedVersionOf } from '../lib/orderSubmissionPresentation';
 import type { ClientOrder, ClientOrderState } from '@/utils/clientOrdersService';
-import { matchesOrderState, mergeOrderState } from '../lib/orderStateReconciliation';
-import { acceptedInputMatchesDeviceDraft } from '../lib/deviceDraftRecovery';
+import { isRealizedCanonicalOrder, matchesOrderState, mergeOrderState, orderStateSummary } from '../lib/orderStateReconciliation';
+import { acceptedInputMatchesDeviceDraft, finalizedOrderMatchesDeviceDraft, type RecoverableDeviceDraft } from '../lib/deviceDraftRecovery';
 import { legacyOrderMatches } from '../lib/legacyOrderRecovery';
 import { ORDER_API_SCOPE, legacyOrderApiScope, localOrderApiScope } from './orderOutboxScope';
 
@@ -204,6 +204,75 @@ export async function readOrderMirrors(userId: string): Promise<ClientOrder[]> {
   return (await db.getAllAsync<any>('SELECT order_json FROM offline_order_mirrors WHERE user_id=? AND api_scope=? ORDER BY updated_at DESC LIMIT 100', userId, ORDER_API_SCOPE)).map(row => JSON.parse(row.order_json));
 }
 
+export async function readOrderMirror(userId: string, identity: { guid: string; clientOrderId?: string | null }) {
+  const db = await database();
+  const clientOrderId = identity.clientOrderId || '';
+  const row = await db.getFirstAsync<{ order_json: string }>(`SELECT order_json FROM offline_order_mirrors
+    WHERE user_id=? AND api_scope=? AND (json_extract(order_json,'$.guid')=? OR json_extract(order_json,'$.appGuid')=?)
+    ORDER BY (client_order_id=?) DESC, updated_at DESC LIMIT 1`, userId, ORDER_API_SCOPE, identity.guid, identity.guid, clientOrderId);
+  if (row) return JSON.parse(row.order_json) as ClientOrder;
+  if (!clientOrderId || !identity.guid.startsWith('device-order-')) return null;
+  const matched = await db.getFirstAsync<{ order_json: string }>(`SELECT order_json FROM offline_order_mirrors
+    WHERE user_id=? AND api_scope=? AND client_order_id=?`, userId, ORDER_API_SCOPE, clientOrderId);
+  return matched ? JSON.parse(matched.order_json) as ClientOrder : null;
+}
+
+export async function readReconciledOrderDrafts(userId: string, orderGuid: string) {
+  const db = await database();
+  const rows = await db.getAllAsync<{ order_json: string }>(`SELECT order_json FROM offline_order_draft_history
+    WHERE user_id=? AND api_scope=? AND order_guid=? ORDER BY archived_at DESC,client_revision DESC`, userId, ORDER_API_SCOPE, orderGuid);
+  return rows.map(row => JSON.parse(row.order_json) as ClientOrder);
+}
+
+function isOlderOrderState(next: { revision: number; updatedAt?: string }, previous: ClientOrder) {
+  return next.revision < previous.revision || (next.revision === previous.revision
+    && Date.parse(next.updatedAt || '') < Date.parse(previous.updatedAt || ''));
+}
+
+function completeRealizedOrderDetail(order: ClientOrder) {
+  if (!isRealizedCanonicalOrder(order) || order.syncState !== 'SYNCED' || !order.items.length
+    || order.sourceTruncated || order.readConflict || order.readState?.stale || order.readState?.refreshPending
+    || order.readState?.verificationRequired || order.readState?.source === 'none') return false;
+  const activeItems = order.items.filter(item => !item.isCancelled).length;
+  // Detail responses can count cancelled rows, while a list summary counts active rows.
+  return order.itemsCount == null || order.itemsCount === activeItems || order.itemsCount === order.items.length;
+}
+
+function mirrorFromState(previous: ClientOrder, state: ClientOrderState): ClientOrder {
+  const next = mergeOrderState(previous, state);
+  if (next === previous) return previous;
+  const sameRevision = state.revision === previous.revision;
+  if (sameRevision && !isRealizedCanonicalOrder(next) && !isRealizedCanonicalOrder(previous)) return next;
+  const sameRealizedVersion = sameRevision && completeRealizedOrderDetail(previous)
+    && isRealizedCanonicalOrder(next) && next.syncState === 'SYNCED'
+    && Date.parse(state.updatedAt || '') === Date.parse(previous.updatedAt || '')
+    && state.status === previous.status && state.totalAmount === previous.totalAmount
+    && state.itemsCount === previous.items.filter(item => !item.isCancelled).length;
+  return sameRealizedVersion ? next : { ...next, items: [], events: [] };
+}
+
+async function writeOrderMirror(tx: SQLiteDatabase, userId: string, clientOrderId: string, order: ClientOrder) {
+  await tx.runAsync(`INSERT INTO offline_order_mirrors(api_scope,user_id,client_order_id,client_revision,order_json,updated_at) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(api_scope,user_id,client_order_id) DO UPDATE SET client_revision=excluded.client_revision,order_json=excluded.order_json,updated_at=excluded.updated_at`,
+  ORDER_API_SCOPE, userId, clientOrderId, order.clientRevision ?? 0, JSON.stringify(order), new Date().toISOString());
+}
+
+export async function cacheRealizedOrderDetail(userId: string, order: ClientOrder) {
+  if (order.createdByUser?.id !== Number(userId) || !completeRealizedOrderDetail(order)) return;
+  const clientOrderId = order.clientOrderId || `legacy-server:${order.guid}`;
+  const db = await database();
+  await withSQLiteWriteTransaction(db, async tx => {
+    const row = await tx.getFirstAsync<{ order_json: string }>(`SELECT order_json FROM offline_order_mirrors
+      WHERE user_id=? AND api_scope=? AND client_order_id=?`, userId, ORDER_API_SCOPE, clientOrderId);
+    if (row) {
+      const previous: ClientOrder = JSON.parse(row.order_json);
+      if (previous.guid !== order.guid || isOlderOrderState(order, previous)) return;
+    }
+    const cached = { ...order, readOnly: true, contentToken: undefined };
+    await writeOrderMirror(tx, userId, clientOrderId, cached);
+  });
+}
+
 /** Persist status advancement, so cold starts cannot resurrect an old QUEUED ACK. */
 export async function refreshOrderMirrors(userId: string, states: ClientOrderState[]) {
   if (!states.length) return;
@@ -214,7 +283,7 @@ export async function refreshOrderMirrors(userId: string, states: ClientOrderSta
       const previous: ClientOrder = JSON.parse(row.order_json);
       const state = states.find(item => item.createdByUser?.id === Number(userId) && matchesOrderState(previous, item));
       if (!state) continue;
-      const next = mergeOrderState(previous, state);
+      const next = mirrorFromState(previous, state);
       if (JSON.stringify(previous) === JSON.stringify(next)) continue;
       await tx.runAsync('UPDATE offline_order_mirrors SET order_json=?,client_revision=?,updated_at=? WHERE user_id=? AND api_scope=? AND client_order_id=?',
         JSON.stringify(next), state.clientRevision ?? 0, new Date().toISOString(), userId, ORDER_API_SCOPE, row.client_order_id);
@@ -222,9 +291,11 @@ export async function refreshOrderMirrors(userId: string, states: ClientOrderSta
   });
 }
 
-/** Exact-row compare + mirror + delete in ONE SQLite transaction. Never touches
- * a live upload, another account/API, or an edit made during the network read. */
-export async function retireRedundantDeviceDraft(userId: string, expected: { clientOrderId: string; clientRevision: number }, state: ClientOrderState) {
+/** The mirror and any divergent copy become durable before the exact active
+ * draft is retired. An edit or send which won the transaction stays active. */
+export async function retireRedundantDeviceDraft(userId: string, expected: {
+  clientOrderId: string; clientRevision: number; updatedAt?: string; payload?: object;
+}, state: ClientOrderState) {
   const db = await database();
   let result: ClientOrder | null = null;
   await withSQLiteWriteTransaction(db, async tx => {
@@ -233,25 +304,36 @@ export async function retireRedundantDeviceDraft(userId: string, expected: { cli
     if (!row || !['ON_DEVICE', 'SEND_ERROR', 'NEEDS_EDIT', 'PRICE_REVIEW'].includes(row.status)) return;
     const local: ClientOrder = JSON.parse(row.order_json);
     if (localOrderApiScope(local, await legacyOrderApiScope(tx)) !== ORDER_API_SCOPE) return;
-    const server = { ...state, origin: 'local', items: [], events: [] } as ClientOrder;
+    if (expected.updatedAt && expected.updatedAt !== row.updated_at) return;
+    const payload = JSON.parse(row.payload_json);
+    if (expected.payload && submissionHash(expected.payload) !== submissionHash(payload)) return;
+    const server = { ...state, origin: 'local', items: [], events: [] } as ClientOrder & Pick<ClientOrderState, 'reconciliationInput'>;
+    if (row.server_guid && row.server_guid !== state.guid && row.server_guid !== state.appGuid) return;
+    const realized = isRealizedCanonicalOrder(server) && server.createdByUser?.id === Number(userId) && server.syncState === 'SYNCED'
+      && (server.clientOrderId === row.client_order_id || row.client_order_id === `legacy-server:${server.guid}`);
     const mirror = await tx.getFirstAsync<any>('SELECT order_json FROM offline_order_mirrors WHERE user_id=? AND api_scope=? AND client_order_id=?', userId, ORDER_API_SCOPE, row.client_order_id);
-    if (mirror) {
-      const previous: ClientOrder = JSON.parse(mirror.order_json);
-      if (state.revision < previous.revision || (state.revision === previous.revision
-        && Date.parse(state.updatedAt || '') < Date.parse(previous.updatedAt || ''))) return;
-    }
-    if (!acceptedInputMatchesDeviceDraft({ clientOrderId: row.client_order_id, clientRevision: row.client_revision,
-      intent: row.intent, payload: JSON.parse(row.payload_json) }, server, Number(userId))) return;
+    const previous: ClientOrder | null = mirror ? JSON.parse(mirror.order_json) : null;
+    if (previous && (previous.guid !== server.guid || isOlderOrderState(state, previous))) return;
+    const entry: RecoverableDeviceDraft = { clientOrderId: row.client_order_id,
+      clientRevision: row.client_revision, intent: row.intent, payload };
+    const redundant = realized ? finalizedOrderMatchesDeviceDraft(entry, server)
+      : acceptedInputMatchesDeviceDraft(entry, server, Number(userId));
+    if (!realized && !redundant) return;
     const active = await tx.getFirstAsync('SELECT 1 FROM offline_order_deliveries WHERE user_id=? AND api_scope=? AND client_order_id=? AND state IN (\'PENDING\',\'UPLOADING\',\'ACCEPTED\') LIMIT 1',
       userId, ORDER_API_SCOPE, row.client_order_id);
     if (active) return;
-    // Preserve reference labels for the list, never present local lines as a fresh editable server detail.
-    result = { ...local, ...server, items: [], contentToken: undefined, submittedVersion: undefined,
-      submissionErrorDetails: null, draftReview: null, readOnly: !!state.hasRealization,
-      status1c: null, currentState1c: null, documentStatus1c: null };
-    await tx.runAsync(`INSERT INTO offline_order_mirrors(api_scope,user_id,client_order_id,client_revision,order_json,updated_at) VALUES (?,?,?,?,?,?)
-      ON CONFLICT(api_scope,user_id,client_order_id) DO UPDATE SET client_revision=excluded.client_revision,order_json=excluded.order_json,updated_at=excluded.updated_at`,
-      ORDER_API_SCOPE, userId, row.client_order_id, state.clientRevision ?? 0, JSON.stringify(result), new Date().toISOString());
+    if (!redundant) await tx.runAsync(`INSERT INTO offline_order_draft_history(api_scope,user_id,order_guid,client_order_id,
+      client_revision,payload_hash,order_json,payload_json,archived_at) VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT DO NOTHING`, ORDER_API_SCOPE, userId, server.guid, row.client_order_id,
+    row.client_revision, submissionHash(payload), row.order_json, row.payload_json, new Date().toISOString());
+    // A prior mirror can carry same-version canonical details. Device data contributes only the list label.
+    const next = previous ? mirrorFromState(previous, state) : {
+      counterparty: local.counterparty, ...orderStateSummary(state), origin: 'local', items: [], events: [],
+    };
+    result = { ...next, contentToken: undefined, submittedVersion: undefined,
+      localInputHash: undefined, submissionErrorDetails: null, draftReview: null,
+      readOnly: realized || next.readOnly, readOnlyReason: realized ? 'По заказу создана проведённая реализация' : next.readOnlyReason };
+    await writeOrderMirror(tx, userId, row.client_order_id, result);
     await tx.runAsync('DELETE FROM offline_draft_lines WHERE user_id=? AND draft_id=?', userId, row.id);
     await tx.runAsync('DELETE FROM offline_drafts WHERE user_id=? AND id=? AND client_revision=?', userId, row.id, expected.clientRevision);
   });

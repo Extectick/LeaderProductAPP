@@ -1,6 +1,7 @@
 import { API_ENDPOINTS } from './apiEndpoints';
 import { apiClient } from './apiClient';
 import type { OrderGeoEventInput } from './orderGeo';
+import type { OrderReconciliationInput } from '@/src/features/clientOrders/lib/deviceDraftRecovery';
 import { isNetworkUnavailableError, toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
 import { getCatalogProductsByGuids, scheduleProductCatalogSync, searchCatalogProducts } from '@/src/features/productCatalog';
 import { getServerStatus } from '@/src/shared/network/serverStatus';
@@ -317,6 +318,9 @@ export type ClientOrderAmendmentReview = {
   changes: Array<{ lineGuid?: string; productName: string; reason: string; before: string | number | null; after: string | number | null }>;
 };
 export type ClientOrder = {
+  sourceTruncated?: boolean;
+  readConflict?: boolean;
+  readState?: { stale?: boolean; refreshPending?: boolean; verificationRequired?: boolean; source?: string } | null;
   /** Device-only comparison evidence for the exact submitted client revision. */
   acceptedInputFingerprint?: { orderGuid: string; clientRevision: number; hash: string };
   localInputHash?: string;
@@ -616,28 +620,38 @@ export async function getClientOrdersTodaySummary(options: { force?: boolean } =
   return options.force ? load() : dedupeRead(`GET ${path}`, load);
 }
 
-export async function getClientOrder(guid: string) {
+export async function getClientOrder(guid: string, options: {signal?: AbortSignal; expectedUserId?: string} = {}) {
   const path = API_ENDPOINTS.CLIENT_ORDERS.DETAIL(guid);
-  return dedupeRead(`GET ${path}`, async () => {
-    const res = await apiClient<void, ClientOrder>(path, {
-      timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
+  const load = async () => {
+    const res = await apiClient<void, ClientOrder | {pending: true; item: null; readState?: {refreshPending?: boolean}}>(path, {
+      timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS, ...options,
     });
-    if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось загрузить заказ клиента', res.message));
-    return normalizeClientOrder(res.data);
-  });
+    if (!res.ok || !res.data) throwApiError('Не удалось загрузить заказ клиента', res);
+    if ('pending' in res.data && res.data.pending && res.data.item === null) {
+      throw Object.assign(new Error('Данные заказа проверяются в 1С.'), {
+        code: 'CLIENT_ORDER_READ_PENDING', refreshPending: res.data.readState?.refreshPending === true,
+      });
+    }
+    return normalizeClientOrder(res.data as ClientOrder);
+  };
+  return options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load);
 }
 
 /** Partial canonical server state, not an editable document or a new receipt. */
 export type ClientOrderState = Pick<ClientOrder, 'guid' | 'appGuid' | 'clientOrderId' | 'clientRevision'
   | 'revision' | 'source' | 'status' | 'syncState' | 'number1c' | 'date1c' | 'isPostedIn1c'
   | 'hasRealization' | 'deliveryDate' | 'totalAmount' | 'itemsCount' | 'lastExportError' | 'last1cError'
-  | 'cancelRequestedAt' | 'queuedAt' | 'sentTo1cAt' | 'updatedAt' | 'createdByUser' | 'acceptedClientOperation'>;
+  | 'cancelRequestedAt' | 'queuedAt' | 'sentTo1cAt' | 'createdAt' | 'updatedAt' | 'createdByUser' | 'acceptedClientOperation'> & {
+    reconciliationInput?: OrderReconciliationInput | null;
+  };
 
-export async function getClientOrderStates(identifiers: string[], userId: string, proofClientOrderIds: string[] = []): Promise<ClientOrderState[]> {
+export async function getClientOrderStates(identifiers: string[], userId: string, proofClientOrderIds: string[] = [], reconciliationClientOrderIds: string[] = []): Promise<ClientOrderState[]> {
   const ids = [...new Set(identifiers.filter(Boolean))].slice(0, 50);
   if (!ids.length) return [];
-  const res = await apiClient<{ identifiers: string[]; proofClientOrderIds: string[] }, { items: ClientOrderState[] }>('/api/client-orders/states', {
-    method: 'POST', body: { identifiers: ids, proofClientOrderIds: proofClientOrderIds.filter(id => ids.includes(id)).slice(0, 50) }, expectedUserId: userId, timeoutMs: 15_000,
+  const res = await apiClient<{ identifiers: string[]; proofClientOrderIds: string[]; reconciliationClientOrderIds?: string[] }, { items: ClientOrderState[] }>('/api/client-orders/states', {
+    method: 'POST', body: { identifiers: ids, proofClientOrderIds: proofClientOrderIds.filter(id => ids.includes(id)).slice(0, 50),
+      ...(reconciliationClientOrderIds.length ? { reconciliationClientOrderIds: reconciliationClientOrderIds.filter(id => ids.includes(id)).slice(0, 50) } : {}) },
+    expectedUserId: userId, timeoutMs: 15_000,
   });
   if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось проверить состояние заказов', res.message));
   return res.data.items;

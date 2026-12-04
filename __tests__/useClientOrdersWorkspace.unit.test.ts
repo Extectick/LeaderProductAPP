@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 jest.mock('../src/features/clientOrders/offline/orderOutbox', () => ({ kickOrderOutbox: jest.fn(), retryOrderOutboxNow: jest.fn(async () => {}), isAsyncOrderOutboxEnabled: jest.fn(() => false) }));
 jest.mock('../src/features/clientOrders/offline/orderOutboxDatabase', () => ({ readOrderMirrors: jest.fn(async () => []),
+  readOrderMirror: jest.fn(), readReconciledOrderDrafts: jest.fn(), cacheRealizedOrderDetail: jest.fn(),
   refreshOrderMirrors: jest.fn(async () => {}), retireRedundantDeviceDraft: jest.fn(async () => null) }));
 
 jest.mock('@/context/AuthContext', () => {
@@ -333,6 +334,9 @@ describe('useClientOrdersWorkspace', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readOrderMirrors.mockResolvedValue([]);
+    jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readOrderMirror.mockResolvedValue(null);
+    jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readReconciledOrderDrafts.mockResolvedValue([]);
+    jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').cacheRealizedOrderDetail.mockResolvedValue(undefined);
     jest.requireMock('../src/features/clientOrders/offline/orderOutbox').isAsyncOrderOutboxEnabled.mockReturnValue(false);
     jest.useFakeTimers();
     jest.mocked(AsyncStorage.getItem).mockResolvedValue(null);
@@ -423,11 +427,36 @@ describe('useClientOrdersWorkspace', () => {
     try {
       await act(async () => { await harness.current.refreshOrders(); });
       await act(async () => { await jest.advanceTimersByTimeAsync(31_000); });
-      expect(getClientOrderStates).toHaveBeenCalledWith(expect.arrayContaining(['client-order-123']), '1', []);
+      expect(getClientOrderStates).toHaveBeenCalledWith(expect.arrayContaining(['client-order-123']), '1', [], []);
       expect(harness.current.orders[0]).toMatchObject({ number1c: 'НОУТ-128623', isPostedIn1c: true, syncState: 'SYNCED' });
       expect(getClientOrder).not.toHaveBeenCalled();
       await act(async () => { await harness.current.refreshOrders(); });
       expect(harness.current.orders[0].syncState).toBe('SYNCED');
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('uses the realized document for list, totals and opening while the local copy is still stored', async () => {
+    const entry = localEntry('realized-client-order');
+    entry.order.totalAmount = 740.76;
+    memoryDraftStore([entry]);
+    const official = queuedOrder(0, { clientOrderId: entry.clientOrderId, guid: 'official-guid', revision: 5,
+      createdByUser: {id: 1}, isPostedIn1c: true, hasRealization: true, status: 'CONFIRMED', syncState: 'SYNCED',
+      number1c: 'НОУТ-145821', totalAmount: 1481.52, itemsCount: 1,
+      items: [{ product: { guid: 'product-guid', name: 'Товар' }, quantity: 24, price: 61.73 }] });
+    jest.mocked(getClientOrders).mockResolvedValue({ items: [official], meta: { total: 1, limit: 20, offset: 0,
+      statusCounts: {CONFIRMED: 1} } } as any);
+    jest.mocked(getClientOrder).mockResolvedValue(official as any);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => { await harness.current.refreshOrders(); });
+      expect(harness.current.orders.map((order: any) => [order.guid, order.totalAmount])).toEqual([['official-guid', 1481.52]]);
+      expect(harness.current.statusCounts.all).toBe(1);
+      expect(harness.current.statusCounts.draft).toBe(0);
+      await act(async () => { await harness.current.selectOrder(entry.order.guid); });
+      expect(getClientOrder).toHaveBeenCalledWith('official-guid', expect.anything());
+      expect(harness.current.selectedOrder.items[0].quantity).toBe(24);
+      expect(harness.current.readOnly).toBe(true);
+      expect(putClientOrderByClientId).not.toHaveBeenCalled();
     } finally { await act(async () => harness.renderer.unmount()); }
   });
 
