@@ -85,6 +85,91 @@ it('does not retire a copy while its delivery is in flight', async () => {
   expect(await outbox.retireRedundantDeviceDraft('90', local, state)).toBeNull();
   expect(await offline.readOfflineDrafts('90')).toHaveLength(1);
 });
+
+it('retires the old original after 1C edits it even if the device regenerated the line ID', async () => {
+  const { outbox, local, state } = await redundantSaveFixture();
+  const previous = { ...local, clientRevision: 12, payload: { ...local.payload, deliveryDate: '2026-12-02',
+    items: [{ ...local.payload.items[0], lineGuid: 'regenerated', quantity: 12 }] } };
+  await offline.upsertOfflineDraft('90', previous);
+  const initialPayload = { ...local.payload, deliveryDate: '2026-12-02T00:00:00.000Z',
+    items: [{ ...local.payload.items[0], quantity: 12 }] };
+  const published = { ...state, status: 'CLOSED', totalAmount: 32400,
+    acceptedClientOperation: { ...state.acceptedClientOperation, payload: initialPayload },
+    reconciliationInput: { version: 1, revision: state.revision, payload: { ...local.payload,
+      items: [{ ...local.payload.items[0], quantity: 24, price: 1350 }] } } };
+  expect(await outbox.retireRedundantDeviceDraft('90', previous, published)).toMatchObject({
+    status: 'CLOSED', totalAmount: 32400, readOnly: true, items: [],
+  });
+  expect(await offline.readOfflineDrafts('90')).toEqual([]);
+  expect(await outbox.claimOrderUploads('90')).toEqual([]);
+  expect(await outbox.readReconciledOrderDrafts('90', state.guid)).toEqual([]);
+});
+
+it('automatically clears a conflicting quantity already reflected in the current revision', async () => {
+  const { outbox, local, state } = await redundantSaveFixture();
+  const corrected = { ...local, clientRevision: 32, status: 'NEEDS_EDIT' as const, intent: 'SUBMIT' as const,
+    payload: { ...local.payload, currency: 'RUB', items: [{ ...local.payload.items[0], quantity: 6 }] } };
+  await offline.upsertOfflineDraft('90', corrected);
+  const published = { ...state, reconciliationInput: { version: 1, revision: state.revision, payload: {
+    ...corrected.payload, currency: '', items: [{ ...corrected.payload.items[0], price: 1350,
+      cancelReasonGuid: '00000000-0000-0000-0000-000000000000' }],
+  } } };
+  expect(await outbox.retireRedundantDeviceDraft('90', corrected, published)).toMatchObject({ readOnly: true });
+  expect(await offline.readOfflineDrafts('90')).toEqual([]);
+  expect(await outbox.claimOrderUploads('90')).toEqual([]);
+  expect(await outbox.readReconciledOrderDrafts('90', state.guid)).toEqual([]);
+});
+
+it('preserves a divergent finalized draft independently of the visible document after a cold read', async () => {
+  const { outbox, local, state } = await redundantSaveFixture();
+  const changed = { ...local, clientRevision: 3, intent: 'SUBMIT' as const, status: 'NEEDS_EDIT' as const,
+    order: { ...local.order, comment: 'local edit', clientRevision: 3 },
+    payload: { ...local.payload, items: [{ ...local.payload.items[0], quantity: 9 }] } };
+  await offline.upsertOfflineDraft('90', changed);
+  const retired = await outbox.retireRedundantDeviceDraft('90', changed, state);
+  expect(retired).toMatchObject({ guid: state.guid, origin: 'local', readOnly: true, items: [] });
+  expect(retired).not.toHaveProperty('comment');
+  expect(await offline.readOfflineDrafts('90')).toEqual([]);
+  expect(await outbox.claimOrderUploads('90')).toEqual([]);
+  expect(await outbox.readReconciledOrderDrafts('90', state.guid)).toMatchObject([{ comment: 'local edit' }]);
+  expect(await outbox.readReconciledOrderDrafts('91', state.guid)).toEqual([]);
+  expect(await outbox.readReconciledOrderDrafts('90', 'other')).toEqual([]);
+  expect(await db.getFirstAsync('SELECT payload_json FROM offline_order_draft_history')).toMatchObject({
+    payload_json: JSON.stringify(changed.payload),
+  });
+});
+
+it('keeps the active draft when history creation fails or the local revision changed during the read', async () => {
+  const { outbox, local, state } = await redundantSaveFixture();
+  const changed = { ...local, payload: { ...local.payload, items: [{ ...local.payload.items[0], quantity: 9 }] } };
+  await offline.upsertOfflineDraft('90', changed);
+  await db.execAsync("CREATE TRIGGER fail_history BEFORE INSERT ON offline_order_draft_history BEGIN SELECT RAISE(ABORT,'disk full'); END;");
+  await expect(outbox.retireRedundantDeviceDraft('90', changed, state)).rejects.toThrow('disk full');
+  expect(await outbox.retireRedundantDeviceDraft('90', local, state)).toBeNull();
+  expect(await outbox.readOrderMirrors('90')).toEqual([]);
+  expect(await offline.readOfflineDrafts('90')).toHaveLength(1);
+});
+
+it('keeps verified details for the same server revision and drops stale detail lines on advancement', async () => {
+  const { outbox, local, state } = await redundantSaveFixture();
+  state.itemsCount = 1;
+  const detail = { ...state, origin: 'local', items: [{ product: { guid: 'product' }, quantity: 24 }], events: [] };
+  await outbox.cacheRealizedOrderDetail('90', { ...detail, itemsCount: 2 });
+  expect(await outbox.readOrderMirror('90', { guid: state.guid })).toBeNull();
+  await outbox.cacheRealizedOrderDetail('90', detail);
+  expect(await outbox.retireRedundantDeviceDraft('90', local, state)).toMatchObject({
+    items: [expect.objectContaining({ quantity: 24 })],
+  });
+  expect(await outbox.readOrderMirror('90', { guid: state.guid })).toMatchObject({ revision: 5, items: detail.items });
+  expect(await outbox.readOrderMirror('90', { guid: 'device-order-legacy', clientOrderId: draft.clientOrderId })).toMatchObject({ guid: state.guid });
+  expect(await outbox.readOrderMirror('90', { guid: 'another-order', clientOrderId: draft.clientOrderId })).toBeNull();
+  expect(await outbox.readOrderMirror('91', { guid: 'device-order-legacy', clientOrderId: draft.clientOrderId })).toBeNull();
+  await outbox.refreshOrderMirrors('90', [{ ...state, totalAmount: 1600 }]);
+  expect(await outbox.readOrderMirror('90', { guid: state.guid })).toMatchObject({ revision: 5, totalAmount: 1600, items: [] });
+  await outbox.refreshOrderMirrors('90', [{ ...state, revision: 6 }]);
+  await outbox.cacheRealizedOrderDetail('90', detail);
+  expect(await outbox.readOrderMirror('90', { guid: state.guid })).toMatchObject({ revision: 6, items: [] });
+});
 beforeEach(async () => {
   jest.resetModules();
   directory = mkdtempSync(join(tmpdir(), 'leader-offline-sqlite-'));
@@ -371,6 +456,29 @@ it('upserts by client identity, preserves independent drafts and guards late ack
   expect(await db.getAllAsync('SELECT * FROM offline_draft_lines WHERE user_id = ? AND draft_id = ?', 'u1', draft.id)).toEqual([]);
 });
 
+it('reads scoped draft IDs and emits them only after the write succeeds', async () => {
+  const { subscribeOrderOutboxChange } = require('../src/features/clientOrders/offline/orderOutboxEvents');
+  const listener = jest.fn();
+  const stop = subscribeOrderOutboxChange(listener);
+  try {
+    const other = { ...draft, id: 'other', clientOrderId: 'another' };
+    await offline.applyOfflineDraftChanges('u1', [draft, other]);
+    expect(listener).toHaveBeenLastCalledWith({ userId: 'u1', draftIds: [draft.clientOrderId, other.clientOrderId] });
+    await offline.upsertOfflineDraft('u2', other);
+    expect(await offline.readOfflineDrafts('u1', [draft.clientOrderId, draft.clientOrderId])).toEqual([draft]);
+    expect(await offline.readOfflineDrafts('u2', [draft.clientOrderId])).toEqual([]);
+    expect(await offline.readOfflineDrafts('u1', [])).toEqual([]);
+    expect(await offline.readOfflineDraftStamps('u2')).toEqual([{
+      id: other.id, clientOrderId: other.clientOrderId, clientRevision: 1, status: other.status, updatedAt: other.updatedAt,
+    }]);
+    listener.mockClear();
+    await expect(offline.upsertOfflineDraft('u1', { ...draft, clientRevision: 0 })).rejects.toThrow();
+    expect(listener).not.toHaveBeenCalled();
+    await offline.deleteOfflineDraft('u1', other.id);
+    expect(listener).toHaveBeenLastCalledWith({ userId: 'u1', draftIds: [other.clientOrderId] });
+  } finally { stop(); }
+});
+
 it('rolls back a failed draft line write without losing the prior order or unrelated documents', async () => {
   await offline.upsertOfflineDraft('u1', draft);
   const other = { ...draft, id: 'other', clientOrderId: 'other-client' };
@@ -428,16 +536,17 @@ it('rolls back a failed schema upgrade and preserves drafts and the previous ver
   expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 2 });
   expect((await db.getFirstAsync<any>('SELECT client_order_id FROM offline_drafts'))?.client_order_id).toBe('client-id');
   expect(await catalog.getCatalogDatabase()).toBe(db);
-  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 5 });
+  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 6 });
   db.closeAsync = realClose;
 });
 
-it('upgrades the previous v3 database without clearing goods or unsent drafts', async () => {
+it.each([3, 5])('upgrades a v%i database without clearing goods or unsent drafts', async version => {
   await offline.upsertOfflineDraft('u1', draft);
   await catalog.replaceCatalog({ epoch: 'existing', revision: '1', schemaVersion: 1,
     products: [{ guid: 'p1', name: 'Milk', isActive: true, revision: '1', packages: [] }] });
-  // Only this isolated fixture database is changed to emulate the installed v3.
-  await db.execAsync('DROP TABLE customer_purchases; DROP TABLE customer_purchase_snapshots; PRAGMA user_version = 3;');
+  // Only this isolated fixture database is changed to emulate the installed schema.
+  if (version === 3) await db.execAsync('DROP TABLE customer_purchases; DROP TABLE customer_purchase_snapshots;');
+  await db.execAsync(`DROP TABLE offline_order_draft_history; PRAGMA user_version = ${version};`);
   jest.resetModules();
   require('expo-sqlite').openDatabaseAsync.mockResolvedValue(db);
   catalog = require('../src/features/productCatalog/data/catalogDatabase');
@@ -445,7 +554,8 @@ it('upgrades the previous v3 database without clearing goods or unsent drafts', 
   expect(await catalog.getCatalogDatabase()).toBe(db);
   expect(await offline.readOfflineDrafts('u1')).toEqual([draft]);
   expect((await catalog.searchCatalogProducts('', 10, 0))?.items[0].guid).toBe('p1');
-  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 5 });
+  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 6 });
+  expect(await db.getAllAsync('SELECT * FROM offline_order_draft_history')).toEqual([]);
   expect(await db.getFirstAsync('PRAGMA integrity_check')).toEqual({ integrity_check: 'ok' });
 });
 

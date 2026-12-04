@@ -15,7 +15,7 @@ function setup() {
   const db = {
     execAsync: jest.fn().mockResolvedValue(undefined),
     runAsync: jest.fn().mockResolvedValue({ changes: 1 }),
-    getFirstAsync: jest.fn(async (sql: string) => sql.includes('journal_mode') ? { journal_mode: 'wal' } : { user_version: 5 }),
+    getFirstAsync: jest.fn(async (sql: string) => sql.includes('journal_mode') ? { journal_mode: 'wal' } : { user_version: 6 }),
     getAllAsync: jest.fn().mockResolvedValue([]),
     withExclusiveTransactionAsync: jest.fn(async (task: (tx: any) => Promise<void>) => task(db)),
     closeAsync: jest.fn().mockResolvedValue(undefined),

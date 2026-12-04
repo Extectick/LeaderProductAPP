@@ -1,5 +1,7 @@
 import type { ClientOrder } from '@/utils/clientOrdersService';
 import { orderBusinessInputHash } from './orderSubmissionPresentation';
+import { orderCalendarDate } from './orderStateReconciliation';
+import { canonicalSubmissionJson } from '../offline/orderSubmissionProtocol';
 import { buildCopyPayload, orderToDraft } from '../clientOrdersShared';
 
 type Payload = ReturnType<typeof buildCopyPayload> & {
@@ -112,4 +114,144 @@ export function sameDeviceDraftInput(left: Payload, right: Payload) {
       && guid(item.priceTypeGuid) === guid(other.priceTypeGuid)
       && (number(item.manualPrice) !== null || number(item.basePrice) === number(other.basePrice));
   });
+}
+
+const emptyGuid = '00000000-0000-0000-0000-000000000000';
+function ref(value: unknown) {
+  const result = guid(value);
+  return result === emptyGuid ? '' : result;
+}
+
+type CommercialFields = Record<string, unknown>;
+
+function commercialDate(value: unknown) {
+  return orderCalendarDate(text(value)) ?? text(value);
+}
+
+const ignoredPacketFields = new Set(['items', 'clientRevision', 'intent', 'integrity',
+  'geoEvents', 'saveReason', 'legacyServerGuid', 'legacyServerRevision']);
+const headerFields = new Set(['organizationGuid', 'counterpartyGuid', 'agreementGuid', 'contractGuid',
+  'warehouseGuid', 'deliveryAddressGuid', 'priceTypeGuid', 'deliveryDate', 'paymentForm',
+  'deliveryMethod', 'comment', 'currency', 'generalDiscountPercent', 'invoiceRequested', 'offlineReview']);
+const lineFields = new Set(['lineGuid', 'productGuid', 'packageGuid', 'quantity', 'priceTypeGuid',
+  'basePrice', 'manualPrice', 'price', 'discountPercent', 'comment', 'isCancelled', 'cancelReasonGuid',
+  'cancelReasonName', 'cancelReason', 'cancelledAmount', 'unitGuid', 'characteristicGuid']);
+
+function currentHeaderMatches(local: CommercialFields, current: CommercialFields) {
+  // Preserve a locally supplied field if the server comparison contract does not cover it.
+  if (Object.keys(local).some(key => !ignoredPacketFields.has(key) && !headerFields.has(key))) return false;
+  const {
+    organizationGuid, counterpartyGuid, agreementGuid, contractGuid, warehouseGuid, deliveryAddressGuid,
+    priceTypeGuid, deliveryDate, paymentForm, deliveryMethod, comment, currency, generalDiscountPercent, invoiceRequested,
+  } = local;
+  return !!ref(organizationGuid) && !!ref(counterpartyGuid)
+    && ref(organizationGuid) === ref(current.organizationGuid)
+    && ref(counterpartyGuid) === ref(current.counterpartyGuid)
+    && ref(agreementGuid) === ref(current.agreementGuid)
+    && ref(contractGuid) === ref(current.contractGuid)
+    && ref(warehouseGuid) === ref(current.warehouseGuid)
+    && ref(deliveryAddressGuid) === ref(current.deliveryAddressGuid)
+    && ref(priceTypeGuid) === ref(current.priceTypeGuid)
+    && commercialDate(deliveryDate) === commercialDate(current.deliveryDate)
+    && text(paymentForm) === text(current.paymentForm)
+    && text(deliveryMethod) === text(current.deliveryMethod)
+    && text(comment) === text(current.comment)
+    && (text(currency) || 'RUB') === (text(current.currency) || 'RUB')
+    && (number(generalDiscountPercent) ?? 0) === (number(current.generalDiscountPercent) ?? 0)
+    && Boolean(invoiceRequested) === Boolean(current.invoiceRequested);
+}
+
+function currentLineMatches(local: CommercialFields, current: CommercialFields) {
+  if (Object.keys(local).some(key => !lineFields.has(key))) return false;
+  const manual = number(local.manualPrice);
+  const price = manual ?? number(local.basePrice);
+  const discount = number(local.discountPercent) ?? 0;
+  const currentBase = number(current.basePrice);
+  const currentUnit = ref(current.unitGuid);
+  const localUnit = ref(local.unitGuid);
+  return !!ref(local.productGuid) && ref(local.productGuid) === ref(current.productGuid)
+    && ref(local.packageGuid) === ref(current.packageGuid)
+    && (!localUnit || localUnit === currentUnit)
+    && ref(local.characteristicGuid) === ref(current.characteristicGuid)
+    && number(local.quantity) !== null && number(local.quantity) === number(current.quantity)
+    && manual === number(current.manualPrice)
+    && price !== null && price === number(current.price)
+    && (manual !== null || currentBase === null || price === currentBase)
+    && (!ref(local.priceTypeGuid) || ref(local.priceTypeGuid) === ref(current.priceTypeGuid))
+    && discount === (number(current.discountPercent) ?? 0)
+    && discount === (number(current.appliedDiscountPercent) ?? discount)
+    && text(local.comment) === text(current.comment)
+    && Boolean(local.isCancelled) === Boolean(current.isCancelled)
+    && ref(local.cancelReasonGuid) === ref(current.cancelReasonGuid)
+    && text(local.cancelReasonName) === text(current.cancelReasonName)
+    && text(local.cancelReason) === text(current.cancelReason)
+    && (number(local.cancelledAmount) ?? 0) === (number(current.cancelledAmount) ?? 0);
+}
+
+/** Match stable IDs first. A regenerated ID is safe only for one unique line on each side. */
+function matchingCommercialLines(left: unknown, right: unknown,
+  compare: (a: CommercialFields, b: CommercialFields) => boolean) {
+  if (!Array.isArray(left) || !Array.isArray(right) || !left.length || left.length !== right.length) return false;
+  const key = (item: CommercialFields) => JSON.stringify([ref(item.productGuid), ref(item.packageGuid),
+    ref(item.unitGuid), ref(item.characteristicGuid)]);
+  const indexes = (items: CommercialFields[]) => {
+    const ids = new Map<string, CommercialFields>();
+    const products = new Map<string, CommercialFields[]>();
+    for (const item of items) {
+      if (!item || !ref(item.productGuid)) return null;
+      const id = ref(item.lineGuid);
+      if (id && ids.has(id)) return null;
+      if (id) ids.set(id, item);
+      const itemKey = key(item);
+      const group = products.get(itemKey) ?? [];
+      group.push(item);
+      products.set(itemKey, group);
+    }
+    return { ids, products };
+  };
+  const first = indexes(left);
+  const second = indexes(right);
+  if (!first || !second) return false;
+  const matched = new Set<CommercialFields>();
+  return left.every(item => {
+    let other = second.ids.get(ref(item.lineGuid));
+    if (!other) {
+      const itemKey = key(item);
+      const candidates = second.products.get(itemKey);
+      if (first.products.get(itemKey)?.length !== 1 || candidates?.length !== 1) return false;
+      other = candidates[0];
+    }
+    if (matched.has(other)) return false;
+    matched.add(other);
+    return compare(item, other);
+  });
+}
+
+export type OrderReconciliationInput = { version: 1; revision: number; payload: CommercialFields };
+
+export function finalizedOrderMatchesDeviceDraft(entry: RecoverableDeviceDraft,
+  order: ClientOrder & { reconciliationInput?: OrderReconciliationInput | null }) {
+  const local = entry.payload as CommercialFields;
+  if (!local || !Array.isArray(local.items) || !local.items.length) return false;
+  const policy = entry.payload.offlineReview?.pricePolicy ?? 'ASK';
+  if (Object.keys(entry.payload.offlineReview ?? {}).some(key => key !== 'pricePolicy')) return false;
+  const receipt = order.acceptedClientOperation;
+  if (receipt?.intent === 'SUBMIT' && Number.isSafeInteger(receipt.clientRevision) && receipt.clientRevision > 0
+    && receipt.clientRevision === order.clientRevision && receipt.payload) {
+    const accepted = receipt.payload;
+    const header = (payload: CommercialFields) => ({ ...Object.fromEntries(Object.entries(payload)
+      .filter(([key]) => !ignoredPacketFields.has(key) && key !== 'offlineReview')), deliveryDate: commercialDate(payload.deliveryDate) });
+    if (policy === ((accepted.offlineReview as Payload['offlineReview'])?.pricePolicy ?? 'ASK')
+      && !Object.keys(accepted.offlineReview ?? {}).some(key => key !== 'pricePolicy')
+      && canonicalSubmissionJson(header(local)) === canonicalSubmissionJson(header(accepted))
+      && matchingCommercialLines(local.items, accepted.items, (a, b) => {
+        const { lineGuid: _a, ...first } = a;
+        const { lineGuid: _b, ...second } = b;
+        return canonicalSubmissionJson(first) === canonicalSubmissionJson(second);
+      })) return true;
+  }
+  const current = order.reconciliationInput;
+  return policy === 'ASK' && current?.version === 1 && current.revision === order.revision && !!current.payload
+    && currentHeaderMatches(local, current.payload)
+    && matchingCommercialLines(local.items, current.payload.items, currentLineMatches);
 }
