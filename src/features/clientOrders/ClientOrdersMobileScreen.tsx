@@ -594,6 +594,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [mode, selection]);
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
+  const [draftHistoryOpen, setDraftHistoryOpen] = React.useState(false);
   const [deleteDocumentOverlayVisible, setDeleteDocumentOverlayVisible] = React.useState(false);
   const [filterOrganization, setFilterOrganization] = React.useState<ClientOrderOrganization | null>(null);
   const [filterCounterparty, setFilterCounterparty] = React.useState<ClientOrderCounterpartyOption | null>(null);
@@ -2519,6 +2520,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     if (editingItemKey && !editingItem && !pendingProductItem) setEditingItemKey(null);
   }, [editingItem, editingItemKey, pendingProductItem]);
   const documentContentLoading = mode === 'editor' && (!!openingDocument || workspace.loadingDetail);
+  const hasDraftHistory = !!workspace.archivedDrafts?.length;
   const documentActionsWorkspace = React.useMemo(() => ({
     selectedOrderQueued: workspace.selectedOrderQueued,
     selectedOrderSynced: workspace.selectedOrderSynced,
@@ -2570,6 +2572,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           actionsMenuOpen={actionsMenuOpen}
           setActionsMenuOpen={setActionsMenuOpen}
           setInspectorOpen={setInspectorOpen}
+          onOpenDraftHistory={hasDraftHistory ? () => { setActionsMenuOpen(false); setDraftHistoryOpen(true); } : undefined}
           saveDraftFromMenu={saveDraftFromMenu}
           onShareOrder={openOrderShare}
           submitFromMenu={submitFromMenu}
@@ -2587,7 +2590,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         />
       </View>
     );
-  }, [actionsMenuOpen, copyFromMenu, deleteDocumentFromMenu, documentActionsWorkspace, documentContentLoading, downloadableInvoices.length, invoiceDownloadAvailable, invoiceGenerationPending, invoiceListLoading, selectedInvoiceRequestPending, invoiceRequesting, invoiceSharingId, isReachable, mode, openInvoiceActions, openOrderShare, removeOrCancel, requestInvoiceNow, saveDraftFromMenu, selectedInvoiceOrderGuid, submitFromMenu]);
+  }, [actionsMenuOpen, copyFromMenu, deleteDocumentFromMenu, documentActionsWorkspace, documentContentLoading, downloadableInvoices.length, hasDraftHistory, invoiceDownloadAvailable, invoiceGenerationPending, invoiceListLoading, selectedInvoiceRequestPending, invoiceRequesting, invoiceSharingId, isReachable, mode, openInvoiceActions, openOrderShare, removeOrCancel, requestInvoiceNow, saveDraftFromMenu, selectedInvoiceOrderGuid, submitFromMenu]);
   const handleEditorSectionChange = React.useCallback((nextSection: EditorSection) => {
     const nextTarget = nextSection === 'items' ? 1 : 0;
     const sectionChanged = nextTarget !== editorPagerTargetRef.current;
@@ -3139,8 +3142,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
               ]}
             >
               {workspace.pendingDetail ? <View accessibilityRole="summary" style={{padding: 20, gap: 12}}>
-                <Text accessibilityLiveRegion="polite">{workspace.pendingDetail.readState.refreshPending ? 'Загружаем заказ из 1С…' : 'Данные заказа пока недоступны. Повторите проверку.'}</Text>
-                <Pressable accessibilityRole="button" onPress={workspace.retryDetailVerification}><Text>Проверить снова</Text></Pressable>
+                <Text accessibilityLiveRegion="polite">{!isReachable ? 'Состав заказа будет доступен после подключения.' : workspace.pendingDetail.readState.refreshPending ? 'Загружаем заказ из 1С…' : 'Данные заказа пока недоступны. Повторите проверку.'}</Text>
+                {isReachable ? <Pressable accessibilityRole="button" onPress={workspace.retryDetailVerification}><Text>Проверить снова</Text></Pressable> : null}
               </View> : <DocumentOpenSkeleton styles={styles} section={section} />}
             </ScrollView>
           ) : (
@@ -3462,6 +3465,26 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         <Text style={styles.orderMeta}>Статус: {workspace.selectedOrder ? getOrderDisplayStatusLabelWithQueue(workspace.selectedOrder) : '—'}</Text>
         <Text style={styles.orderMeta}>Sync state: {workspace.syncLabels[workspace.selectedOrder?.syncState || ''] || workspace.selectedOrder?.syncState || '—'}</Text>
         <Text style={styles.orderMeta}>Документ 1С: {workspace.selectedOrder?.number1c || 'Еще не создан'}</Text>
+      </SheetModal>
+      <SheetModal styles={styles} visible={draftHistoryOpen && hasDraftHistory && mode === 'editor'} onClose={() => setDraftHistoryOpen(false)} title="Неотправленные правки">
+        <ScrollView style={{maxHeight: 420}}>
+          {workspace.archivedDrafts?.map((order, index) => (
+            <View key={`${order.clientRevision}-${order.updatedAt}-${index}`} style={{paddingVertical: 8, gap: 6}}>
+              <Text style={styles.orderTitle}>{formatMoney(order.totalAmount || 0, order.currency)}</Text>
+              {order.comment ? <Text style={styles.orderMeta}>{order.comment}</Text> : null}
+              {getClientOrderItems(order).map((item, line) => (
+                <Text key={item.lineGuid || line} style={styles.orderMeta}>
+                  {item.product.name} · {item.quantity} шт. · {formatMoney(item.manualPrice ?? item.price ?? item.basePrice, order.currency)}
+                </Text>
+              ))}
+              <PaperButton disabled={workspace.copying} onPress={() => {
+                void workspace.copyOrderFromList(order).then(copied => {
+                  if (copied) { setDraftHistoryOpen(false); return selectOrderByGuid(copied.guid); }
+                });
+              }}>Скопировать в новый черновик</PaperButton>
+            </View>
+          ))}
+        </ScrollView>
       </SheetModal>
       <PickerBottomSheet
         styles={styles}
@@ -4013,6 +4036,7 @@ function DocumentActionsMenu({
   actionsMenuOpen,
   setActionsMenuOpen,
   setInspectorOpen,
+  onOpenDraftHistory,
   saveDraftFromMenu,
   onShareOrder,
   submitFromMenu,
@@ -4033,6 +4057,7 @@ function DocumentActionsMenu({
   actionsMenuOpen: boolean;
   setActionsMenuOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
+  onOpenDraftHistory?: () => void;
   saveDraftFromMenu: () => void;
   onShareOrder: () => void;
   submitFromMenu: () => void;
@@ -4104,6 +4129,7 @@ function DocumentActionsMenu({
         <Menu.Item leadingIcon="trash-can-outline" title="Удалить документ" disabled={workspace.mutationLocked} onPress={deleteDocumentFromMenu} />
       ) : null}
       <Menu.Item leadingIcon="information-outline" title="Инспектор" onPress={() => { setActionsMenuOpen(false); setInspectorOpen(true); }} />
+      {onOpenDraftHistory ? <Menu.Item leadingIcon="history" title="Неотправленные правки" onPress={onOpenDraftHistory} /> : null}
       {showStateAction ? (
         <Menu.Item leadingIcon={dangerIcon} title={dangerTitle} disabled={workspace.mutationLocked} onPress={() => { setActionsMenuOpen(false); removeOrCancel(); }} />
       ) : null}

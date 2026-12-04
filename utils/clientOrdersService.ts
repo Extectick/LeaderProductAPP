@@ -2,6 +2,7 @@ import {refreshPendingSnapshot} from './refreshPendingSnapshot';
 import { API_ENDPOINTS } from './apiEndpoints';
 import { apiClient } from './apiClient';
 import type { OrderGeoEventInput } from './orderGeo';
+import type { OrderReconciliationInput } from '@/src/features/clientOrders/lib/deviceDraftRecovery';
 import { isNetworkUnavailableError, toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
 import { getCatalogProductsByGuids, scheduleProductCatalogSync, searchCatalogProducts } from '@/src/features/productCatalog';
 import { ownProfileFence, ownProfileSessionMatches } from '@/src/features/profile/model/ownProfileCache';
@@ -706,13 +707,17 @@ export async function getClientOrder(guid: string, options: {baseKey?: string; e
 export type ClientOrderState = Pick<ClientOrder, 'guid' | 'appGuid' | 'clientOrderId' | 'clientRevision'
   | 'revision' | 'source' | 'status' | 'syncState' | 'number1c' | 'date1c' | 'isPostedIn1c'
   | 'hasRealization' | 'deliveryDate' | 'totalAmount' | 'itemsCount' | 'lastExportError' | 'last1cError'
-  | 'cancelRequestedAt' | 'queuedAt' | 'sentTo1cAt' | 'updatedAt' | 'createdByUser' | 'acceptedClientOperation'>;
+  | 'cancelRequestedAt' | 'queuedAt' | 'sentTo1cAt' | 'createdAt' | 'updatedAt' | 'createdByUser' | 'acceptedClientOperation'> & {
+    reconciliationInput?: OrderReconciliationInput | null;
+  };
 
-export async function getClientOrderStates(identifiers: string[], userId: string, proofClientOrderIds: string[] = []): Promise<ClientOrderState[]> {
+export async function getClientOrderStates(identifiers: string[], userId: string, proofClientOrderIds: string[] = [], reconciliationClientOrderIds: string[] = []): Promise<ClientOrderState[]> {
   const ids = [...new Set(identifiers.filter(Boolean))].slice(0, 50);
   if (!ids.length) return [];
-  const res = await apiClient<{ identifiers: string[]; proofClientOrderIds: string[] }, { items: ClientOrderState[] }>('/api/client-orders/states', {
-    method: 'POST', body: { identifiers: ids, proofClientOrderIds: proofClientOrderIds.filter(id => ids.includes(id)).slice(0, 50) }, expectedUserId: userId, timeoutMs: 15_000,
+  const res = await apiClient<{ identifiers: string[]; proofClientOrderIds: string[]; reconciliationClientOrderIds?: string[] }, { items: ClientOrderState[] }>('/api/client-orders/states', {
+    method: 'POST', body: { identifiers: ids, proofClientOrderIds: proofClientOrderIds.filter(id => ids.includes(id)).slice(0, 50),
+      ...(reconciliationClientOrderIds.length ? { reconciliationClientOrderIds: reconciliationClientOrderIds.filter(id => ids.includes(id)).slice(0, 50) } : {}) },
+    expectedUserId: userId, timeoutMs: 15_000,
   });
   if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось проверить состояние заказов', res.message));
   return res.data.items;

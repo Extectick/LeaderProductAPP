@@ -1,5 +1,19 @@
 import type { ClientOrder, ClientOrderState } from '@/utils/clientOrdersService';
-import { preserveSubmittedVersion } from './orderSubmissionPresentation';
+import { orderBusinessInputHash, preserveSubmittedVersion } from './orderSubmissionPresentation';
+
+export function isRealizedCanonicalOrder(
+  order?: Pick<ClientOrder, 'origin' | 'isPostedIn1c' | 'hasRealization' | 'number1c'> | null,
+) {
+  return !!order && order.origin !== 'device' && !!order.isPostedIn1c && !!order.hasRealization && !!order.number1c;
+}
+
+export function orderStateSummary(state: ClientOrderState) {
+  const { reconciliationInput: _input, acceptedClientOperation: receipt, ...summary } = state;
+  const hash = receipt?.intent === 'SUBMIT' && receipt.clientRevision === state.clientRevision
+    ? orderBusinessInputHash(receipt.payload) : undefined;
+  return { ...summary, ...(hash && receipt
+    ? { acceptedInputFingerprint: { orderGuid: state.guid, clientRevision: receipt.clientRevision, hash } } : {}) };
+}
 
 export function matchesOrderState(order: ClientOrder, state: ClientOrderState) {
   return order.guid === state.guid || order.appGuid === state.guid
@@ -14,7 +28,7 @@ export function mergeOrderState(order: ClientOrder, state: ClientOrderState): Cl
   if (order.origin === 'device') return preserveSubmittedVersion(order, server);
   if (state.revision < (order.revision || 0)
     || (state.revision === order.revision && Date.parse(state.updatedAt || '') < Date.parse(order.updatedAt || ''))) return order;
-  return { ...order, ...state, origin: order.origin || 'local',
+  return { ...order, ...orderStateSummary(state), origin: order.origin || 'local',
     // A partial response cannot certify old line contents or edit tokens.
     contentToken: undefined, acceptedSubmission: undefined, submittedVersion: undefined,
     status1c: state.revision === order.revision ? order.status1c : null,
