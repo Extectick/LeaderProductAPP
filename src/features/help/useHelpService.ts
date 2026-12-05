@@ -58,7 +58,8 @@ export function useHelpService(isFocused = true) {
   const committedRef=useRef<(id:number,changedMessageIds?:readonly number[])=>Promise<void>>(async()=>{});
   const cancelNavigation=useCallback(()=>{++interactionRevision.current;},[]);
   const pendingTrim=useRef<'older'|'newer'|null>(null);
-  const paging=useRef({older:false,newer:false}),readSequence=useRef(0),pendingRead=useRef(0),reading=useRef<string|null>(null);
+  const paging=useRef({older:false,newer:false}),readSequence=useRef(0),reading=useRef<string|null>(null);
+  const pendingRead=useRef<{sequence:number;member:boolean}|null>(null);
   const replaying=useRef<Promise<void>|null>(null),queuedReplay=useRef(false);
   const navigateLatest=useRef<()=>Promise<void>>(async()=>{});
   const [loading, setLoading] = useState(()=>!tickets.length);
@@ -231,7 +232,7 @@ export function useHelpService(isFocused = true) {
   const clearSelection=useCallback((preserveError=false)=>{
     rememberActive();
     ++windowRevision.current;++detailGeneration.current;activeId.current=null;selectedRef.current=null;setSelectedTicket(null);updateMessages([]);
-    viewport.current=null;pageRef.current=null;pendingTrim.current=null;readSequence.current=0;pendingRead.current=0;paging.current={older:false,newer:false};
+    viewport.current=null;pageRef.current=null;pendingTrim.current=null;readSequence.current=0;pendingRead.current=null;paging.current={older:false,newer:false};
     setHasOlder(false);setHasNewer(false);setLoadingOlder(false);setLoadingNewer(false);setNavigationTarget(null);setFirstUnreadSequence(null);setLoading(false);
     if(!preserveError)setError(null);
   },[updateMessages,rememberActive]);
@@ -299,7 +300,7 @@ export function useHelpService(isFocused = true) {
     const hot=helpViewCache(identity).windows.get(id);
     const summary=ticketsRef.current.find(ticket=>ticket.id===id)??null;
     ++windowRevision.current;activeId.current=id;selectedRef.current=summary;setSelectedTicket(summary);updateMessages([]);pageRef.current=null;viewport.current=null;
-    readSequence.current=0;pendingRead.current=0;setLoading(true);setError(null);setNavigationTarget(null);setFirstUnreadSequence(null);
+    readSequence.current=0;pendingRead.current=null;setLoading(true);setError(null);setNavigationTarget(null);setFirstUnreadSequence(null);
     setHasOlder(false);setHasNewer(false);setLoadingOlder(false);setLoadingNewer(false);paging.current={older:false,newer:false};
     let fallbackDetail:HelpDetail|undefined;
     const valid=()=>current(account)&&generation===detailGeneration.current&&activeId.current===id;
@@ -756,21 +757,39 @@ export function useHelpService(isFocused = true) {
     sequence=readableHelpSequence(messagesRef.current,sequence);
     const id=activeId.current,account=identity,generation=detailGeneration.current;
     if(!id||!canRead()||!Number.isSafeInteger(sequence)||sequence<=readSequence.current||!messagesRef.current.some(message=>message.sequence===sequence))return;
-    // Managers may inspect the queue without joining a ticket. Only members
-    // have a read cursor; viewing must not create membership or a read receipt.
-    if(selectedRef.current?.id!==id||!selectedRef.current.members.some(member=>member.userId===userId))return;
+    const selected=selectedRef.current;
+    if(selected?.id!==id)return;
+    const isMember=selected.members.some(member=>member.userId===userId);
+    if(!isMember&&!selected.canMarkRead)return;
     const readOwner=`${account}:${id}:${generation}`;
-    pendingRead.current=Math.max(pendingRead.current,sequence);if(reading.current===readOwner)return;reading.current=readOwner;
+    const previous=pendingRead.current;
+    pendingRead.current={sequence:previous?.member===isMember?Math.max(previous.sequence,sequence):sequence,member:isMember};
+    if(reading.current===readOwner)return;reading.current=readOwner;
     try{
-      while(pendingRead.current>readSequence.current&&current(account)&&generation===detailGeneration.current&&canRead()){
-        const value=pendingRead.current;await helpApi.read(id,value);if(!current(account)||generation!==detailGeneration.current)return;
-        readSequence.current=Math.max(readSequence.current,value);const ticket=selectedRef.current;
+      while(pendingRead.current&&pendingRead.current.sequence>readSequence.current&&current(account)&&generation===detailGeneration.current&&canRead()){
+        const {sequence:value,member}=pendingRead.current;
+        const receipt=member?await helpApi.read(id,value):await helpApi.read(id,value,'preview');
+        if(!current(account)||activeId.current!==id||generation!==detailGeneration.current)return;
+        const confirmed=receipt?.lastReadSequence;
+        const accepted=typeof confirmed==='number'&&Number.isSafeInteger(confirmed)&&confirmed>=0?confirmed:member?value:null;
+        if(accepted===null)return;
+        readSequence.current=Math.max(readSequence.current,accepted);
+        const ticket=selectedRef.current;
         if(ticket){const page=pageRef.current;
-          const unread=page&&!page.hasNewer?messagesRef.current.filter(message=>message.sequence>readSequence.current&&message.authorId!==userId&&message.kind!=='ASSISTANT_PROGRESS').length:undefined;
+          const knownLast=Math.max(page?.lastSequence??0,ticket.lastSequence??0);
+          const knownSnapshot=page?.snapshotCursor??page?.eventCursor??0;
+          const receiptLast=receipt?.lastSequence??knownLast;
+          const receiptSnapshot=receipt?.snapshotCursor??knownSnapshot;
+          const unread=receipt?.unreadCount!==undefined&&accepted>=readSequence.current&&receiptLast>=knownLast&&receiptSnapshot>=knownSnapshot
+            ? receipt.unreadCount
+            : confirmed===undefined&&page&&!page.hasNewer
+              ? messagesRef.current.filter(message=>message.sequence>readSequence.current&&message.authorId!==userId&&message.kind!=='ASSISTANT_PROGRESS').length
+              : undefined;
           if(page)pageRef.current={...page,lastReadSequence:readSequence.current,firstUnreadSequence:page.firstUnreadSequence!==null&&page.firstUnreadSequence>readSequence.current?page.firstUnreadSequence:null};
-          applyDetail({ticket:{...ticket,lastReadSequence:readSequence.current,unreadCount:unread??ticket.unreadCount},messages:[]},true);
-          await cacheHelpRead(userId,id,{sequence:readSequence.current,unreadCount:unread,lastSequence:page?.lastSequence??ticket.lastSequence??0,snapshotCursor:page?.snapshotCursor??page?.eventCursor??0});
+          applyDetail({ticket:{...ticket,lastReadSequence:readSequence.current,lastSequence:Math.max(knownLast,receiptLast),unreadCount:unread??ticket.unreadCount},messages:[]},true);
+          await cacheHelpRead(userId,id,{sequence:readSequence.current,unreadCount:unread,lastSequence:receiptLast,snapshotCursor:receiptSnapshot});
         }
+        if(accepted<value)return;
       }
     }catch(e){if(current(account)&&generation===detailGeneration.current)report(e);}finally{if(reading.current===readOwner)reading.current=null;}
   },[identity,userId,canRead,current,helpApi,applyDetail,report]);

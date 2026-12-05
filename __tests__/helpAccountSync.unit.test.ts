@@ -6,10 +6,11 @@ const mockSocket={connected:true,on:jest.fn((event:string,fn:Function)=>{mockHan
 const mockDisconnect=jest.fn();
 jest.mock('../src/features/help/helpSocket',()=>({createHelpSocket:(_id:number,ready:Function)=>{mockReady=ready;Promise.resolve().then(()=>{ready(mockSocket);mockHandlers.connect?.();});return{getSocket:()=>mockSocket,disconnect:mockDisconnect};}}));
 let mockCursor=0,mockCommitFailure=false,mockHistoryIds:number[]=[];
+let mockHistoryRecord:{syncCursor:number;lastReadSequence:number}|null=null;
 let mockWriteGate:((changes:any[],cursor?:number)=>Promise<void>)|null=null;
 const mockWrite=jest.fn(async(_scope:string,changes:any[],cursor?:number)=>{if(mockCommitFailure)throw new Error('Disk failure');await mockWriteGate?.(changes,cursor);if(cursor!==undefined)mockCursor=cursor;});
 const mockRemove=jest.fn(async()=>{});
-jest.mock('../src/features/help/helpHistoryDatabase',()=>({readAccountValue:async()=>String(mockCursor),writeAccountChanges:(...args:any[])=>mockWrite(...args),readHistoryRecord:async()=>null,listHistoryRecords:async()=>[],listHistoryTicketIds:async()=>mockHistoryIds,removeHistoryTicket:(...args:any[])=>mockRemove(...args),resetHelpDownloadedState:async()=>{},maintainHelpHistory:async()=>({removedMessages:0,evictedTickets:0})}));
+jest.mock('../src/features/help/helpHistoryDatabase',()=>({readAccountValue:async()=>String(mockCursor),writeAccountChanges:(...args:any[])=>mockWrite(...args),readHistoryRecord:async()=>mockHistoryRecord,listHistoryRecords:async()=>[],listHistoryTicketIds:async()=>mockHistoryIds,removeHistoryTicket:(...args:any[])=>mockRemove(...args),resetHelpDownloadedState:async()=>{},maintainHelpHistory:async()=>({removedMessages:0,evictedTickets:0})}));
 jest.mock('../src/features/help/helpStorage',()=>({readHelpPending:async()=>[],helpClientId:()=>Math.random().toString()}));
 jest.mock('../src/features/help/helpOutbox',()=>({dispatchHelpPending:jest.fn()}));
 const mockApi={events:jest.fn(),sync:jest.fn(),config:jest.fn(),list:jest.fn()};
@@ -18,7 +19,7 @@ import {acquireHelpAccount} from '../src/features/help/helpAccountSync';
 import {HelpApiError} from '../src/features/help/helpApi';
 const event={id:10,ticketId:7,messageId:1,type:'MESSAGE_CREATED',actorId:9,createdAt:new Date().toISOString()};
 const result={ticket:{id:7},messages:[],events:[event],deletedMessageIds:[],nextCursor:10,eventCursor:10,snapshotCursor:10,hasMore:false,lastSequence:1,lastReadSequence:0,firstUnreadSequence:1};
-beforeEach(()=>{jest.useFakeTimers();mockCursor=0;mockCommitFailure=false;mockHistoryIds=[];mockWriteGate=null;mockRemove.mockReset().mockResolvedValue(undefined);mockWrite.mockClear();mockDisconnect.mockClear();Object.keys(mockHandlers).forEach(k=>delete mockHandlers[k]);mockApi.events.mockReset().mockImplementation(async(after:number)=>({events:after<10?[event]:[],nextCursor:Math.max(after,10),hasMore:false}));mockApi.sync.mockReset().mockResolvedValue(result);});
+beforeEach(()=>{jest.useFakeTimers();mockCursor=0;mockCommitFailure=false;mockHistoryIds=[];mockHistoryRecord=null;mockWriteGate=null;mockRemove.mockReset().mockResolvedValue(undefined);mockWrite.mockClear();mockDisconnect.mockClear();Object.keys(mockHandlers).forEach(k=>delete mockHandlers[k]);mockApi.events.mockReset().mockImplementation(async(after:number)=>({events:after<10?[event]:[],nextCursor:Math.max(after,10),hasMore:false}));mockApi.sync.mockReset().mockResolvedValue(result);});
 afterEach(()=>jest.useRealTimers());
 test('one account owns a single socket; historical replay persists but does not show startup banners',async()=>{
   const notices:any[]=[];const first=acquireHelpAccount(5,n=>notices.push(n)),second=acquireHelpAccount(5,n=>notices.push(n));
@@ -61,6 +62,26 @@ test('replay catches up after joining a ticket request whose snapshot predates i
   }finally{complete?.(result);connection.release();}
 });
 
+test('a private read notice refreshes only the known ticket and never raises a message notification',async()=>{
+  const notices:any[]=[];
+  const connection=acquireHelpAccount(90,notice=>notices.push(notice));
+  try{
+    await connection.refresh();
+    mockApi.events.mockClear();mockApi.sync.mockClear();notices.length=0;
+    mockHistoryRecord={syncCursor:10,lastReadSequence:0};
+    mockApi.sync.mockResolvedValue({...result,lastReadSequence:1});
+    mockHandlers['help:read-state']({ticketId:7,lastReadSequence:1});
+    await jest.advanceTimersByTimeAsync(0);
+    expect(mockApi.sync.mock.calls).toEqual([[7,10]]);
+    expect(mockApi.events).not.toHaveBeenCalled();
+    expect(notices).toEqual([{type:'ticket',ticketId:7,changedMessageIds:[]}]);
+    mockHistoryRecord={syncCursor:10,lastReadSequence:1};
+    mockHandlers['help:read-state']({ticketId:7,lastReadSequence:1});
+    await jest.advanceTimersByTimeAsync(0);
+    expect(mockApi.sync).toHaveBeenCalledTimes(1);
+    expect(notices).toHaveLength(2);
+  }finally{connection.release();}
+});
 test('an incomplete ticket snapshot cannot acknowledge a newer account event',async()=>{
   const connection=acquireHelpAccount(83,()=>{});
   try{

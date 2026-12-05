@@ -28,9 +28,17 @@ export type HelpTicket = {
   createdAt: string; updatedAt: string; closedAt: string | null; sourceTicketId: number | null;
   sourceTicket: { id: number; number: number; title: string } | null; itRequested: boolean;
   canRate?: boolean;
+  canMarkRead?: boolean;
   members: { itDisplayName?: string; userId: number; role: 'OWNER' | 'IT'; user: HelpUser; lastReadSequence?: number }[];
   unreadCount: number; lastMessage: HelpMessage | null; canReopen: boolean; aiEnabled: boolean;
   lastReadSequence?: number; lastSequence?: number;
+};
+export type HelpReadAcknowledgement = {
+  ok: boolean;
+  lastReadSequence?: number;
+  unreadCount?: number;
+  lastSequence?: number;
+  snapshotCursor?: number;
 };
 export type HelpDetail = { queued?:boolean; ticket: HelpTicket; messages: HelpMessage[] } & Partial<HelpHistoryPage>;
 export type HelpConfig = { aiEnabled: boolean; canManage: boolean; maxAttachments: number; maxFileBytes: number };
@@ -130,7 +138,7 @@ export function createHelpApi(expectedUserId?: number) {
   continueAi: (id: number) => helpRequest<HelpDetail>(`/tickets/${id}/continue-ai`, 'POST', {}),
   requestIt: (id: number) => helpRequest<HelpDetail>(`/tickets/${id}/request-it`, 'POST', {}),
   claim: (id: number) => helpRequest<HelpDetail>(`/tickets/${id}/claim`, 'POST', {}),
-  read: (id: number, sequence?: number) => helpRequest(`/tickets/${id}/read`, 'POST', { sequence }),
+  read: (id: number, sequence?: number, mode?: 'preview') => helpRequest<HelpReadAcknowledgement>(`/tickets/${id}/read`, 'POST', { sequence, ...(mode ? {mode} : {}) }),
   readAll: () => helpRequest('/read-all', 'POST', {}),
   edit: (id: number, input: { text: string; rating?: number; attachmentIds?: string[] }) => helpRequest<HelpDetail>(`/messages/${id}`, 'PATCH', input),
   react: (id: number, emoji: string, remove: boolean) => helpRequest<HelpDetail>(`/messages/${id}/reactions/${encodeURIComponent(emoji)}`, remove ? 'DELETE' : 'PUT', {}),
