@@ -62,9 +62,8 @@ test('a second opening uses the warm message window immediately with stable cell
 test('a ticket socket event updates only that row and retains the other row reference',async()=>{
   mockApi.list.mockResolvedValue({tickets:[ticket(7),ticket(8)],nextCursor:null});
   await render();
-  // Visible rows may already be warming. Complete that read explicitly so the
-  // socket delta uses a deterministic cached cursor, independent of timers.
-  await act(async()=>{await service.prepareTicket(7);});
+  // Finish warming both visible rows before measuring requests from the socket delta.
+  await act(async()=>{await Promise.all([service.prepareTicket(7),service.prepareTicket(8)]);});
   const other=service.tickets.find(row=>row.id===8);
   mockApi.list.mockClear();mockApi.detail.mockClear();mockApi.sync.mockClear();
   const event={id:11,ticketId:7,type:'ticket.updated',actorId:9,messageId:null,createdAt:'2026-11-04T12:00:00Z'};
