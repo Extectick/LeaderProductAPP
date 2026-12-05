@@ -57,14 +57,22 @@ on:
           - release
           - debug
       architectures:
-        description: React Native architectures
+        description: Android ABIs (32-bit and 64-bit ARM phones by default)
         required: true
-        default: arm64-v8a
+        default: armeabi-v7a,arm64-v8a
         type: string
 
 jobs:
+  release-preflight:
+    uses: ./.github/workflows/release-preflight.yml
+    with:
+      channel: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || github.ref_name == 'dev' && 'dev' || 'prod' }}
+    permissions:
+      contents: read
   build-upload:
+    needs: release-preflight
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     outputs:
       apk_required: ${{ steps.strategy.outputs.apk_required }}
     environment: ${{ ((github.event_name == 'workflow_dispatch' && inputs.channel == 'dev') || (github.event_name != 'workflow_dispatch' && github.ref_name == 'dev')) && 'development' || 'production' }}
@@ -81,12 +89,12 @@ jobs:
       EXPO_PUBLIC_MAP_STYLE_URL: https://tiles.openfreemap.org/styles/liberty
       EXPO_PUBLIC_TELEGRAM_BOT_USERNAME: ${{ secrets.EXPO_PUBLIC_TELEGRAM_BOT_USERNAME }}
       EXPO_PUBLIC_MAX_BOT_USERNAME: ${{ secrets.EXPO_PUBLIC_MAX_BOT_USERNAME }}
-      EXPO_PUBLIC_SENTRY_ENABLED: 'true'
-      EXPO_PUBLIC_SENTRY_DSN: ${{ secrets.EXPO_PUBLIC_SENTRY_DSN }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_READ_TOKEN: ${{ secrets.SENTRY_READ_TOKEN }}
-      SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-      SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+      EXPO_PUBLIC_SENTRY_ENABLED: 'false'
+      EXPO_PUBLIC_SENTRY_DSN: ''
+      SENTRY_AUTH_TOKEN: ''
+      SENTRY_READ_TOKEN: ''
+      SENTRY_ORG: ''
+      SENTRY_PROJECT: ''
       SENTRY_URL: http://127.0.0.1:19000
       SENTRY_DISABLE_AUTO_UPLOAD: 'true'
       SENTRY_DISABLE_NATIVE_DEBUG_UPLOAD: 'true'
@@ -111,6 +119,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      - name: Use current development monitoring host
+        if: env.EXPO_PUBLIC_UPDATE_CHANNEL == 'dev'
+        run: node scripts/configureDevBuildHost.js
 
       - name: Detect APK release strategy
         id: strategy
@@ -157,7 +169,7 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Install dependencies
         if: ${{ steps.strategy.outputs.apk_required == 'true' }}
@@ -175,8 +187,7 @@ jobs:
         run: |
           node scripts/checkSentryConfig.js
           npx tsc --noEmit
-          NODE_ENV=test BABEL_ENV=test npm run test:unit -- --runInBand __tests__/nativeDiagnostics.unit.test.ts __tests__/crashReporting.unit.test.ts
-          NODE_ENV=test BABEL_ENV=test npm run test:unit -- --runInBand __tests__/productionMonitoring.unit.test.ts __tests__/offlineOrdersSync.unit.test.ts __tests__/useClientOrdersWorkspace.unit.test.ts __tests__/trackingV2Lifecycle.unit.test.ts __tests__/trackingReliability.unit.test.ts __tests__/servicesOffline.unit.test.ts __tests__/sqliteWriteQueue.unit.test.ts
+          NODE_ENV=test BABEL_ENV=test npm run test:unit -- --runInBand
 
       - name: Restore Firebase Android configuration
         if: ${{ steps.strategy.outputs.apk_required == 'true' }}
@@ -207,7 +218,9 @@ jobs:
 
       - name: Generate Android native project
         if: ${{ steps.strategy.outputs.apk_required == 'true' }}
-        run: npx expo prebuild --platform android --clean --non-interactive
+        run: |
+          node scripts/createAdminGitCatalog.cjs
+          npx expo prebuild --platform android --clean --non-interactive
 
       - name: Verify generated native tracking
         if: ${{ steps.strategy.outputs.apk_required == 'true' }}
@@ -221,11 +234,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # SDK 58 release shrinking exceeds a 2 GB heap. Public Linux runners
+          # have 16 GB RAM; leave room for Kotlin/native workers and the OS.
           if grep -q '^org.gradle.jvmargs=' gradle.properties; then
-            sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8/' gradle.properties
+            sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8/' gradle.properties
           else
-            printf '\norg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8\n' >> gradle.properties
+            printf '\norg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8\n' >> gradle.properties
           fi
+
+      - name: Test native Help input geometry
+        if: ${{ steps.strategy.outputs.apk_required == 'true' }}
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon --max-workers=1 :leader-help-input:testDebugUnitTest --tests expo.modules.leaderhelpinput.HelpInputGeometryTest -PreactNativeArchitectures="${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'armeabi-v7a,arm64-v8a' }}" --stacktrace
 
       - name: Build APK
         if: ${{ steps.strategy.outputs.apk_required == 'true' }}
@@ -234,9 +255,9 @@ jobs:
           chmod +x ./gradlew
           BUILD_TYPE="${{ github.event_name == 'workflow_dispatch' && inputs.buildType || 'release' }}"
           if [ "$BUILD_TYPE" = "debug" ]; then
-            ./gradlew --no-daemon --max-workers=1 :app:assembleDebug -PreactNativeArchitectures="${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'arm64-v8a' }}" --stacktrace
+            ./gradlew --no-daemon --max-workers=1 :app:assembleDebug -PreactNativeArchitectures="${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'armeabi-v7a,arm64-v8a' }}" --stacktrace
           else
-            ./gradlew --no-daemon --max-workers=1 :app:assembleRelease -x lintVitalRelease -x lintRelease -PreactNativeArchitectures="${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'arm64-v8a' }}" --stacktrace
+            ./gradlew --no-daemon --max-workers=1 :app:assembleRelease -x lintVitalRelease -x lintRelease -PreactNativeArchitectures="${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'armeabi-v7a,arm64-v8a' }}" --stacktrace
           fi
 
       - name: Prepare release metadata
@@ -306,7 +327,7 @@ jobs:
           ROLLOUT_PERCENT: ${{ github.event_name == 'workflow_dispatch' && inputs.rolloutPercent || '100' }}
           RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.releaseNotes || format('{0} Android APK {1}', env.EXPO_PUBLIC_UPDATE_CHANNEL, steps.version.outputs.version_name) }}
           BUILD_TYPE: ${{ github.event_name == 'workflow_dispatch' && inputs.buildType || 'release' }}
-          ARCHITECTURES: ${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'arm64-v8a' }}
+          ARCHITECTURES: ${{ github.event_name == 'workflow_dispatch' && inputs.architectures || 'armeabi-v7a,arm64-v8a' }}
 
       - name: Encrypt APK candidate and private symbols
         if: ${{ steps.strategy.outputs.apk_required == 'true' }}
@@ -315,6 +336,7 @@ jobs:
           for dir in android/app/build/generated/assets/react android/app/build/generated/sourcemaps/react android/app/build/intermediates/sourcemaps/react android/app/build/intermediates/merged_native_libs; do
             if [ -d "$dir" ]; then paths+=("$dir"); fi
           done
+          node scripts/releaseDiagnosticsPolicy.js record
           tar -czf candidate.tar.gz "${paths[@]}"
           node scripts/releaseTransfer.js encrypt candidate.tar.gz candidate.enc scripts/release-transfer-public.pem
       - uses: actions/upload-artifact@v7
@@ -351,12 +373,12 @@ jobs:
       EXPO_PUBLIC_MAP_STYLE_URL: https://tiles.openfreemap.org/styles/liberty
       EXPO_PUBLIC_TELEGRAM_BOT_USERNAME: ${{ secrets.EXPO_PUBLIC_TELEGRAM_BOT_USERNAME }}
       EXPO_PUBLIC_MAX_BOT_USERNAME: ${{ secrets.EXPO_PUBLIC_MAX_BOT_USERNAME }}
-      EXPO_PUBLIC_SENTRY_ENABLED: 'true'
-      EXPO_PUBLIC_SENTRY_DSN: ${{ secrets.EXPO_PUBLIC_SENTRY_DSN }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_READ_TOKEN: ${{ secrets.SENTRY_READ_TOKEN }}
-      SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-      SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+      EXPO_PUBLIC_SENTRY_ENABLED: 'false'
+      EXPO_PUBLIC_SENTRY_DSN: ''
+      SENTRY_AUTH_TOKEN: ''
+      SENTRY_READ_TOKEN: ''
+      SENTRY_ORG: ''
+      SENTRY_PROJECT: ''
       SENTRY_URL: http://127.0.0.1:19000
       SENTRY_DISABLE_AUTO_UPLOAD: 'true'
       SENTRY_DISABLE_NATIVE_DEBUG_UPLOAD: 'true'
@@ -395,6 +417,7 @@ jobs:
         if: ${{ env.EXPO_PUBLIC_SENTRY_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.buildType == 'release') }}
         run: |
           export SENTRY_URL=http://127.0.0.1:19001
+          node scripts/checkReleaseDiagnostics.js
           node scripts/checkSentryConfig.js
           curl --fail --silent --max-time 15 "$SENTRY_URL/_health/" >/dev/null
           node scripts/uploadCrashSymbols.js --apk
