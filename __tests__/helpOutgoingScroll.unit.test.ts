@@ -50,4 +50,21 @@ describe('outgoing-message bottom anchor',()=>{
     expect(props.onFollow).toHaveBeenLastCalledWith(true);
     expect(mockApi.scrollToIndex).not.toHaveBeenCalled();
   });
+  test('the latest shortcut survives successive scrolling gestures until the actual bottom',async()=>{
+    const gesture=async(offset:number)=>act(async()=>{
+      mockProps.onScrollBeginDrag();
+      scroll(offset,1000);
+      mockProps.onScrollEndDrag();
+      jest.advanceTimersByTime(500);
+    });
+    await act(async()=>scroll(400,1000));
+    await gesture(40);
+    expect(arrows()).toHaveLength(1);
+    await gesture(145);
+    expect(arrows()).toHaveLength(1);
+    await gesture(295);
+    expect(arrows()).toHaveLength(1);
+    await gesture(400);
+    expect(arrows()).toHaveLength(0);
+  });
 });

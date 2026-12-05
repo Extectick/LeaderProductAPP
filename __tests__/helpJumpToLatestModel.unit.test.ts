@@ -12,15 +12,18 @@ test('a manual 24dp upward scroll is required and survives small gestures', () =
   state = update(state, { delta: -1, gap: 24, manual: true, hasNewer: false });
   expect(state.visible).toBe(true);
 });
-test('returning down 24dp hides it and the physical bottom clears the intent', () => {
-  const shown = { visible: true, up: 150, down: 0 };
+test('scrolling down keeps the arrow visible until the physical bottom', () => {
+  const shown = { visible: true, up: 150 };
   const part = update(shown, { delta: 12, gap: 300, manual: true, hasNewer: false });
   expect(part.visible).toBe(true);
-  expect(update(part, { delta: 12, gap: 250, manual: true, hasNewer: false }).visible).toBe(false);
+  expect(update(part, { delta: 100, gap: 200, manual: true, hasNewer: false }).visible).toBe(true);
+  expect(update(part, { delta: 195, gap: 5, manual: true, hasNewer: false }).visible).toBe(true);
   expect(update(shown, { delta: 0, gap: 1, manual: false, hasNewer: false })).toEqual(hiddenHelpLatest());
 });
 test('a paginated window end is not the conversation end', () => {
-  expect(update(hiddenHelpLatest(), { delta: -120, gap: 0, manual: true, hasNewer: true }).visible).toBe(true);
+  const shown = update(hiddenHelpLatest(), { delta: -120, gap: 0, manual: true, hasNewer: true });
+  expect(shown.visible).toBe(true);
+  expect(update(shown, { delta: 120, gap: 0, manual: true, hasNewer: true }).visible).toBe(true);
 });
 
 test('latest navigation preserves nearby geometry and skips distant history with one viewport', () => {

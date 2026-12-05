@@ -314,6 +314,26 @@ function createAccount(userId: number) {
         socket.on('help:event', (event: HelpEvent) => { if (!current() || !Number.isSafeInteger(event?.id) || !Number.isSafeInteger(event?.ticketId))
             return; liveEvents.add(event.id); if (liveEvents.size > 1000)
             liveEvents.delete(liveEvents.values().next().value!); safelyRefresh(); });
+        socket.on('help:read-state', (notice: {ticketId:number;lastReadSequence:number}) => {
+            if (!current() || !Number.isSafeInteger(notice?.ticketId) || notice.ticketId<=0 ||
+                !Number.isSafeInteger(notice.lastReadSequence) || notice.lastReadSequence<=0) return;
+            const id=notice.ticketId;
+            const refreshRead=async()=>{
+                const record=await readHistoryRecord(scope,id);
+                if (!current() || !record && ticketId!==id) return;
+                if (record && record.lastReadSequence>=notice.lastReadSequence) {
+                    // Another web tab may already have written the acknowledgement.
+                    emit({type:'ticket',ticketId:id,changedMessageIds:[]});
+                    return;
+                }
+                const joined=jobs.has(id);
+                const changes=await syncTicket(id);
+                if (joined && current() && changes.length && (changes.at(-1)?.sync?.lastReadSequence??0)<notice.lastReadSequence) {
+                    await syncTicket(id);
+                }
+            };
+            void refreshRead().catch(error=>{if(current())emit({type:'error',error});});
+        });
     });
     void AsyncStorage.getItem('help:device-id:v1').then(async (saved) => { if (!alive)
         return; deviceId = saved || helpClientId(); if (!saved)

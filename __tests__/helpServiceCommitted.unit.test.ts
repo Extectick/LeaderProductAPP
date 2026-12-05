@@ -99,6 +99,42 @@ test('progress does not read its future answer; a later genuinely unread answer 
   expect(service.selectedTicket?.unreadCount).toBe(1);
 });
 
+test('records a private queue read through the visible message without joining the ticket',async()=>{
+  const queueTicket={...ticket(601),ownerId:9,canMarkRead:true,unreadCount:1};
+  mockApi.list.mockResolvedValue({tickets:[queueTicket],nextCursor:null});
+  await act(async()=>{await service.loadTickets('OPEN','queue');});
+  await act(async()=>{await service.saveViewport({messageId:70600,sequence:600,offset:0,atLatest:true},7);});
+  await persist({ticket:queueTicket,messages:[{...msg(601),kind:'TEXT'}],lastSequence:601,firstUnreadSequence:601});
+  await committed([70601]);
+  // The server already has another message that has not reached this window.
+  mockApi.read.mockResolvedValue({ok:true,lastReadSequence:601,lastSequence:602,unreadCount:1,snapshotCursor:21});
+  await act(async()=>{await service.markVisibleRead(601);});
+  expect(mockApi.read).toHaveBeenLastCalledWith(7,601,'preview');
+  expect(mockApi.claim).not.toHaveBeenCalled();
+  expect(service.selectedTicket).toMatchObject({members:[],lastReadSequence:601,lastSequence:602,unreadCount:1});
+  expect(service.tickets.find(row=>row.id===7)).toMatchObject({unreadCount:1});
+  expect(await history.readCachedHelpRecord(5,7)).toMatchObject({lastReadSequence:601,lastSequence:602,ticket:{members:[],unreadCount:1}});
+});
+
+test('does not send a preview read on an older API and persists only a confirmed preview cursor',async()=>{
+  const queueTicket={...ticket(601),ownerId:9,unreadCount:1};
+  await act(async()=>{await service.saveViewport({messageId:70600,sequence:600,offset:0,atLatest:true},7);});
+  await persist({ticket:queueTicket,messages:[{...msg(601),kind:'TEXT'}],lastSequence:601,firstUnreadSequence:601});
+  await committed([70601]);
+  await act(async()=>{await service.markVisibleRead(601);});
+  expect(mockApi.read).not.toHaveBeenCalled();
+  await persist({ticket:{...queueTicket,canMarkRead:true},lastSequence:601,nextCursor:21,eventCursor:21,snapshotCursor:21});
+  await committed([]);
+  mockApi.read.mockResolvedValue({ok:true});
+  await act(async()=>{await service.markVisibleRead(601);});
+  expect(mockApi.read).toHaveBeenCalledTimes(1);
+  expect((await history.readCachedHelpRecord(5,7))?.lastReadSequence).toBe(600);
+  mockApi.read.mockResolvedValue({ok:true,lastReadSequence:601,lastSequence:601,unreadCount:0,snapshotCursor:21});
+  await act(async()=>{await service.markVisibleRead(601);});
+  expect(service.selectedTicket?.unreadCount).toBe(0);
+  expect((await history.readCachedHelpRecord(5,7))?.lastReadSequence).toBe(601);
+});
+
 test('background web tab and failed requests leave unread state and durable cursor intact',async()=>{
   await unreadAnswer();
   const {Platform}=require('react-native'),platform=Platform.OS;
