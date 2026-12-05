@@ -1,6 +1,6 @@
 import { Colors } from '@/constants/Colors';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 
 type ThemeColors = typeof Colors.light;
 
@@ -11,7 +11,7 @@ interface ThemeContextType {
   addTheme: (name: string, colors: ThemeColors) => void;
 }
 
-export const ThemeContext = createContext<ThemeContextType>({
+const ThemeContext = createContext<ThemeContextType>({
   theme: 'light',
   themes: Colors,
   setTheme: async () => {},
@@ -33,23 +33,22 @@ export const ThemeProvider: React.FC<{children: React.ReactNode}> = ({ children 
     loadTheme();
   }, [themes]);
 
-  const setTheme = useCallback(async (newTheme: string) => {
+  const setTheme = async (newTheme: string) => {
     if (themes[newTheme]) {
       setThemeState(newTheme);
       await AsyncStorage.setItem('@theme', newTheme);
     }
-  }, [themes]);
+  };
 
-  const addTheme = useCallback((name: string, colors: ThemeColors) => {
+  const addTheme = (name: string, colors: ThemeColors) => {
     setThemes(prev => ({
       ...prev,
       [name]: colors
     }));
-  }, []);
-  const value = useMemo(() => ({ theme, themes, setTheme, addTheme }), [theme, themes, setTheme, addTheme]);
+  };
 
   return (
-    <ThemeContext.Provider value={value}>
+    <ThemeContext.Provider value={{ theme, themes, setTheme, addTheme }}>
       {children}
     </ThemeContext.Provider>
   );

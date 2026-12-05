@@ -352,7 +352,7 @@ export function mapOnecOrderStatus(value?: string | null) {
   return null;
 }
 
-export function getOrderDisplayStatus(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'submittedVersion' | 'readState'> | null) {
+export function getOrderDisplayStatus(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'submittedVersion'> | null) {
   if (!order) return 'DRAFT';
   if (order.shipmentProhibited && !order.isPostedIn1c && !order.submittedVersion?.isPostedIn1c) return 'DEBT';
   const onecText = order.currentState1c || order.status1c;
@@ -363,7 +363,7 @@ export function getOrderDisplayStatus(order?: Pick<ClientOrder, 'status' | 'numb
   return order.status || mapOnecOrderStatus(onecText) || 'DRAFT';
 }
 
-export function getOrderDisplayStatusLabel(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'readState'> | null) {
+export function getOrderDisplayStatusLabel(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c'> | null) {
   if (!order) return STATUS_LABELS.DRAFT;
   const amendmentLabel = amendmentStatusLabel(order as ClientOrder);
   if (amendmentLabel) return amendmentLabel;
@@ -379,8 +379,7 @@ export function getOrderDisplayStatusLabel(order?: Pick<ClientOrder, 'status' | 
   }
   const displayStatus = getOrderDisplayStatus(order);
   const onecText = order.currentState1c || order.status1c;
-  const label = STATUS_LABELS[displayStatus] || onecText || displayStatus || STATUS_LABELS.DRAFT;
-  return order.readState?.verificationRequired ? `Последний статус: ${label} · уточняется` : label;
+  return STATUS_LABELS[displayStatus] || onecText || displayStatus || STATUS_LABELS.DRAFT;
 }
 
 export function getOrderDisplayStatusLabelWithQueue(
@@ -775,8 +774,6 @@ export function getDisplayedUnitPriceValue(item?: DraftItem | null) {
   return priceInputString(sourcePrice * getPackageMultiplier(item));
 }
 
-export const MISSING_SELLING_PRICE_MESSAGE = 'Цена не получена. Укажите цену в строке заказа.';
-
 export function getEffectiveBasePrice(item?: DraftItem | null) {
   if (!item) return null;
   const manualPrice = manualPriceInput(item);
@@ -1000,7 +997,7 @@ export function computeLineTotal(item: DraftItem, generalDiscountPercent?: strin
 }
 
 export function computeLineProfit(item: DraftItem, generalDiscountPercent?: string, computedLineTotal?: number) {
-  if (isCancelledDraftItem(item) || getEffectiveBasePrice(item) == null) return 0;
+  if (isCancelledDraftItem(item)) return 0;
   const quantity = normalizeQuantityForPayload(item);
   if (Number.isNaN(quantity)) return 0;
 
@@ -1060,7 +1057,7 @@ export function getOrderMarkupPercent(order?: {
 }
 
 export function canComputeLineProfit(item: DraftItem) {
-  if (isCancelledDraftItem(item) || getEffectiveBasePrice(item) == null) return false;
+  if (isCancelledDraftItem(item)) return false;
   const receiptPrice = Number(item.receiptPrice);
   return Number.isFinite(receiptPrice) && receiptPrice > 0;
 }
@@ -1205,7 +1202,7 @@ export function validateDraft(draft: DraftOrder, options?: { recheckStock?: bool
       hasSaveBlockingItemErrors = true;
     }
     if (manualPrice === undefined && (effectivePrice === null || effectivePrice <= 0)) {
-      messages.push(effectivePrice === null ? MISSING_SELLING_PRICE_MESSAGE : 'Цена должна быть больше 0.');
+      messages.push('Цена должна быть больше 0.');
     }
     if (manualPrice !== undefined && (Number.isNaN(manualPrice) || manualPrice <= 0)) {
       messages.push('Ручная цена должна быть больше 0.');

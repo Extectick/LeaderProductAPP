@@ -3,7 +3,6 @@ import { jwtDecode } from 'jwt-decode';
 import {
   getLastRefreshFailure,
   getAccessTokenForRequest,
-  getAccessToken,
   handleBackendUnavailable,
   hasAuthSessionExpired,
   logout,
@@ -13,13 +12,11 @@ import { mapHttpStatusToErrorCode, type AppErrorCode } from '@/src/shared/errors
 import { SERVER_CONNECTION_UNAVAILABLE_MESSAGE } from '@/src/shared/errors/userErrorMessage';
 import { setServerReachable, setServerUnavailable } from '@/src/shared/network/serverStatus';
 import { addMonitoringBreadcrumb } from '@/src/shared/monitoring';
-import { withDeadline } from '@/src/shared/network/withDeadline';
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
 type BodyLike = any; // JSON | FormData | string | Blob | ArrayBuffer
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
-const AUTH_WAIT_TIMEOUT_MS = 15_000;
 const DEFAULT_GET_NETWORK_RETRY_DELAYS_MS = [350, 1_000] as const;
 
 export interface HttpResponse<T> {
@@ -31,20 +28,17 @@ export interface HttpResponse<T> {
   errorCode?: AppErrorCode;
   backendErrorCode?: string;
   errorDetails?: any;
-  retryAfterMs?: number;
 }
 
 export interface HttpRequestOptions<Req> {
-  /** Pin credential-bearing requests to the initiating account, including token-refresh retries. */
-  expectedUserId?: number | string;
-  /** Diagnostics use the existing token without refreshing the session or changing global reachability. */
-  passive?: boolean;
+  /** Fence a background operation against logout/account switching during refresh. */
+  expectedUserId?: string;
   method?: HttpMethod;
   body?: Req | BodyLike;
   headers?: Record<string, string>;
   skipAuth?: boolean;
   timeoutMs?: number;
-  /** Network-only GET retries before response headers. Mutations are not replayed. */
+  /** Network-only retries. Mutating requests are never retried by default. */
   networkRetryCount?: number;
   /** Cancels a request that is no longer useful (for example, after changing a filter). */
   signal?: AbortSignal;
@@ -93,8 +87,7 @@ async function parseResponse<Res>(
     const backendErrorCode = json && typeof json.error === 'object' ? json.error?.code : undefined;
     const errorDetails = json && typeof json.error === 'object' ? json.error?.details : undefined;
     return { data, meta, message, backendErrorCode, errorDetails };
-  } catch (error: any) {
-    if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error;
+  } catch {
     const text = await response.text();
     return { data: undefined, message: text || undefined };
   }
@@ -108,23 +101,21 @@ export async function httpRequest<Req = undefined, Res = any>(
   const effectiveTimeoutMs = timeoutMs === undefined ? DEFAULT_REQUEST_TIMEOUT_MS : timeoutMs;
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
 
-  let token: string | null = null;
+  let token = !skipAuth ? await getAccessTokenForRequest() : null;
   const isForm = isFormData(body);
   const isGetLike = method === 'GET';
-  const networkRetryCount = isGetLike ? Math.max(0, Math.min(
-    options.networkRetryCount ?? DEFAULT_GET_NETWORK_RETRY_DELAYS_MS.length,
+  const networkRetryCount = Math.max(0, Math.min(
+    options.networkRetryCount ?? (isGetLike ? DEFAULT_GET_NETWORK_RETRY_DELAYS_MS.length : 0),
     DEFAULT_GET_NETWORK_RETRY_DELAYS_MS.length
-  )) : 0;
+  ));
 
-  type AttemptResult = { response: Response; parsed: Awaited<ReturnType<typeof parseResponse<Res>>> };
-  async function doFetch(tk: string | null, onHeaders: () => void): Promise<AttemptResult> {
-    if (options.expectedUserId !== undefined) {
-      let matches = false;
-      try {
-        const owner = jwtDecode<{ userId?: number | string }>(tk || '').userId;
-        matches = owner != null && String(owner) === String(options.expectedUserId);
-      } catch { /* fail closed */ }
-      if (!matches) throw new Error('ACCOUNT_CHANGED');
+  async function doFetch(tk: string | null): Promise<Response> {
+    if (options.expectedUserId) {
+      let owner: unknown = null;
+      try { owner = tk ? jwtDecode<{ userId?: unknown }>(tk).userId : null; } catch { /* fail closed */ }
+      if (owner == null || String(owner) !== options.expectedUserId) {
+        throw Object.assign(new Error('Пользователь изменился. Отправка приостановлена.'), { name: 'AccountChangedError' });
+      }
     }
     const h = buildHeaders(headers, tk, isForm);
     let reqBody: BodyInit | undefined;
@@ -140,50 +131,33 @@ export async function httpRequest<Req = undefined, Res = any>(
       error.name = 'AbortError';
       throw error;
     }
-    const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
-    let stopped = false;
-    let rejectWait!: (error: Error) => void;
-    const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
-    const stop = (name: 'AbortError' | 'TimeoutError') => {
-      if (stopped) return;
-      stopped = true;
-      rejectWait(Object.assign(new Error(name === 'AbortError' ? 'Request aborted' : 'Request timed out'), { name }));
-      controller?.abort();
-    };
-    const abortFromCaller = () => stop('AbortError');
+    if (typeof AbortController === 'undefined') {
+      return fetch(url, { method, headers: h, body: reqBody, signal });
+    }
+
+    const controller = new AbortController();
+    const abortFromCaller = () => controller.abort();
     signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timer = effectiveTimeoutMs && effectiveTimeoutMs > 0
-      ? setTimeout(() => stop('TimeoutError'), effectiveTimeoutMs)
+      ? setTimeout(() => controller.abort(), effectiveTimeoutMs)
       : null;
     try {
-      const work = (async () => {
-        const response = await fetch(url, { method, headers: h, body: reqBody, signal: controller?.signal ?? signal });
-        onHeaders();
-        if (stopped) throw Object.assign(new Error('Request aborted'), { name: 'AbortError' });
-        const parsed = await parseResponse<Res>(response);
-        return { response, parsed };
-      })();
-      // Keep both cancellation and the deadline alive while the response body is
-      // read. The race also bounds native fetch implementations that ignore abort.
-      return await Promise.race([work, interrupted]);
+      return await fetch(url, { method, headers: h, body: reqBody, signal: controller.signal });
     } finally {
-      stopped = true;
       if (timer) clearTimeout(timer);
       signal?.removeEventListener('abort', abortFromCaller);
     }
   }
 
-  async function doFetchWithNetworkRetry(tk: string | null): Promise<AttemptResult> {
+  async function doFetchWithNetworkRetry(tk: string | null): Promise<Response> {
     let attempt = 0;
     while (true) {
-      let receivedHeaders = false;
       try {
-        return await doFetch(tk, () => { receivedHeaders = true; });
+        return await doFetch(tk);
       } catch (error: any) {
         // A timeout already consumed the complete request budget. Repeating it
         // would turn a 10 second timeout into a long frozen screen.
-        const canRetry = !receivedHeaders && error?.name !== 'AbortError' && error?.name !== 'TimeoutError'
-          && error?.message !== 'ACCOUNT_CHANGED' && attempt < networkRetryCount;
+        const canRetry = error?.name !== 'AbortError' && attempt < networkRetryCount;
         if (!canRetry) throw error;
         const retryDelay = DEFAULT_GET_NETWORK_RETRY_DELAYS_MS[attempt] ?? 1_000;
         addMonitoringBreadcrumb('http_network_retry', { path, attempt: attempt + 1, retryDelay });
@@ -194,13 +168,11 @@ export async function httpRequest<Req = undefined, Res = any>(
   }
 
   try {
-    if (signal?.aborted) throw Object.assign(new Error('Request aborted'), { name: 'AbortError' });
-    token = !skipAuth ? await withDeadline(options.passive ? getAccessToken() : getAccessTokenForRequest(), AUTH_WAIT_TIMEOUT_MS, signal) : null;
-    let result = await doFetchWithNetworkRetry(token);
+    let response = await doFetchWithNetworkRetry(token);
 
-    if (result.response.status === 401 && !skipAuth && !options.passive) {
+    if (response.status === 401 && !skipAuth) {
       addMonitoringBreadcrumb('http_401_refresh_attempt', { path });
-      const newToken = await withDeadline(refreshTokens(), AUTH_WAIT_TIMEOUT_MS, signal);
+      const newToken = await refreshTokens();
       if (!newToken) {
         addMonitoringBreadcrumb('http_401_refresh_failed', { path });
         const failure = getLastRefreshFailure();
@@ -259,21 +231,18 @@ export async function httpRequest<Req = undefined, Res = any>(
         return { ok: false, status: 401, message: 'Сессия истекла. Войдите заново.', errorCode: 'UNAUTHORIZED' };
       }
       token = newToken;
-      result = await doFetchWithNetworkRetry(token);
+      response = await doFetchWithNetworkRetry(token);
     }
 
-    if (!options.passive) setServerReachable();
-    const { response, parsed } = result;
+    setServerReachable();
     const status = response.status;
-    const { data, meta, message, backendErrorCode, errorDetails } = parsed;
+    const { data, meta, message, backendErrorCode, errorDetails } = await parseResponse<Res>(response);
 
     if (!response.ok) {
       addMonitoringBreadcrumb('http_error_response', { path, status });
-      const retryAfter = status === 429 || status === 503 ? response.headers.get('retry-after') : null;
       return {
         ok: false,
         status,
-        ...(retryAfter && /^\d{1,9}$/.test(retryAfter) ? { retryAfterMs: Number(retryAfter) * 1000 } : {}),
         message: message || `HTTP error ${status}`,
         errorCode: mapHttpStatusToErrorCode(status),
         backendErrorCode,
@@ -283,10 +252,8 @@ export async function httpRequest<Req = undefined, Res = any>(
 
     return { ok: true, status, data, meta };
   } catch (error: any) {
-    if (error?.message === 'ACCOUNT_CHANGED') {
-      return { ok: false, status: 409, message: 'Учётная запись изменилась. Откройте форму заново.', errorCode: 'CONFLICT' };
-    }
-    if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+    if (error?.name === 'AccountChangedError') return { ok: false, status: 499, message: 'Пользователь изменился. Запрос не отправлен.' };
+    if (error?.name === 'AbortError') {
       if (signal?.aborted) {
         return {
           ok: false,
@@ -306,10 +273,8 @@ export async function httpRequest<Req = undefined, Res = any>(
       ? 'Request timeout'
       : error?.message || 'Network error';
     addMonitoringBreadcrumb('http_network_error', { path, message: technicalMessage });
-    if (!options.passive) {
-      setServerUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
-      await handleBackendUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
-    }
+    setServerUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
+    await handleBackendUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
     return {
       ok: false,
       status: 0,
