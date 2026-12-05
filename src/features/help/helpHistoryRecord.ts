@@ -16,13 +16,13 @@ export function updateHelpHistoryRecord(previous: HelpHistoryRecord | null, chan
   const acceptedTicket=current&&snapshot?ticket:(!previous||(!snapshot&&metadataIsNewer)?ticket:previous.ticket);
   const receipt=change.readReceipt;
   const lastReadSequence=Math.max(previous?.lastReadSequence??0,snapshot?.lastReadSequence??ticket.lastReadSequence??0,receipt?.sequence??0);
-  const lastSequence=Math.max(previous?.lastSequence??0,snapshot?.lastSequence??ticket.lastSequence??ticket.lastMessage?.sequence??0);
+  const lastSequence=Math.max(previous?.lastSequence??0,snapshot?.lastSequence??ticket.lastSequence??ticket.lastMessage?.sequence??0,receipt?.lastSequence??0);
   let mergedTicket={...mergeHelpReadState(mergeHelpReadState(acceptedTicket,ticket),previous?.ticket),lastReadSequence};
   // A receipt never replaces ticket metadata, cached messages or replay cursors.
   // A partial count is valid only for the exact content window we inspected.
   if(receipt&&receipt.sequence>=(previous?.lastReadSequence??0)
       &&receipt.snapshotCursor>=(previous?.snapshotCursor??0)&&receipt.lastSequence>=lastSequence
-      &&receipt.unreadCount!==undefined)mergedTicket={...mergedTicket,unreadCount:receipt.unreadCount};
+      &&receipt.unreadCount!==undefined)mergedTicket={...mergedTicket,lastSequence,unreadCount:receipt.unreadCount};
   if(lastSequence<=lastReadSequence)mergedTicket={...mergedTicket,unreadCount:0};
   const firstUnreadSequence=current&&snapshot?snapshot.firstUnreadSequence:previous?.firstUnreadSequence??null;
   let ranges=change.page ? mergeHelpRanges(previous?.ranges ?? [],change.page) : previous?.ranges ?? [];

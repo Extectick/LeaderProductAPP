@@ -317,8 +317,8 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
     const userWasScrolling = userScrollSession.current;
     userScrollSession.current=false;
     const {content,offset,height}=geometry.current;
-    // The 64dp affordance threshold must never own native scrolling. Only an
-    // actual, settled bottom (or an explicit Latest action) can reacquire it.
+    // Only an actual, settled bottom (or an explicit Latest action) can
+    // reacquire follow ownership.
     const atEnd=!live.current.hasNewer && content+(hasNativeChatLayout?currentBottomInset()+12:0)-offset-height<=2;
     // Content growth, AI replacement and composer collapse are not user intent
     // to leave the tail. Only a completed gesture may release/reacquire follow.
@@ -789,7 +789,7 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
       if(target.kind==='message' && target.messageId)live.current.onHighlight(target.messageId);
       const finish=()=>{if(!mounted.current || generation!==navigationGeneration.current)return;cancelJump();inNavigation.current=false;setNavigating(false);updateMediaRange(true);observe();};
       if (!opening && (target.kind === 'message' || target.kind === 'date') && (live.current.hasNewer || geometry.current.content+(hasNativeChatLayout?currentBottomInset()+12:0)-geometry.current.offset-geometry.current.height>40)) {
-        latestAffordance.current={visible:true,up:100,down:0};setLatestAvailable(true);
+        latestAffordance.current={visible:true,up:0};setLatestAvailable(true);
       }
       if(outgoingRef.current && !reduced) {
         incomingTransition.setValue(0);
@@ -829,7 +829,7 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
       manual:userScrollSession.current && Math.abs(e.contentSize.height-previous.content)<1 && Math.abs(e.layoutMeasurement.height-previous.height)<1,
     };
     const policy=updateHelpLatestAffordance(latestAffordance.current,latestInput);
-    if(__DEV__&&userScrollSession.current)helpDevEvent('timeline.latestGesture',{...latestInput,visible:policy.visible,up:policy.up,down:policy.down,contentDelta:e.contentSize.height-previous.content,heightDelta:e.layoutMeasurement.height-previous.height});
+    if(__DEV__&&userScrollSession.current)helpDevEvent('timeline.latestGesture',{...latestInput,visible:policy.visible,up:policy.up,contentDelta:e.contentSize.height-previous.content,heightDelta:e.layoutMeasurement.height-previous.height});
     if(policy.visible!==latestAffordance.current.visible)setLatestAvailable(policy.visible);
     latestAffordance.current=policy;
     if(dragging.current || momentum.current || Date.now()<webIntent.current)setFollow(false);

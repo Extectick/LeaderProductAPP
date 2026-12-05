@@ -372,6 +372,26 @@ describe('sticky date geometry and navigation integration',()=>{
     expect(onLatestState).toHaveBeenLastCalledWith({visible:false,count:3,loading:false});
     expect(screen!.root.findAllByType(require('../src/features/help/components/HelpTimelineIndicators').HelpJumpToLatest)).toHaveLength(0);
   });
+  test('web wheel keeps the dock shortcut through the end of a loaded page',async()=>{
+    const previous=Platform.OS;Object.defineProperty(Platform,'OS',{configurable:true,value:'web'});
+    const onLatestState=jest.fn();
+    props={...props,hasNewer:true,onLatestState};
+    const scroll=(offset:number)=>mockFlashProps.onScroll({nativeEvent:{contentOffset:{x:0,y:offset},layoutMeasurement:{width:390,height:600},contentSize:{width:390,height:1000}}});
+    const wheel=(offset:number)=>act(async()=>{mockFlashProps.onWheel();scroll(offset);jest.advanceTimersByTime(600);});
+    try {
+      await render();
+      expect(onLatestState).toHaveBeenLastCalledWith({visible:false,count:0,loading:false});
+      await act(async()=>scroll(250));
+      await wheel(40);
+      expect(onLatestState).toHaveBeenLastCalledWith({visible:true,count:0,loading:false});
+      await wheel(180);
+      await wheel(400);
+      expect(onLatestState).toHaveBeenLastCalledWith({visible:true,count:0,loading:false});
+      await act(async()=>screen!.update(React.createElement(HelpTimeline,{...props,hasNewer:false,ref})));
+      await act(async()=>scroll(400));
+      expect(onLatestState).toHaveBeenLastCalledWith({visible:false,count:0,loading:false});
+    } finally {Object.defineProperty(Platform,'OS',{configurable:true,value:previous});}
+  });
   async function render(){
     await act(async()=>{screen=TestRenderer.create(React.createElement(HelpTimeline,{...props,ref}));});
     await act(async()=>mockFlashProps.onLayout({nativeEvent:{layout:{height:600}}}));
