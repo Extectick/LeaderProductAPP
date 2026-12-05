@@ -19,21 +19,6 @@ const nativeVersion = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, "app.version.json"), "utf8")
 ) as NativeVersionConfig;
 const iosBuildNumber = nativeVersion.iosBuildNumber || String(nativeVersion.versionCode);
-const developmentClient = process.env.LEADER_DEV_CLIENT === '1';
-const androidPackage = developmentClient ? 'com.leaderproduct.app.dev' : 'com.leaderproduct.app';
-const localGoogleServicesFile = `./firebase/google-services.${developmentClient ? 'dev' : 'prod'}.json`;
-const googleServicesCandidate = process.env.GOOGLE_SERVICES_JSON || localGoogleServicesFile;
-const googleServicesPath = path.resolve(__dirname, googleServicesCandidate);
-if (process.env.GOOGLE_SERVICES_JSON && !fs.existsSync(googleServicesPath)) {
-  throw new Error('GOOGLE_SERVICES_JSON must point to an existing Firebase Android configuration file.');
-}
-const googleServicesFile = fs.existsSync(googleServicesPath) ? googleServicesCandidate : undefined;
-if (googleServicesFile) {
-  const firebaseConfig = JSON.parse(fs.readFileSync(googleServicesPath, 'utf8'));
-  const matchesPackage = firebaseConfig.client?.some((client: any) =>
-    client.client_info?.android_client_info?.package_name === androidPackage);
-  if (!matchesPackage) throw new Error(`Firebase Android configuration has no client for ${androidPackage}.`);
-}
 
 const sentryRuntimeEnabled = String(process.env.EXPO_PUBLIC_SENTRY_ENABLED || "").trim().toLowerCase() === "true";
 const sentryUploadConfigured = !!(process.env.SENTRY_ORG && process.env.SENTRY_PROJECT && process.env.SENTRY_AUTH_TOKEN);
@@ -47,19 +32,19 @@ const otaUpdateUrl =
   (apiBaseUrl ? `${apiBaseUrl.replace(/\/+$/, "")}/ota/update` : undefined);
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
-  name: developmentClient ? "Лидер Продукт DEV" : "Лидер Продукт",
+  name: "Лидер Продукт",
   slug: "leader-product",
   owner: "extectick",
   version: nativeVersion.versionName,
   orientation: "portrait",
   userInterfaceStyle: "automatic",
-  scheme: developmentClient ? "leaderproduct-dev" : "leaderproduct",
+  scheme: "leaderproduct",
   icon: "./assets/images/icon.png",
   runtimeVersion: {
     policy: "appVersion",
   },
   updates: {
-    enabled: !developmentClient && Boolean(otaUpdateUrl),
+    enabled: Boolean(otaUpdateUrl),
     url: otaUpdateUrl,
     checkAutomatically: "ON_LOAD",
     // Maximum network wait, not a minimum splash duration. Slow downloads
@@ -70,14 +55,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
   },
   web: {
-    output: "single",
     favicon: "./assets/images/favicon.png",
   },
 
-  ios: { bundleIdentifier: developmentClient ? "com.leaderproduct.app.dev" : "com.leaderproduct.app", buildNumber: iosBuildNumber },
+  ios: { bundleIdentifier: "com.leaderproduct.app", buildNumber: iosBuildNumber },
   android: {
-    package: androidPackage,
-    ...(googleServicesFile ? { googleServicesFile } : {}),
+    package: "com.leaderproduct.app",
     versionCode: nativeVersion.versionCode,
     allowBackup: false,
     usesCleartextTraffic: true,
@@ -120,12 +103,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   } as any,
 
   plugins: [
-    // Traccar 1.1.4 ships Kotlin 2.4 metadata; use its required compiler.
-    ["expo-build-properties", { android: { kotlinVersion: "2.4.20" } }],
-    ...(developmentClient ? [
-      ["expo-dev-client", { launchMode: "most-recent", addGeneratedScheme: false }] as [string, Record<string, unknown>],
-      "./plugins/with-dev-client-last-bundle",
-    ] : []),
     // MainApplication mods run in reverse order: initialize before tracking/React.
     "./plugins/with-dev-crash-reporting",
     "expo-router",
@@ -134,8 +111,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "expo-updates",
     "expo-asset",
     "expo-image",
-    ["expo-camera", { cameraPermission: "Разрешите доступ к камере, чтобы отправлять фотографии в обращениях.", recordAudioAndroid: false, barcodeScannerEnabled: false }],
-    ["expo-media-library", { photosPermission: "Разрешите доступ к фотографиям, чтобы прикреплять их к обращениям.", savePhotosPermission: "Разрешите сохранять фотографии.", granularPermissions: ["photo"] }],
     "expo-sharing",
     "expo-status-bar",
     "expo-web-browser",
