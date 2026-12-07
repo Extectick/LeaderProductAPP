@@ -1124,7 +1124,16 @@ export function computeDraftMetrics(draft: DraftOrder) {
   });
 }
 
-export function validateDraft(draft: DraftOrder, options?: { recheckStock?: boolean }): DraftValidation {
+export function shouldRecheckAmendmentStock(draft: DraftOrder, order?: ClientOrder | null) {
+  return !!order && order.guid === draft.guid && order.revision === draft.revision
+    && order.source === 'MANAGER_APP' && !!order.number1c && order.isPostedIn1c === true
+    && !order.readOnly && !order.hasRealization && order.status !== 'CANCELLED' && !order.cancelRequestedAt
+    && !!draft.warehouseGuid && draft.warehouseGuid === order.warehouse?.guid
+    && !!draft.organizationGuid && draft.organizationGuid === order.organization?.guid
+    && !!draft.counterpartyGuid && draft.counterpartyGuid === order.counterparty?.guid;
+}
+
+export function validateDraft(draft: DraftOrder, options?: { recheckStock?: boolean; stockCheckedByServer?: boolean }): DraftValidation {
   const itemMessages: Record<string, string[]> = {};
   const itemWarnings: Record<string, string[]> = {};
   let hasSaveBlockingItemErrors = false;
@@ -1216,7 +1225,8 @@ export function validateDraft(draft: DraftOrder, options?: { recheckStock?: bool
     ) {
       messages.push('Скидка строки должна быть в диапазоне 0-100.');
     }
-    const stockShortageMessage = getStockShortageMessage(item);
+    // The catalog cache has no verified allocation for this document.
+    const stockShortageMessage = options?.stockCheckedByServer ? null : getStockShortageMessage(item);
     if (stockShortageMessage) {
       if (options?.recheckStock) warnings.push(`${stockShortageMessage} API перепроверит остаток при отправке.`);
       else messages.push(stockShortageMessage);
@@ -1258,6 +1268,43 @@ export function validateDraft(draft: DraftOrder, options?: { recheckStock?: bool
     itemWarnings,
     warningMessage: hasWarnings ? 'Есть товары с ценой ниже себестоимости.' : null,
   };
+}
+
+export function applyOrderExportValidation(
+  draft: DraftOrder,
+  validation: DraftValidation,
+  exportValidation: ClientOrder['exportValidation'],
+  recheckAmendmentStock: boolean,
+): DraftValidation {
+  if (!exportValidation?.itemErrors?.length) {
+    return exportValidation?.message ? {
+      ...validation,
+      canSubmit: false,
+      blockingMessage: validation.blockingMessage || exportValidation.message,
+    } : validation;
+  }
+
+  const itemMessages = { ...validation.itemMessages };
+  const lineKeyByGuid = new Map(draft.items.map(item => [item.lineGuid, item.key]));
+  let hasBlockingErrors = false;
+  for (const error of exportValidation.itemErrors) {
+    const stockRecheck = recheckAmendmentStock && error.code === 'INSUFFICIENT_STOCK';
+    // Before the delta check, a failed export reported the entire old quantity.
+    if (stockRecheck && !(Number(error.requiredExtra) > 0)) continue;
+    const key = error.lineGuid ? lineKeyByGuid.get(error.lineGuid) : undefined;
+    const message = error.message?.trim();
+    if (!key || !message) continue;
+    const currentMessages = itemMessages[key] ?? [];
+    if (!currentMessages.includes(message)) itemMessages[key] = [...currentMessages, message];
+    if (!stockRecheck) hasBlockingErrors = true;
+  }
+
+  return hasBlockingErrors ? {
+    ...validation,
+    canSubmit: false,
+    itemMessages,
+    blockingMessage: validation.blockingMessage || 'Исправьте ошибки по остаткам в строках заказа.',
+  } : { ...validation, itemMessages };
 }
 
 function mapDraftToPayload(draft: DraftOrder, saveReason: 'manual' | 'autosave') {

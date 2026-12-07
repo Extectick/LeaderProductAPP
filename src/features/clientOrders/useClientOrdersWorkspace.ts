@@ -93,6 +93,8 @@ import {
   normalizePackageGuid,
   normalizeDraftOrder,
   orderToDraft,
+  applyOrderExportValidation,
+  shouldRecheckAmendmentStock,
   STATUS_LABELS,
   SYNC_LABELS,
   validateDraft,
@@ -1539,8 +1541,12 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     selectedOrder.status === 'CONFIRMED'
   );
   const selectedOrderHas1cError = !!(selectedOrder?.last1cError || selectedOrder?.lastExportError);
-  const baseValidation = React.useMemo(() => validateDraft(draft, { recheckStock: needsAmendmentReview(selectedOrder)
-    || selectedOrder?.draftReview?.code === 'STOCK_SHORTAGE' }), [draft, selectedOrder]);
+  const recheckAmendmentStock = shouldRecheckAmendmentStock(draft, selectedOrder);
+  const reviewStock = needsAmendmentReview(selectedOrder) || selectedOrder?.draftReview?.code === 'STOCK_SHORTAGE';
+  const baseValidation = React.useMemo(() => validateDraft(draft, {
+    recheckStock: reviewStock,
+    stockCheckedByServer: recheckAmendmentStock,
+  }), [draft, reviewStock, recheckAmendmentStock]);
   const validation = React.useMemo(() => {
     let nextValidation = baseValidation;
     const reviewMessages = draftReviewItemMessages(draft, selectedOrder?.draftReview
@@ -1552,39 +1558,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       for (const [key, messages] of Object.entries(reviewMessages)) itemMessages[key] = [...(itemMessages[key] || []), ...messages];
       nextValidation = { ...nextValidation, itemMessages };
     }
-    const exportValidation = !dirty ? selectedOrder?.exportValidation : null;
-    if (exportValidation?.itemErrors?.length) {
-      const itemMessages = { ...nextValidation.itemMessages };
-      const lineKeyByGuid = new Map(draft.items.map((item) => [item.lineGuid, item.key]));
-      let hasServerItemErrors = false;
-
-      for (const itemError of exportValidation.itemErrors) {
-        if (!itemError.lineGuid) continue;
-        const key = lineKeyByGuid.get(itemError.lineGuid);
-        const message = itemError.message?.trim();
-        if (!key || !message) continue;
-        const currentMessages = itemMessages[key] ?? [];
-        if (!currentMessages.includes(message)) {
-          itemMessages[key] = [...currentMessages, message];
-        }
-        hasServerItemErrors = true;
-      }
-
-      if (hasServerItemErrors) {
-        nextValidation = {
-          ...nextValidation,
-          canSubmit: false,
-          itemMessages,
-          blockingMessage: nextValidation.blockingMessage || 'Исправьте ошибки по остаткам в строках заказа.',
-        };
-      }
-    } else if (exportValidation?.message) {
-      nextValidation = {
-        ...nextValidation,
-        canSubmit: false,
-        blockingMessage: nextValidation.blockingMessage || exportValidation.message,
-      };
-    }
+    if (!dirty) nextValidation = applyOrderExportValidation(draft, nextValidation, selectedOrder?.exportValidation, recheckAmendmentStock);
 
     if (draftMode && settings?.deliveryDateIssue) {
       return {
@@ -1599,12 +1573,12 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   }, [
     baseValidation,
     dirty,
-    draft.items,
+    draft,
     draftMode,
+    recheckAmendmentStock,
     selectedOrder?.exportValidation,
     selectedOrder?.draftReview,
     selectedOrder?.submissionErrorDetails,
-    draft.warehouseGuid,
     settings?.deliveryDateIssue,
     settings?.deliveryDateIssueMessage,
   ]);
