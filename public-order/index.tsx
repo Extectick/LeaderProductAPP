@@ -4,7 +4,7 @@ import { Alert, Button, CssBaseline, Icon, IconButton, Skeleton, ThemeProvider, 
 import { ProductImageGalleryDialog, type ProductImageGallery } from '../src/features/clientOrders/components/ProductImageGalleryDialog';
 import { ManagerContactDialog, type ManagerContacts } from './ManagerContactDialog';
 import { getOrderDeliveryLabel, getOrderDeliveryTitle, isOrderPickup, type PublicOrderDelivery } from './delivery';
-import ChatIcon from '@mui/icons-material/ChatBubbleOutline';
+import ChatIcon from '@mui/icons-material/ChatBubbleOutlineOutlined';
 import DeliveryIcon from '@mui/icons-material/LocalShippingOutlined';
 import PickupIcon from '@mui/icons-material/StorefrontOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';

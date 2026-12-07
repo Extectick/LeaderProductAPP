@@ -51,3 +51,18 @@ test('legacy APK remains JS-only; new production APK uses its native privacy hoo
   m = require('../src/shared/monitoring'); m.initMonitoring();
   expect(mockSdk.init).toHaveBeenLastCalledWith(expect.objectContaining({ autoInitializeNativeSdk: false, enableNativeCrashHandling: true, environment: 'production' }));
 });
+
+test.each(['dev', 'prod'])('disabled %s monitoring never initializes JS or sends user, screen, or actions to the native bridge', async (channel) => {
+  process.env.EXPO_PUBLIC_UPDATE_CHANNEL = channel;
+  process.env.EXPO_PUBLIC_SENTRY_ENABLED = 'false';
+  const m = require('../src/shared/monitoring');
+  m.initMonitoring();
+  await m.setMonitoringUser(42);
+  m.setMonitoringScreen('(main)/services/help');
+  m.addMonitoringBreadcrumb('help.open');
+  expect(mockSdk.init).not.toHaveBeenCalled();
+  expect(mockNative.setUser).not.toHaveBeenCalled();
+  expect(mockNative.setScreen).not.toHaveBeenCalled();
+  expect(mockNative.recordAction).not.toHaveBeenCalled();
+  expect(mockNative.setRuntime).not.toHaveBeenCalled();
+});

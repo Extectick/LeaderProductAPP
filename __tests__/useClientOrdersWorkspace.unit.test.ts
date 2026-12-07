@@ -1,5 +1,11 @@
+import {ONEC_CONNECTION_UNAVAILABLE_MESSAGE, SERVER_CONNECTION_UNAVAILABLE_MESSAGE} from '@/src/shared/errors/userErrorMessage';
+jest.mock('@/utils/apiClient', () => ({apiClient: jest.fn()}));
+
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
+import { captureException } from '../src/shared/monitoring';
+import { useOrderLoopStage } from '../src/features/clientOrders/screen/orderLoopStage';
+import { ClientOrdersErrorBoundary } from '../src/features/clientOrders/screen/ClientOrdersErrorBoundary';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 jest.mock('../src/features/clientOrders/offline/orderOutbox', () => ({ kickOrderOutbox: jest.fn(), retryOrderOutboxNow: jest.fn(async () => {}), isAsyncOrderOutboxEnabled: jest.fn(() => false) }));
@@ -20,6 +26,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 
 jest.mock('react-native', () => ({
   Alert: { alert: jest.fn() },
+  StyleSheet: {create: (styles: unknown) => styles}, View: 'View', Text: 'Text', Pressable: 'Pressable',
   AppState: { currentState: 'active' },
   Platform: { OS: 'ios' },
 }));
@@ -35,6 +42,7 @@ jest.mock('../src/features/clientOrders/offline/offlineOrdersDatabase', () => ({
   readOfflineDatasetMeta: jest.fn(async () => null),
   readOfflineDataSyncTime: jest.fn(async () => null),
   readOfflineDrafts: jest.fn(async () => []),
+  readOfflineDraftStamps: jest.fn(async () => []),
   applyOfflineDraftChanges: jest.fn(async () => true),
   canAdoptLegacyOfflineDrafts: async () => true,
 }));
@@ -92,7 +100,7 @@ jest.mock('@/utils/clientOrdersService', () => ({
 import { AuthContext } from '@/context/AuthContext';
 import { useClientOrdersWorkspace } from '../src/features/clientOrders/useClientOrdersWorkspace';
 import { captureOrderGeoEvent } from '@/utils/orderGeo';
-import { isOfflineDataReady, readOfflineDataSyncTime, readOfflineDatasetMeta, readOfflineDrafts, applyOfflineDraftChanges } from '../src/features/clientOrders/offline/offlineOrdersDatabase';
+import { isOfflineDataReady, readOfflineDataSyncTime, readOfflineDatasetMeta, readOfflineDrafts, readOfflineDraftStamps, applyOfflineDraftChanges } from '../src/features/clientOrders/offline/offlineOrdersDatabase';
 import { setServerReachable, setServerUnavailable } from '../src/shared/network/serverStatus';
 import { syncOfflineOrderData } from '../src/features/clientOrders/offline/offlineOrdersSync';
 import { buildLocalDraftPayload, emptyDraft } from '../src/features/clientOrders/clientOrdersShared';
@@ -192,22 +200,126 @@ describe('useClientOrdersWorkspace', () => {
     return { get current() { return current; }, renderer };
   }
 
-  it('keeps manual line pricing when an older automatic lookup completes', async () => {
+  it('keeps the line editor callback stable across edits and fetches metadata for the current draft', async () => {
     const harness = await editableWorkspace();
+    const batch = jest.mocked(getClientOrderProductsBatch);
+    batch.mockResolvedValue([]);
     try {
       const enrich = harness.current.enrichItemMetadata;
-      let finish!: (products: any[]) => void;
-      jest.mocked(getClientOrderProductsBatch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-      await act(async () => { harness.current.setItemPriceType('line-key', { guid: 'automatic', name: 'Automatic' }); });
-      await act(async () => {
-        harness.current.setItemPatch('line-key', { manualPrice: '19.97', priceTypeGuid: null, priceTypeName: 'Произвольный' });
-      });
-      await act(async () => { finish([{ guid: 'product-guid', basePrice: 98 }]); });
-      expect(harness.current.draft.items[0]).toMatchObject({ manualPrice: '19.97', priceTypeGuid: null, priceTypeName: 'Произвольный' });
+      const line = harness.current.draft.items[0];
+      await act(async () => harness.current.patchDraft({ items: [
+        line, { ...line, key: 'untouched', lineGuid: 'other-line', productGuid: 'other-product' },
+      ] }));
+      const untouched = harness.current.draft.items[1];
+      await act(async () => harness.current.setItemPatch(line.key, { manualPrice: '151' }));
+      expect(harness.current.draft.items[1]).toBe(untouched);
       expect(harness.current.enrichItemMetadata).toBe(enrich);
-      jest.mocked(getClientOrderProductsBatch).mockResolvedValueOnce([{ guid: 'product-guid', basePrice: 48.35 }] as any);
-      await act(async () => { harness.current.setItemPriceType('line-key', { guid: 'next', name: 'Next' }); });
-      expect(harness.current.draft.items[0]).toMatchObject({ manualPrice: '', basePrice: 48.35, priceTypeGuid: 'next' });
+      await act(async () => harness.current.patchDraft({ warehouseGuid: 'new-warehouse' }));
+      batch.mockClear();
+      await act(async () => { await enrich('untouched'); });
+      expect(batch).toHaveBeenCalledWith(expect.objectContaining({
+        warehouseGuid: 'new-warehouse', productGuids: ['other-product'],
+      }));
+    } finally {
+      await act(async () => harness.renderer.unmount());
+    }
+  });
+
+  it('prices mobile picker additions and retries an existing missing line after another tap', async () => {
+    const harness = await editableWorkspace();
+    const cheese = {guid: 'gouda', name: 'Сыр Гауда', packages: [], receiptPrice: 1422.2, basePrice: null};
+    const batch = jest.mocked(getClientOrderProductsBatch);
+    batch.mockResolvedValue([]);
+    try {
+      await act(async () => { harness.current.changePickerQuantity(cheese, {delta: 1}); });
+      const first = harness.current.draft.items.find(line => line.productGuid === cheese.guid)!;
+      expect(harness.current.pendingItemPriceKeys.has(first.key)).toBe(true);
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+      expect(harness.current.pendingItemPriceKeys.size).toBe(0);
+      const onlineReads = () => batch.mock.calls.filter(call => call[1]?.onlineOnly);
+      expect(onlineReads()).toHaveLength(1);
+      batch.mockResolvedValue([{...cheese, basePrice: 1660}]);
+      await act(async () => {
+        harness.current.changePickerQuantity({...cheese, basePrice: 1660}, {delta: 1});
+        harness.current.changePickerQuantity({...cheese, basePrice: 1660}, {delta: 1});
+      });
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+      expect(onlineReads()).toHaveLength(2);
+      expect(harness.current.draft.items.find(line => line.key === first.key)).toMatchObject({quantity: '3', basePrice: 1660});
+      expect(harness.current.draft.items[0].basePrice).toBe(100);
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('retains a global price chosen before the customer, but resets it when switching to a different customer', async () => {
+    const harness = await editableWorkspace();
+    const fallback = {guid: 'regular', name: 'Обычная'};
+    jest.mocked(getClientOrderDefaults).mockResolvedValue({priceType: fallback, readState: freshRead});
+    try {
+      await act(async () => harness.current.setCounterparty(null));
+      await act(async () => harness.current.setHeaderPriceType({guid: 'special', name: 'Сырнев'}));
+      await act(async () => harness.current.setCounterparty({guid: 'first-customer', name: 'Первый'} as any));
+      expect(harness.current.draft.priceTypeGuid).toBe('special');
+      await act(async () => harness.current.setCounterparty({guid: 'second-customer', name: 'Второй'} as any));
+      expect(harness.current.draft.priceTypeGuid).toBe('regular');
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('refreshes the same product at distinct row prices and retains both in a saved device draft', async () => {
+    const harness = await editableWorkspace();
+    const batch = jest.mocked(getClientOrderProductsBatch);
+    const records = memoryDraftStore();
+    batch.mockImplementation(async ({priceTypeGuid}) => [{guid: 'product-guid', basePrice: priceTypeGuid === 'special' ? 225 : 100}] as any);
+    try {
+      await act(async () => harness.current.patchDraft(prev => ({
+        ...prev, warehouseGuid: 'new-warehouse', priceTypeGuid: 'regular', priceTypeName: 'Обычная', items: [
+          {...prev.items[0], priceTypeGuid: 'regular', priceTypeName: 'Обычная'},
+          {...prev.items[0], key: 'second-key', lineGuid: 'second-line', priceTypeGuid: 'special', priceTypeName: 'Сырнев'},
+        ],
+      })));
+      await act(async () => { await jest.advanceTimersByTimeAsync(200); });
+      expect(batch).toHaveBeenCalledWith(expect.objectContaining({priceTypeGuid: 'special', organizationGuid: 'org-guid', counterpartyGuid: 'counterparty-guid', warehouseGuid: 'new-warehouse'}));
+      const expected = [{priceTypeGuid: 'regular', basePrice: 100}, {priceTypeGuid: 'special', basePrice: 225}];
+      expect(harness.current.draft.items).toMatchObject(expected);
+      await act(async () => { await harness.current.saveDraft({reason: 'manual', localOnly: true}); });
+      expect([...records.values()][0].order.localDraft.items).toMatchObject(expected);
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it.each(['success', 'failure'])('ignores an older line price %s after the employee selects a different type', async outcome => {
+    const harness = await editableWorkspace();
+    const batch = jest.mocked(getClientOrderProductsBatch);
+    let resolveFirst!: (value: any[]) => void;
+    let rejectFirst!: (error: Error) => void;
+    batch.mockImplementation(async request => {
+      if (request.priceTypeGuid === 'first') return new Promise((resolve, reject) => {
+        resolveFirst = resolve; rejectFirst = reject;
+      });
+      return [{guid: 'product-guid', basePrice: 225}] as any;
+    });
+    try {
+      await act(async () => harness.current.setItemPriceType('line-key', {guid: 'first', name: 'Первая'}));
+      await act(async () => harness.current.setItemPriceType('line-key', {guid: 'special', name: 'Сырнев'}));
+      await act(async () => {
+        if (outcome === 'success') resolveFirst([{guid: 'product-guid', basePrice: 100}]);
+        else rejectFirst(new Error('request expired'));
+      });
+      expect(harness.current.draft.items[0]).toMatchObject({priceTypeGuid: 'special', priceTypeName: 'Сырнев', basePrice: 225});
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('a late header-price error cannot clear prices from products added while it was in flight', async () => {
+    const harness = await editableWorkspace();
+    let rejectHeader!: (error: Error) => void;
+    const batch = jest.mocked(getClientOrderProductsBatch);
+    batch.mockImplementation(async (_payload, options) => {
+      if (options?.onlineOnly) return [];
+      return new Promise((_resolve, reject) => { rejectHeader = reject; });
+    });
+    try {
+      await act(async () => { await jest.advanceTimersByTimeAsync(190); });
+      await act(async () => { harness.current.changePickerQuantity({guid: 'gouda', name: 'Гауда', basePrice: 1660}, {delta: 1}); });
+      await act(async () => rejectHeader(new Error('timeout')));
+      expect(harness.current.draft.items.find(line => line.productGuid === 'gouda')?.basePrice).toBe(1660);
     } finally { await act(async () => harness.renderer.unmount()); }
   });
 
@@ -347,6 +459,7 @@ describe('useClientOrdersWorkspace', () => {
     jest.mocked(getClientOrderByClientId).mockRejectedValue(new Error('Not found'));
     jest.mocked(getClientOrderStates).mockRejectedValue(new Error('Old API fallback'));
     jest.mocked(readOfflineDrafts).mockResolvedValue([]);
+    jest.mocked(readOfflineDraftStamps).mockResolvedValue([]);
     jest.mocked(applyOfflineDraftChanges).mockResolvedValue(true);
     jest.mocked(captureOrderGeoEvent).mockImplementation(async (type) => ({
       clientEventId: `test-${type.toLowerCase()}`,
@@ -564,11 +677,97 @@ describe('useClientOrdersWorkspace', () => {
       expect(getClientOrderSettings).not.toHaveBeenCalled();
       await act(async () => { setServerReachable(); });
       await act(async () => { await harness.current.refreshOrders(); });
-      expect(harness.current.ordersError).toContain('Нет связи с 1С');
+      expect(harness.current.ordersError).toBe(ONEC_CONNECTION_UNAVAILABLE_MESSAGE);
       expect(harness.current.ordersConnectionNotice).toBeNull();
     } finally {
       await act(async () => harness.renderer.unmount());
     }
+  });
+
+  it('recovers a stale read error from a verified background snapshot, but not from a cached pending page', async () => {
+    const saved = queuedOrder(0, {status: 'CONFIRMED', syncState: 'SYNCED'});
+    const page = {items: [saved], meta: {total: 1, limit: 20, offset: 0}};
+    jest.mocked(getClientOrders).mockResolvedValue({...page, meta: {...page.meta,
+      liveSource: {status: 'unavailable', message: 'Нет связи с 1С'}}} as any);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => {await harness.current.refreshOrders();});
+      expect(harness.current.ordersError).toBe(ONEC_CONNECTION_UNAVAILABLE_MESSAGE);
+      const stale = {source: 'local', checkedAt: null, stale: true, refreshPending: false, verificationRequired: true};
+      jest.mocked(getClientOrders).mockResolvedValue({...page, items: [{...saved, readState: stale}],
+        meta: {...page.meta, readState: stale, liveSource: {status: 'pending', message: 'Проверяем документы в 1С'}}} as any);
+      await act(async () => {await jest.advanceTimersByTimeAsync(3_000);});
+      await flush();
+      expect(harness.current.ordersError).toBe(ONEC_CONNECTION_UNAVAILABLE_MESSAGE);
+      expect(harness.current.orders[0].readState?.verificationRequired).toBe(true);
+      const verified = {...stale, source: 'verified-snapshot', checkedAt: new Date().toISOString(), stale: false, verificationRequired: false};
+      jest.mocked(getClientOrders).mockResolvedValue({...page, items: [{...saved, readState: verified}], meta: {...page.meta, readState: verified}} as any);
+      await act(async () => {await jest.advanceTimersByTimeAsync(10_000);});
+      await flush();
+      expect(harness.current.ordersError).toBeNull();
+      expect(harness.current.orders[0].readState?.verificationRequired).toBe(false);
+    } finally {await act(async () => harness.renderer.unmount());}
+  });
+
+  it('automatically replaces pending local status with the verified 1C status', async () => {
+    const pending = {source: 'local', checkedAt: null, stale: true, refreshPending: true, verificationRequired: true};
+    const verified = {source: 'verified-snapshot', checkedAt: new Date().toISOString(), stale: false, refreshPending: false, verificationRequired: false};
+    const saved = queuedOrder(0, {status: 'CONFIRMED', syncState: 'SYNCED', number1c: 'НОУТ-141919', readState: pending} as any);
+    const page = {items: [saved], meta: {total: 1, limit: 20, offset: 0, readState: pending, liveSource: {status: 'pending', message: 'Проверяем документы в 1С'}}};
+    jest.mocked(getClientOrders).mockResolvedValue(page as any);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => {await jest.advanceTimersByTimeAsync(150);});
+      expect(harness.current.ordersError).toBeNull();
+      expect(harness.current.orders[0].readState?.verificationRequired).toBe(true);
+      jest.mocked(getClientOrders).mockResolvedValue({...page,
+        items: [{...saved, status: 'SHIPPING_IN_PROGRESS', readState: verified}],
+        meta: {...page.meta, readState: verified, liveSource: {status: 'ok'}}} as any);
+      await act(async () => {await jest.advanceTimersByTimeAsync(2_000);}); await flush();
+      expect(harness.current.orders[0].status).toBe('SHIPPING_IN_PROGRESS');
+      expect(harness.current.orders[0].readState?.verificationRequired).toBe(false);
+      expect(harness.current.ordersError).toBeNull();
+    } finally {await act(async () => harness.renderer.unmount());}
+  });
+
+  it.each(['pending', 'failure'])('ignores an older foreground %s after a newer silent verified response', async outcome => {
+    const saved = queuedOrder(0, {status: 'CONFIRMED', syncState: 'SYNCED'});
+    const page = {items: [saved], meta: {total: 1, limit: 20, offset: 0}};
+    jest.mocked(getClientOrders).mockResolvedValue({...page, meta: {...page.meta, liveSource: {status: 'unavailable', message: 'Нет связи с 1С'}}} as any);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => {await jest.advanceTimersByTimeAsync(150);});
+      expect(harness.current.ordersError).toBe(ONEC_CONNECTION_UNAVAILABLE_MESSAGE);
+      let resolveOld!: (value: any) => void; let rejectOld!: (error: any) => void;
+      const old = new Promise<any>((resolve, reject) => {resolveOld = resolve; rejectOld = reject;});
+      const verified = {source: 'verified-snapshot', checkedAt: new Date().toISOString(), stale: false, refreshPending: false, verificationRequired: false};
+      jest.mocked(getClientOrders).mockImplementationOnce(() => old).mockResolvedValue({...page,
+        items: [{...saved, status: 'SHIPPING_IN_PROGRESS', readState: verified}], meta: {...page.meta, readState: verified}} as any);
+      let foreground!: Promise<any>;
+      await act(async () => {foreground = harness.current.refreshOrders();});
+      await act(async () => {await jest.advanceTimersByTimeAsync(3_000);}); await flush();
+      expect(harness.current.ordersError).toBeNull();
+      await act(async () => {
+        if (outcome === 'failure') rejectOld(new Error('Нет связи с 1С'));
+        else resolveOld({...page, meta: {...page.meta, liveSource: {status: 'pending', message: 'Проверяем документы в 1С'}}});
+        await foreground;
+      });
+      expect(harness.current.ordersError).toBeNull();
+      expect(harness.current.orders[0].status).toBe('SHIPPING_IN_PROGRESS');
+      expect(harness.current.orders[0].readState?.verificationRequired).toBe(false);
+    } finally {await act(async () => harness.renderer.unmount());}
+  });
+
+  it('does not clear an explicit action failure on background read recovery', async () => {
+    const page = {items: [queuedOrder(0, {status: 'CONFIRMED', syncState: 'SYNCED'})], meta: {total: 1, limit: 20, offset: 0, liveSource: {status: 'ok'}}};
+    jest.mocked(getClientOrders).mockResolvedValue(page as any);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => {await jest.advanceTimersByTimeAsync(150);});
+      await act(async () => {harness.current.setOrdersError(ONEC_CONNECTION_UNAVAILABLE_MESSAGE);});
+      await act(async () => {await jest.advanceTimersByTimeAsync(3_000);}); await flush();
+      expect(harness.current.ordersError).toBe(ONEC_CONNECTION_UNAVAILABLE_MESSAGE);
+    } finally {await act(async () => harness.renderer.unmount());}
   });
 
   it('does not hide non-network list errors in offline mode', async () => {
@@ -595,7 +794,7 @@ describe('useClientOrdersWorkspace', () => {
       expect(harness.current.ordersError).toBeNull();
       jest.mocked(submitClientOrder).mockRejectedValue(new Error('Network request failed'));
       await act(async () => { await harness.current.submitOrderFromList(queuedOrder(0, { status: 'DRAFT', syncState: 'DRAFT' }) as any); });
-      expect(harness.current.ordersError).toContain('Нет связи с 1С');
+      expect(harness.current.ordersError).toBe(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
     } finally {
       await act(async () => harness.renderer.unmount());
     }
@@ -619,7 +818,9 @@ describe('useClientOrdersWorkspace', () => {
 
   function memoryDraftStore(initial: any[] = []) {
     const records = new Map(initial.map(entry => [entry.clientOrderId, entry]));
-    jest.mocked(readOfflineDrafts).mockImplementation(async () => [...records.values()]);
+    jest.mocked(readOfflineDrafts).mockImplementation(async (_userId, ids) =>
+      [...records.values()].filter(entry => !ids || ids.includes(entry.clientOrderId)));
+    jest.mocked(readOfflineDraftStamps).mockImplementation(async () => [...records.values()]);
     jest.mocked(applyOfflineDraftChanges).mockImplementation(async (_userId, upserts, removals = []) => {
       for (const entry of upserts) records.set(entry.clientOrderId, JSON.parse(JSON.stringify(entry)));
       for (const entry of removals) if (records.get(entry.clientOrderId)?.clientRevision === entry.clientRevision) records.delete(entry.clientOrderId);
@@ -627,6 +828,103 @@ describe('useClientOrdersWorkspace', () => {
     });
     return records;
   }
+
+  it('reads only notified draft IDs during edits and observes cross-runtime changes via stamps', async () => {
+    const { emitOrderOutboxChange } = require('../src/features/clientOrders/offline/orderOutboxEvents');
+    const a = localEntry('first-target'), b = localEntry('second-target');
+    const records = memoryDraftStore([a, b]);
+    const harness = await ordersListWorkspace();
+    try {
+      jest.mocked(readOfflineDrafts).mockClear();
+      records.set(a.clientOrderId, { ...a, clientRevision: 3 });
+      await act(async () => {
+        emitOrderOutboxChange({ userId: '2', draftIds: [b.clientOrderId] });
+        emitOrderOutboxChange({ userId: '1', draftIds: [a.clientOrderId] });
+        emitOrderOutboxChange({ userId: '1', draftIds: [a.clientOrderId] });
+        await jest.advanceTimersByTimeAsync(50);
+      });
+      expect(readOfflineDrafts).toHaveBeenCalledTimes(1);
+      expect(readOfflineDrafts).toHaveBeenCalledWith('1', [a.clientOrderId]);
+      jest.mocked(readOfflineDrafts).mockClear();
+      records.delete(b.clientOrderId);
+      await act(async () => { await jest.advanceTimersByTimeAsync(30_000); });
+      expect(readOfflineDrafts).toHaveBeenCalledWith('1', [b.clientOrderId]);
+      expect(jest.mocked(readOfflineDrafts).mock.calls.every(call => call[1]?.length === 1)).toBe(true);
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('ignores a repeated line input commit and keeps its draft revision and item array stable', async () => {
+    const entry = localEntry('repeat-quantity');
+    const records = memoryDraftStore([entry]);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => { await harness.current.selectOrder(entry.order.guid); });
+      const items = harness.current.draft.items;
+      const line = items[0];
+      await act(async () => {
+        harness.current.setItemPatch(line.key, {quantity: line.quantity});
+        harness.current.setItemPatch('removed-line', {quantity: '4'});
+      });
+      expect(harness.current.draft.items).toBe(items);
+      expect(harness.current.dirty).toBe(false);
+      await act(async () => { await jest.advanceTimersByTimeAsync(450); });
+      expect(records.get(entry.clientOrderId).clientRevision).toBe(1);
+    } finally {
+      await act(async () => harness.renderer.unmount());
+    }
+  });
+
+  it.each([true, false])('recovers the displayed item when the orders error boundary replaces the editor before autosave (online=%s)', async online => {
+    if (!online) setServerUnavailable('Network request failed');
+    const entry = localEntry('boundary-recovery', 'ON_DEVICE', true);
+    const records = memoryDraftStore([entry]);
+    let current!: ReturnType<typeof useClientOrdersWorkspace>;
+    let triggerError!: () => void;
+    function Editor() {
+      useOrderLoopStage('line-editor');
+      current = useClientOrdersWorkspace();
+      const [fail, setFail] = React.useState(false);
+      const [, setCount] = React.useState(0);
+      triggerError = () => setFail(true);
+      React.useLayoutEffect(() => { if (fail) setCount(n => n + 1); });
+      return null;
+    }
+    let renderer!: TestRenderer.ReactTestRenderer;
+    const observed = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(React.createElement(AuthContext.Provider, {
+          value: { isAuthenticated: true, profile: { id: 1 } } as any,
+        }, React.createElement(ClientOrdersErrorBoundary, {onExit: jest.fn(), children: React.createElement(Editor)})));
+      });
+      await act(async () => { await current.selectOrder(entry.order.guid); });
+      await act(async () => { current.addDraftItem(localEntry('item').order.localDraft.items[0]); });
+      expect(current.draft.items).toHaveLength(1);
+      await act(async () => { await jest.advanceTimersByTimeAsync(399); triggerError(); });
+      const boundary = renderer.root.findByType(ClientOrdersErrorBoundary);
+      expect((boundary.instance as ClientOrdersErrorBoundary).state.error?.message).toMatch(/maximum update depth/i);
+      expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.anything(), {
+        screen: 'orders', stage: 'line-editor', componentStack: expect.stringContaining('Editor'),
+      });
+      expect(records.get(entry.clientOrderId).order.localDraft.items[0].productGuid).toBe('product-guid');
+      expect(records.get(entry.clientOrderId).intent).toBe('SAVE');
+      expect(records.get(entry.clientOrderId).clientRevision).toBe(2);
+      const buttons = renderer.root.findAll(node => String(node.type) === 'Pressable');
+      const diagnostics = buttons.find(node => node.props.accessibilityState?.expanded === false);
+      await act(async () => { diagnostics!.props.onPress(); });
+      expect(renderer.root.findAll(node => node.props.selectable && typeof node.props.children === 'string')
+        .some(node => node.props.children.includes('Editor') && !node.props.children.includes(__dirname))).toBe(true);
+      const retry = buttons[0];
+      await act(async () => { retry.props.onPress(); });
+      await act(async () => { await current.selectOrder(entry.order.guid); });
+      expect(current.draft.items[0].productGuid).toBe('product-guid');
+      expect(putClientOrderByClientId).not.toHaveBeenCalled();
+      expect(submitClientOrder).not.toHaveBeenCalled();
+    } finally {
+      if (renderer) await act(async () => renderer.unmount());
+      observed.mockRestore();
+    }
+  });
 
   it('backs up incomplete local drafts online without submitting or removing them', async () => {
     const records = memoryDraftStore([localEntry('incomplete-backup', 'ON_DEVICE', true)]);
@@ -1961,7 +2259,7 @@ describe('useClientOrdersWorkspace', () => {
     await flush();
 
     expect(getClientOrder).toHaveBeenCalledTimes(1);
-    expect(getClientOrderInvoices).toHaveBeenCalledWith('order-guid');
+    expect(getClientOrderInvoices).toHaveBeenCalledWith('order-guid', expect.objectContaining({signal: expect.any(AbortSignal), expectedUserId: 1}));
     expect(workspace!.selectedOrder?.invoiceDownloadAvailable).toBe(true);
     expect(workspace!.selectedOrder?.invoiceState).toBe('AVAILABLE');
     expect(workspace!.selectedOrder?.queuePosition).toBe(1);
@@ -2459,7 +2757,7 @@ describe('useClientOrdersWorkspace', () => {
     expect(getClientOrders).toHaveBeenLastCalledWith(expect.objectContaining({
       statuses: ['DRAFT'],
       warehouseGuid: 'warehouse-a',
-    }));
+    }), expect.objectContaining({signal: expect.any(AbortSignal), expectedUserId: 1}));
     expect(workspace!.orders.map((order) => order.guid)).toEqual(['draft-guid']);
 
     await act(async () => {
@@ -2544,7 +2842,7 @@ describe('useClientOrdersWorkspace', () => {
     expect(getClientOrderDefaults).toHaveBeenCalledWith(expect.objectContaining({
       organizationGuid: 'org-guid',
       counterpartyGuid: 'counterparty-guid',
-    }));
+    }), expect.objectContaining({signal: expect.any(AbortSignal), expectedUserId: 1}));
     expect(workspace!.draft.paymentForm).toBeNull();
     expect(workspace!.draft.deliveryMethod).toBe('ДоКлиента');
     expect(workspace!.draft.invoiceRequested).toBe(true);
@@ -3042,5 +3340,375 @@ describe('useClientOrdersWorkspace', () => {
       renderer!.unmount();
     });
   });
+  async function auditedReadWorkspace() {
+    let active = true;
+    let current!: ReturnType<typeof useClientOrdersWorkspace>;
+    const Harness = () => {current = useClientOrdersWorkspace({autoSelectLatestDraft: false, confirmDiscard: async () => true, isScreenActive: active}); return null;};
+    const render = (userId: number) => React.createElement(AuthContext.Provider, {value: {
+      isLoading: false, isAuthenticated: true, profile: {id: userId}, setAuthenticated: jest.fn(), setProfile: jest.fn(), signOut: jest.fn(),
+    } as any}, React.createElement(Harness));
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await act(async () => {renderer = TestRenderer.create(render(1));}); await flush();
+    return {get current() {return current;}, renderer, changeActive: async (value: boolean) => {active=value; await act(async()=>renderer.update(render(1)));}, changeUser: async (userId: number) => {await act(async () => renderer.update(render(userId)));}};
+  }
+
+  it('aborts superseded detail reads and a late old selection cannot cancel the new document', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const harness = await auditedReadWorkspace();
+    let finish!: (order: any) => void;
+    jest.mocked(getClientOrder).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+      .mockResolvedValueOnce(queuedOrder(0, {guid: 'new', status: 'CONFIRMED', syncState: 'SYNCED', readOnly: true}));
+    let oldSelection!: Promise<boolean>;
+    await act(async () => {oldSelection = harness.current.selectOrder('old');});
+    const oldSignal = jest.mocked(getClientOrder).mock.calls[0][1]?.signal;
+    await act(async () => {await harness.current.selectOrder('new');});
+    expect(oldSignal?.aborted).toBe(true);
+    await act(async () => {finish(queuedOrder(0, {guid: 'old'})); await oldSelection;});
+    expect(harness.current.selectedGuid).toBe('new'); expect(harness.current.loadingDetail).toBe(false);
+    expect(getClientOrderInvoices).toHaveBeenCalledWith('new', expect.objectContaining({signal: expect.any(AbortSignal)}));
+    expect(jest.mocked(getClientOrderInvoices).mock.calls.some(call => call[0] === 'old')).toBe(false);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('canceling the counterparty aborts slow defaults and prevents restoring the old context', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const harness = await auditedReadWorkspace();
+    let finish!: (defaults: any) => void;
+    jest.mocked(getClientOrderDefaults).mockReturnValue(new Promise(resolve => {finish = resolve;}));
+    let first!: Promise<void>;
+    await act(async () => {first = harness.current.setCounterparty({guid: 'old-client', name: 'Old'} as any);});
+    const signal = jest.mocked(getClientOrderDefaults).mock.calls[0][1]?.signal;
+    await act(async () => {await harness.current.setCounterparty(null);});
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {finish({agreement: {guid: 'old-agreement'}, counterparty: {guid: 'old-client'}}); await first;});
+    expect(harness.current.draft.counterpartyGuid).toBe(''); expect(harness.current.draft.agreementGuid).toBe('');
+    expect(harness.current.loadingDefaults).toBe(false);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('open invoice polling owns its identifier and list metadata changes do not restart the batch', async () => {
+    const pending = queuedOrder(0, {guid: 'open', status: 'CONFIRMED', syncState: 'SYNCED', readOnly: true, invoiceState: 'WAITING', invoiceRequestPending: true});
+    const other = {...pending, guid: 'other'};
+    jest.mocked(getClientOrders).mockResolvedValue({items: [pending, other], meta: {}} as any);
+    jest.mocked(getClientOrder).mockResolvedValue(pending);
+    const harness = await auditedReadWorkspace();
+    await act(async () => {await jest.advanceTimersByTimeAsync(120); await harness.current.selectOrder('open');});
+    jest.mocked(getClientOrderInvoiceStatuses).mockClear();
+    await act(async () => {await jest.advanceTimersByTimeAsync(5000);});
+    expect(getClientOrderInvoiceStatuses).toHaveBeenCalledWith(['other'], expect.objectContaining({expectedUserId: 1}));
+    const count = jest.mocked(getClientOrderInvoiceStatuses).mock.calls.length;
+    await act(async () => {await harness.current.refreshOrders();});
+    expect(getClientOrderInvoiceStatuses).toHaveBeenCalledTimes(count);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('late invoice batch responses from the previous account cannot update current rows', async () => {
+    const pending = queuedOrder(0, {status: 'CONFIRMED', syncState: 'SYNCED', invoiceState: 'WAITING', invoiceRequestPending: true});
+    jest.mocked(getClientOrders).mockResolvedValue({items: [pending], meta: {}} as any);
+    let finish!: (value: any) => void;
+    jest.mocked(getClientOrderInvoiceStatuses).mockReturnValueOnce(new Promise(resolve => {finish = resolve;})).mockResolvedValue([]);
+    const harness = await auditedReadWorkspace();
+    await act(async () => {await jest.advanceTimersByTimeAsync(120);});
+    const signal = jest.mocked(getClientOrderInvoiceStatuses).mock.calls[0][1]?.signal;
+    await harness.changeUser(2);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {finish([{identifier: pending.guid, invoices: [{id: 'revoked', state: 'AVAILABLE', downloadAvailable: true}]}]);});
+    expect(harness.current.orders.some(order => order.invoiceState === 'AVAILABLE')).toBe(false);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('manual summary force waits for its own authoritative read after an ordinary snapshot request', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const snapshot = {date: currentOmskDate(), ordersCount: 1, clientsCount: 1, totalAmount: 100, profit: 20,
+      profitAvailable: true, missingReceiptPriceCount: 0, currency: 'RUB', calculatedAt: new Date().toISOString(),
+      fetchedAt: new Date().toISOString(), stale: true, refreshPending: true};
+    let finish!: (value: any) => void;
+    jest.mocked(getClientOrdersTodaySummary).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+      .mockResolvedValue({...snapshot, profit: 30, stale: false, refreshPending: false} as any);
+    const harness = await auditedReadWorkspace();
+    let forced!: ReturnType<typeof harness.current.refreshTodaySummary>;
+    await act(async () => {forced = harness.current.refreshTodaySummary({force: true});});
+    expect(getClientOrdersTodaySummary).toHaveBeenCalledTimes(1);
+    await act(async () => {finish(snapshot); await forced;});
+    expect(getClientOrdersTodaySummary).toHaveBeenCalledTimes(2);
+    expect(getClientOrdersTodaySummary).toHaveBeenLastCalledWith(expect.objectContaining({force: true, signal: expect.any(AbortSignal), expectedUserId: 1}));
+    expect(harness.current.todaySummary).toMatchObject({profit: 30, stale: false, refreshPending: false, fetchedAt: snapshot.fetchedAt});
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('a pending cached summary refreshes in the background while preserving its known figures', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const snapshot = {date: currentOmskDate(), ordersCount: 1, clientsCount: 1, totalAmount: 100, profit: 20,
+      profitAvailable: true, missingReceiptPriceCount: 0, currency: 'RUB', calculatedAt: new Date().toISOString(),
+      fetchedAt: new Date().toISOString(), stale: true, refreshPending: true};
+    jest.mocked(getClientOrdersTodaySummary).mockResolvedValueOnce(snapshot as any)
+      .mockResolvedValue({...snapshot, totalAmount: 150, stale: false, refreshPending: false} as any);
+    const harness = await auditedReadWorkspace();
+    expect(harness.current.todaySummary).toMatchObject({totalAmount: 100, stale: true, refreshPending: true});
+    expect(harness.current.loadingTodaySummary).toBe(false);
+    await act(async () => {await jest.advanceTimersByTimeAsync(2000);});
+    expect(harness.current.todaySummary).toMatchObject({totalAmount: 150, stale: false, refreshPending: false});
+    expect(getClientOrdersTodaySummary).toHaveBeenCalledTimes(2);
+    expect(harness.current.calculatingTodayProfit).toBe(false);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('profit-only list updates and explicit absence survive stable document status and revision', async () => {
+    const order = queuedOrder(0, {status: 'CONFIRMED', syncState: 'SYNCED', profit: null, profitAvailable: false,
+      profitFreshness: {source: 'profit-snapshot', status: 'unknown', checkedAt: null, refreshPending: true}});
+    jest.mocked(getClientOrders).mockResolvedValue({items: [order], meta: {}} as any);
+    const harness = await auditedReadWorkspace();
+    await act(async () => {await jest.advanceTimersByTimeAsync(120);});
+    jest.mocked(getClientOrders).mockResolvedValue({items: [{...order, profit: 25, profitAvailable: true,
+      profitFreshness: {source: 'profit-snapshot', status: 'stale', checkedAt: new Date().toISOString(), refreshPending: true}}], meta: {}} as any);
+    await act(async () => {await harness.current.refreshOrders();});
+    expect(harness.current.orders[0]).toMatchObject({profit: 25, profitAvailable: true, profitFreshness: {status: 'stale'}});
+    jest.mocked(getClientOrders).mockResolvedValue({items: [order], meta: {}} as any);
+    await act(async () => {await harness.current.refreshOrders();});
+    expect(harness.current.orders[0]).toMatchObject({profit: null, profitAvailable: false});
+    expect(submitClientOrder).not.toHaveBeenCalled();
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('unmount cancels a queued forced summary read before it can start another request', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    let finish!: (value: any) => void;
+    jest.mocked(getClientOrdersTodaySummary).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+    const harness = await auditedReadWorkspace();
+    let forced!: ReturnType<typeof harness.current.refreshTodaySummary>;
+    await act(async () => {forced = harness.current.refreshTodaySummary({force: true});});
+    const signal = jest.mocked(getClientOrdersTodaySummary).mock.calls[0][0]?.signal;
+    await act(async () => harness.renderer.unmount());
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {finish({}); expect(await forced).toBeNull();});
+    expect(getClientOrdersTodaySummary).toHaveBeenCalledTimes(1);
+  });
+
+  it('restored offline summary is explicitly stale and never resurrects an old pending refresh', async () => {
+    const cached = {date: currentOmskDate(), ordersCount: 2, clientsCount: 1, totalAmount: 100, profit: 0,
+      profitAvailable: true, missingReceiptPriceCount: 0, currency: 'RUB', calculatedAt: new Date().toISOString(),
+      fetchedAt: new Date().toISOString(), stale: false, refreshPending: true};
+    jest.mocked(AsyncStorage.getItem).mockImplementation(async key => key.startsWith('client_orders_today_summary_cache_v1:')
+      ? JSON.stringify({date: cached.date, summary: cached}) : null);
+    setServerUnavailable('offline');
+    const harness = await auditedReadWorkspace();
+    expect(harness.current.todaySummary).toMatchObject({totalAmount: 100, profit: 0, stale: true,
+      refreshPending: false, fetchedAt: cached.fetchedAt});
+    await act(async () => {await jest.advanceTimersByTimeAsync(5000);});
+    expect(getClientOrdersTodaySummary).not.toHaveBeenCalled();
+    await act(async () => harness.renderer.unmount());
+  });
+
+  const pendingRead = {source: 'local' as const, checkedAt: null, stale: true, refreshPending: true, verificationRequired: true};
+  const freshRead = {source: 'verified-snapshot' as const, checkedAt: '2026-11-17T12:00:00Z', stale: false, refreshPending: false, verificationRequired: false};
+
+  it('opens a pending detail without inventing an empty order and replaces it when verified', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const harness = await auditedReadWorkspace();
+    jest.mocked(getClientOrder).mockRejectedValueOnce(Object.assign(new Error('pending'), {code: 'CLIENT_ORDER_READ_PENDING', readState: {...pendingRead, source: 'none'}}))
+      .mockResolvedValue(queuedOrder(0, {guid: 'pending', status: 'DRAFT', syncState: 'DRAFT', readState: freshRead}));
+    await act(async () => {expect(await harness.current.selectOrder('pending')).toBe(true);});
+    expect(harness.current.selectedOrder).toBeNull();
+    expect(harness.current.pendingDetail?.guid).toBe('pending');
+    expect(harness.current.loadingDetail).toBe(false);
+    await act(async () => {await jest.advanceTimersByTimeAsync(2000);});
+    expect(harness.current.pendingDetail).toBeNull();
+    expect(harness.current.selectedOrder?.guid).toBe('pending');
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('keeps dirty body, revision and token when background verification discovers realization', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const harness = await auditedReadWorkspace();
+    const original = queuedOrder(0, {guid: 'preview', status: 'DRAFT', syncState: 'DRAFT', revision: 3, contentToken: 'original', readState: pendingRead, comment: 'saved'});
+    jest.mocked(getClientOrder).mockResolvedValueOnce(original)
+      .mockResolvedValue({...original, revision: 4, contentToken: 'server-new', comment: 'remote', readState: freshRead, hasRealization: true, readOnly: true});
+    await act(async () => {await harness.current.selectOrder('preview');});
+    expect(harness.current.readOnly).toBe(false);
+    await act(async () => {await jest.advanceTimersByTimeAsync(1800);});
+    await act(async () => {harness.current.patchDraft({comment: 'my unsaved text'});});
+    await act(async () => {await jest.advanceTimersByTimeAsync(200);});
+    expect(harness.current.dirty).toBe(true);
+    expect(harness.current.draft.comment).toBe('my unsaved text');
+    expect(harness.current.draft.revision).toBe(3);
+    expect(harness.current.draft.contentToken).toBe('original');
+    expect(harness.current.readOnly).toBe(true);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('aborts pending detail verification on account change and stops unknown detail after bounded polls', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {}} as any);
+    const harness = await auditedReadWorkspace();
+    jest.mocked(getClientOrder).mockRejectedValue(Object.assign(new Error('pending'), {code: 'CLIENT_ORDER_READ_PENDING', readState: {...pendingRead, source: 'none'}}));
+    await act(async () => {await harness.current.selectOrder('unknown');});
+    for (const ms of [2000, 5000, 10000, 30000]) await act(async () => {await jest.advanceTimersByTimeAsync(ms);});
+    expect({pending:harness.current.pendingDetail?.readState.refreshPending,calls:jest.mocked(getClientOrder).mock.calls.length}).toEqual({pending:false,calls:5});
+    const count = jest.mocked(getClientOrder).mock.calls.length;
+    await act(async () => {await jest.advanceTimersByTimeAsync(30000);});
+    expect(getClientOrder).toHaveBeenCalledTimes(count);
+    await harness.changeUser(2); await flush();
+    expect(harness.current.pendingDetail).toBeNull();
+    expect(harness.current.selectedOrder).toBeNull();
+    expect(harness.current.selectedGuid).toBeNull();
+    expect(jest.mocked(getClientOrder).mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('never clears selected defaults or manual values with a pending context response', async () => {
+    const harness = await editableWorkspace();
+    await act(async () => {harness.current.patchDraft(prev => ({...prev,agreementGuid: 'chosen', warehouseGuid: 'manual-warehouse',items:prev.items.map(item=>({...item,manualPrice:'123'}))}));});
+    jest.mocked(getClientOrderDefaults).mockResolvedValue({pending: true, readState: pendingRead, agreement: null, warehouse: null});
+    await act(async () => {await harness.current.setOrganization({guid: 'org-guid', name: 'Org'});});
+    expect(harness.current.draft.items[0].manualPrice).toBe('123');
+    expect(harness.current.defaultsReadState?.verificationRequired).toBe(true);
+    await act(async () => harness.renderer.unmount());
+  });
+
+
+  it('fills local defaults immediately and later fills untouched fields after a comment edit', async () => {
+    const harness = await editableWorkspace();
+    const local:any = {pending:true,readState:pendingRead,agreement:{guid:'auto-a',name:'Auto'},contract:{guid:'auto-c',name:'Contract'},warehouse:null};
+    jest.mocked(getClientOrderDefaults).mockResolvedValueOnce(local).mockResolvedValue({...local,pending:false,readState:freshRead,warehouse:{guid:'auto-w',name:'Warehouse'}});
+    await act(async () => {await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    expect(harness.current.draft.agreementGuid).toBe('auto-a');
+    expect(harness.current.selections.agreement?.guid).toBe('auto-a');
+    expect(harness.current.defaultsPending).toBe(true);
+    await act(async () => {harness.current.patchDraft({comment:'User typed'});});
+    await act(async () => {await jest.advanceTimersByTimeAsync(2000);});
+    expect(harness.current.draft.warehouseGuid).toBe('auto-w');
+    expect(harness.current.draft.comment).toBe('User typed');
+    expect(harness.current.defaultsPending).toBe(false);
+    await act(async () => harness.renderer.unmount());
+  });
+
+  it('keeps an explicitly cleared warehouse through a late defaults response and manual retry', async () => {
+    const harness = await editableWorkspace();
+    const local:any={pending:true,readState:pendingRead};
+    const ready:any={pending:false,readState:freshRead,warehouse:{guid:'auto-w',name:'Warehouse'},contract:{guid:'auto-c',name:'Contract'}};
+    jest.mocked(getClientOrderDefaults).mockResolvedValueOnce(local).mockResolvedValue(ready);
+    await act(async()=>{await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    await act(async()=>{harness.current.setWarehouse(null);});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(2000);});
+    expect(harness.current.draft.warehouseGuid).toBe('');expect(harness.current.draft.contractGuid).toBe('auto-c');
+    await act(async()=>{harness.current.retryDefaults();});await flush();
+    expect(harness.current.draft.warehouseGuid).toBe('');
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('persists late autofill after the initial local autosave and does not resave identical polls', async () => {
+    const records = memoryDraftStore();
+    const harness = await editableWorkspace();
+    const local:any={pending:true,readState:pendingRead,contract:{guid:'auto-c',name:'Contract'}};
+    const ready:any={...local,pending:false,readState:freshRead,warehouse:{guid:'auto-w',name:'Warehouse'}};
+    jest.mocked(getClientOrderDefaults).mockResolvedValueOnce(local).mockResolvedValue(ready);
+    await act(async()=>{await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(400);});
+    expect(harness.current.dirty).toBe(false);
+    expect([...records.values()][0].order.localDraft.warehouseGuid).toBe('');
+    const oldSave = harness.current.saveDraft;
+    await act(async()=>{await jest.advanceTimersByTimeAsync(1600);});
+    expect(harness.current.draft.warehouseGuid).toBe('auto-w');
+    expect(harness.current.dirty).toBe(true);
+    await act(async()=>{expect(await oldSave({reason:'autosave'})).toBeNull();});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(400);});
+    expect([...records.values()][0].order.localDraft.warehouseGuid).toBe('auto-w');
+    const writes = jest.mocked(applyOfflineDraftChanges).mock.calls.length;
+    await act(async()=>{harness.current.retryDefaults();}); await flush();
+    await act(async()=>{await jest.advanceTimersByTimeAsync(500);});
+    expect(jest.mocked(applyOfflineDraftChanges).mock.calls.length).toBe(writes);
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('keeps a manual header price clear and manual item price through late defaults', async () => {
+    const harness = await editableWorkspace();
+    jest.mocked(getClientOrderDefaults).mockResolvedValueOnce({pending:true,readState:pendingRead})
+      .mockResolvedValue({priceType:{guid:'auto-price',name:'Auto'},warehouse:{guid:'auto-w',name:'Warehouse'},readState:freshRead});
+    await act(async()=>{await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    await act(async()=>{harness.current.setHeaderPriceType(null);});
+    await act(async()=>{harness.current.patchDraft(prev=>({...prev,items:prev.items.map(item=>({...item,manualPrice:'123'}))}));});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(2000);});
+    expect(harness.current.draft.priceTypeGuid).toBeNull();
+    expect(harness.current.draft.items[0].manualPrice).toBe('123');
+    expect(harness.current.draft.warehouseGuid).toBe('auto-w');
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('recovers defaults after a transient failure and a result taking longer than 47 seconds', async () => {
+    const harness = await editableWorkspace();
+    const started = Date.now();
+    jest.mocked(getClientOrderDefaults).mockRejectedValueOnce(new Error('temporarily unavailable')).mockImplementation(async()=>
+      Date.now()-started < 60000 ? {pending:true,readState:pendingRead} : {readState:freshRead,warehouse:{guid:'late-w',name:'Late'}});
+    await act(async()=>{await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(67000);});
+    expect(harness.current.draft.warehouseGuid).toBe('late-w');
+    expect(harness.current.defaultsRefreshStatus).toBe('idle');
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('exposes bounded defaults exhaustion and manual retry without unbounded polling', async () => {
+    const harness = await editableWorkspace();
+    jest.mocked(getClientOrderDefaults).mockClear().mockResolvedValue({pending:true,readState:pendingRead});
+    await act(async()=>{await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    await act(async()=>{await jest.advanceTimersByTimeAsync(112000);});
+    expect(getClientOrderDefaults).toHaveBeenCalledTimes(7);
+    expect(harness.current.defaultsRefreshStatus).toBe('retry');
+    expect(harness.current.defaultsPending).toBe(true);
+    await act(async()=>{await jest.advanceTimersByTimeAsync(112000);});
+    expect(getClientOrderDefaults).toHaveBeenCalledTimes(7);
+    jest.mocked(getClientOrderDefaults).mockResolvedValue({readState:freshRead,warehouse:{guid:'retry-w',name:'Retry'}});
+    await act(async()=>{harness.current.retryDefaults();}); await flush();
+    expect(harness.current.draft.warehouseGuid).toBe('retry-w');
+    expect(harness.current.defaultsPending).toBe(false);
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('pauses defaults on loss of screen focus and recovers on focus and reconnect', async () => {
+    const harness = await auditedReadWorkspace();
+    jest.mocked(getClientOrderDefaults).mockClear().mockResolvedValue({pending:true,readState:pendingRead});
+    await act(async()=>{await harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    const signal = jest.mocked(getClientOrderDefaults).mock.calls.at(-1)?.[1]?.signal;
+    await harness.changeActive(false);
+    expect(signal?.aborted).toBe(true);
+    const count = jest.mocked(getClientOrderDefaults).mock.calls.length;
+    await act(async()=>{await jest.advanceTimersByTimeAsync(10000);});
+    expect(getClientOrderDefaults).toHaveBeenCalledTimes(count);
+    await harness.changeActive(true); await flush();
+    expect(getClientOrderDefaults).toHaveBeenCalledTimes(count+1);
+    await act(async()=>{setServerUnavailable('Network request failed');});
+    jest.mocked(getClientOrderDefaults).mockResolvedValue({readState:freshRead,warehouse:{guid:'reconnected',name:'Ready'}});
+    await act(async()=>{setServerReachable();}); await flush();
+    expect(harness.current.draft.warehouseGuid).toBe('reconnected');
+    expect(harness.current.defaultsPending).toBe(false);
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('rejects old defaults after account change even if the same customer is selected again', async () => {
+    const harness = await auditedReadWorkspace();
+    let finish!: (value:any)=>void;
+    jest.mocked(getClientOrderDefaults).mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+    let waiting!: Promise<void>;
+    await act(async()=>{waiting=harness.current.setCounterparty({guid:'customer-new',name:'New'} as any);});
+    const signal=jest.mocked(getClientOrderDefaults).mock.calls.at(-1)?.[1]?.signal;
+    await harness.changeUser(2); await flush();
+    expect(signal?.aborted).toBe(true);
+    await act(async()=>{finish({warehouse:{guid:'old-account',name:'Old'}});await waiting;});
+    expect(harness.current.draft.warehouseGuid).toBe('');
+    expect(harness.current.selections.warehouse).toBeNull();
+    await act(async()=>harness.renderer.unmount());
+  });
+
+  it('advances using the server cursor when a filtered incomplete page contains no rows', async () => {
+    jest.mocked(getClientOrders).mockResolvedValue({items: [], meta: {total: 80, limit: 20, offset: 0, nextOffset: 20,
+      hasMore: true, incomplete: true, totalIsEstimate: true, readState: {...pendingRead, refreshPending: false}}} as any);
+    const harness = await auditedReadWorkspace();
+    await act(async () => {await jest.advanceTimersByTimeAsync(200);});
+    expect(harness.current.ordersMeta.incomplete).toBe(true);
+    jest.mocked(getClientOrders).mockClear().mockResolvedValue({items: [], meta: {total: 80, limit: 20, offset: 20, nextOffset: 40,
+      hasMore: true, incomplete: true, totalIsEstimate: true, readState: {...pendingRead, refreshPending: false}}} as any);
+    await act(async () => {await harness.current.loadMoreOrders();});
+    expect(jest.mocked(getClientOrders).mock.calls[0][0]?.offset).toBe(20);
+    await act(async () => harness.renderer.unmount());
+  });
+
 });
 jest.mock('../src/shared/monitoring', () => ({ captureException: jest.fn(), addMonitoringBreadcrumb: jest.fn() }));
