@@ -273,6 +273,8 @@ export type ClientOrderExportItemError = {
   productName?: string | null;
   requiredBase?: number | null;
   available?: number | null;
+  acceptedInOrder?: number | null;
+  requiredExtra?: number | null;
   message: string;
 };
 
@@ -317,7 +319,15 @@ export type ClientOrder = {
     warehouseGuid?: string | null;
     clientRevision?: number;
     checkedAt?: string;
-    details?: { items?: Array<{ productGuid: string; name?: string; required: number; available: number; shortage?: number }> } | null;
+    details?: { items?: Array<{
+      productGuid: string;
+      name?: string;
+      required: number;
+      available: number;
+      shortage?: number;
+      acceptedInOrder?: number;
+      requiredExtra?: number;
+    }> } | null;
   } | null;
   contentToken?: string;
   guid: string;

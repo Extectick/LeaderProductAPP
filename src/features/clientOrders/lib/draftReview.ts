@@ -14,11 +14,15 @@ export function draftReviewItemMessages(draft: DraftOrder, review: ClientOrder['
   for (const shortage of Array.isArray(review.details?.items) ? review.details.items : []) {
     if (!shortage || typeof shortage.productGuid !== 'string' || shortage.available == null) continue;
     const lines = draft.items.filter(item => !item.isCancelled && item.productGuid?.toLowerCase() === shortage.productGuid.toLowerCase());
-    const required = lines.reduce((sum, item) => sum + normalizeQuantityForPayload(item) * getPackageMultiplier(item), 0);
+    const total = lines.reduce((sum, item) => sum + normalizeQuantityForPayload(item) * getPackageMultiplier(item), 0);
+    const accepted = typeof shortage.acceptedInOrder === 'number' && Number.isFinite(shortage.acceptedInOrder)
+      && Number.isFinite(shortage.requiredExtra) ? Math.max(0, shortage.acceptedInOrder) : null;
+    const required = accepted === null ? total : Math.max(0, total - accepted);
     const available = Number(shortage.available);
     if (!Number.isFinite(available) || !Number.isFinite(required) || required <= available + 0.0001) continue;
     const format = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 3 });
-    const message = `Заказано ${format(required)}, доступно ${format(available)}, не хватает ${format(required - available)} (в базовых единицах).`;
+    const demand = accepted === null ? `Заказано ${format(required)}` : `Нужно добавить ${format(required)}`;
+    const message = `${demand}, доступно ${format(available)}, не хватает ${format(required - available)} (в базовых единицах).`;
     for (const item of lines) messages[item.key] = [message];
   }
   return messages;

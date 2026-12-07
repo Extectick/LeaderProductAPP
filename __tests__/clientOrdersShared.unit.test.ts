@@ -20,6 +20,7 @@ import {
   getOrderDisplayStatusLabel,
   getOrderDisplayStatusLabelWithQueue,
   getStockShortageMessage,
+  applyOrderExportValidation,
   mapOnecOrderStatus,
   normalizeDraftOrder,
   normalizeClientOrderDeliveryMethod,
@@ -28,10 +29,12 @@ import {
   normalizeQuantityInput,
   orderToDraft,
   resolveClientOrdersDocumentBottomBarLayout,
+  shouldRecheckAmendmentStock,
   validateDraft,
   type DraftItem,
   type DraftOrder,
 } from '../src/features/clientOrders/clientOrdersShared';
+import type { ClientOrder } from '../utils/clientOrdersService';
 
 function item(patch: Partial<DraftItem> = {}): DraftItem {
   return {
@@ -520,6 +523,46 @@ describe('clientOrdersShared validation and payload', () => {
     expect(result.canSubmit).toBe(false);
     expect(getStockShortageMessage(shortageItem)).toBe('Недостаточно остатка: требуется 40, доступно 7.');
     expect(result.itemMessages['line-1']).toContain('Недостаточно остатка: требуется 40, доступно 7.');
+  });
+
+  it('lets the server check an edit of the same posted order with zero free stock on an existing line', () => {
+    const edited = draft({ guid: 'order-guid', revision: 3, items: [item({ stock: { available: 0 } }),
+      item({ key: 'new-line', lineGuid: 'new-guid', productGuid: 'new-product', quantity: '1' })] });
+    const order: ClientOrder = { guid: 'order-guid', revision: 3, status: 'QUEUED', syncState: 'ERROR',
+      source: 'MANAGER_APP', number1c: 'НОУТ-148656', isPostedIn1c: true,
+      organization: { guid: edited.organizationGuid, name: 'Организация' },
+      warehouse: { guid: edited.warehouseGuid, name: 'Склад' },
+      counterparty: { guid: edited.counterpartyGuid, name: 'Клиент' }, items: [], events: [] };
+
+    const validation = validateDraft(edited, { stockCheckedByServer: shouldRecheckAmendmentStock(edited, order) });
+    expect(validation.canSubmit).toBe(true);
+    expect(validation.itemMessages).toEqual({});
+
+    const changedWarehouse = { ...edited, warehouseGuid: 'other-warehouse' };
+    expect(shouldRecheckAmendmentStock(changedWarehouse, order)).toBe(false);
+    expect(shouldRecheckAmendmentStock({ ...edited, guid: 'other-order' }, order)).toBe(false);
+    expect(shouldRecheckAmendmentStock({ ...edited, revision: 2 }, order)).toBe(false);
+    expect(shouldRecheckAmendmentStock(edited, { ...order, isPostedIn1c: false })).toBe(false);
+    expect(shouldRecheckAmendmentStock(edited, { ...order, hasRealization: true })).toBe(false);
+    expect(validateDraft(changedWarehouse, { stockCheckedByServer: false }).canSubmit).toBe(false);
+    expect(validateDraft({ ...edited, deliveryDate: null }, { stockCheckedByServer: true }).canSubmit).toBe(false);
+  });
+
+  it('lets the manager recheck rejected changes without editing the saved document', () => {
+    const edited = draft({ items: [item({ stock: { available: 0 } })] });
+    const validation = validateDraft(edited, { stockCheckedByServer: true });
+    const error = { code: 'INSUFFICIENT_STOCK', lineGuid: 'line-guid-1', requiredBase: 2, available: 0,
+      message: 'Недостаточно остатка: требуется 2, доступно 0.' };
+    const legacy = { itemErrors: [error] };
+    expect(applyOrderExportValidation(edited, validation, legacy, true)).toEqual(validation);
+    expect(applyOrderExportValidation(edited, validation, legacy, false).canSubmit).toBe(false);
+
+    const currentError = 'Недостаточно остатка: нужно добавить 1, доступно 0.';
+    const current = { itemErrors: [{ ...error, requiredExtra: 1, acceptedInOrder: 1, message: currentError }] };
+    expect(applyOrderExportValidation(edited, validation, current, true)).toMatchObject({
+      canSubmit: true, itemMessages: { 'line-1': [currentError] },
+    });
+    expect(applyOrderExportValidation(edited, validation, { message: 'Другая ошибка' }, true).canSubmit).toBe(false);
   });
 
   it('builds API payload with normalized quantity and manual price semantics', () => {
