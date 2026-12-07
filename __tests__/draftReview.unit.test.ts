@@ -13,12 +13,6 @@ test('removes obsolete warnings after quantity correction or warehouse change; e
   expect(draftReviewItemMessages(draft, review)).toEqual({});
   expect(draftReviewItemMessages({ ...draft, warehouseGuid: 'other' }, review)).toEqual({});
 });
-test('reports only additional demand after the previously confirmed allocation', () => {
-  const amendment = { ...review, details: { items: [{ productGuid: 'p', available: 1, acceptedInOrder: 2, requiredExtra: 2 }] } };
-  const draft = { ...emptyDraft(), warehouseGuid: 'warehouse', items: [line('a', '2', 2)] };
-  expect(draftReviewItemMessages(draft, amendment)).toEqual({ a: [expect.stringContaining('Нужно добавить 2, доступно 1')] });
-  expect(draftReviewItemMessages({ ...draft, items: [line('a', '3')] }, amendment)).toEqual({});
-});
 test('tolerates malformed details and preserves structured backend errors', () => {
   const draft = { ...emptyDraft(), warehouseGuid: 'warehouse', items: [line('a', '12')] };
   expect(draftReviewItemMessages(draft, { ...review, details: { items: {} } })).toEqual({});

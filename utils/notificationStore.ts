@@ -1,15 +1,9 @@
 import { Linking } from 'react-native';
-import type { ReactNode } from 'react';
 
 export type NotificationType = 'info' | 'success' | 'warning' | 'error';
 
 export type NotificationPayload = {
   id?: string;
-  variant?: 'default' | 'message';
-  groupKey?: string;
-  avatarColor?: string;
-  avatarContent?: ReactNode;
-  onPresented?: () => void;
   title?: string;
   message: string;
   type?: NotificationType;
@@ -63,11 +57,6 @@ export function pushNotification(payload: NotificationPayload) {
   const dismissKeys = normalizeKeys(payload.dismissKeys);
   const normalized: Required<NotificationPayload> = {
     id,
-    variant: payload.variant ?? 'default',
-    groupKey: payload.groupKey ?? '',
-    avatarColor: payload.avatarColor ?? '',
-    avatarContent: payload.avatarContent ?? null,
-    onPresented: payload.onPresented ?? (() => {}),
     title: payload.title ?? '',
     message: payload.message,
     type: payload.type ?? 'info',

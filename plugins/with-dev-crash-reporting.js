@@ -42,11 +42,11 @@ module.exports = function withDevCrashReporting(config) {
     return mod;
   });
   config = withAndroidManifest(config, (mod) => {
-    // Sentry may be autolinked even when this release disables diagnostics.
-    // Native initialization is exclusively owned by the explicit enabled path.
-    const app = mod.modResults.manifest.application[0];
-    app['meta-data'] = (app['meta-data'] || []).filter((entry) => entry.$['android:name'] !== 'io.sentry.auto-init');
-    app['meta-data'].push({ $: { 'android:name': 'io.sentry.auto-init', 'android:value': 'false' } });
+    if (enabled) {
+      const app = mod.modResults.manifest.application[0];
+      app['meta-data'] = (app['meta-data'] || []).filter((entry) => entry.$['android:name'] !== 'io.sentry.auto-init');
+      app['meta-data'].push({ $: { 'android:name': 'io.sentry.auto-init', 'android:value': 'false' } });
+    }
     return mod;
   });
   return withDangerousMod(config, ['android', async (mod) => {

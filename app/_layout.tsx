@@ -1,16 +1,15 @@
 // app/_layout.tsx
 import '@/utils/logbox';
-import WebInteractionStyles from '@/components/ui/WebInteractionStyles';
-import { Slot, useSegments, usePathname, ErrorBoundary as RouterErrorBoundary, type ErrorBoundaryProps } from 'expo-router';
+import { Slot, useSegments, ErrorBoundary as RouterErrorBoundary, type ErrorBoundaryProps } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import React, { useCallback, useEffect, useMemo } from 'react';
-import { Platform, View } from 'react-native';
+import React, { useCallback, useContext, useEffect, useMemo } from 'react';
+import { Platform, StatusBar, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { MD3LightTheme, PaperProvider } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
 
-import { AuthProvider } from '@/context/AuthContext';
+import { AuthProvider, AuthContext } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { useAuthRedirect } from '@/hooks/useAuthRedirect';
 import { useStartupOtaUpdate } from '@/hooks/useStartupOtaUpdate';
@@ -24,11 +23,7 @@ import { OtaUpdateStatusProvider } from '@/src/shared/ota/OtaUpdateStatusContext
 import { registerOtaBackgroundPrefetchTask } from '@/src/shared/ota/registerOtaBackgroundTask';
 import { registerOrderOutboxTask } from '@/src/features/clientOrders/offline/registerOrderOutboxTask';
 import { initPushNotifications } from '@/utils/pushNotifications';
-import { captureException, setMonitoringScreen } from '@/src/shared/monitoring';
-import { AppRenderErrorBoundary } from '@/src/shared/monitoring/AppRenderErrorBoundary';
-import {AppThemeSurface} from '@/components/Navigation/AppThemeSurface';
-import {EntityCardProvider} from '@/src/features/entityCards/EntityCardProvider';
-import {StartupNavigationContext} from '@/src/features/navigation/StartupNavigationContext';
+import { captureException, setMonitoringScreen, setMonitoringUser } from '@/src/shared/monitoring';
 
 if (Platform.OS !== 'web') {
   void SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -46,28 +41,21 @@ const nativeBottomSheetProvider = Platform.OS === 'web'
   : require('@gorhom/bottom-sheet').BottomSheetModalProvider;
 
 function InnerLayout() {
+  const auth = useContext(AuthContext);
+  const profile = auth?.profile;
   const segments = useSegments();
   const route = segments.join('/');
-  React.useLayoutEffect(() => { setMonitoringScreen(route); }, [route]);
-  const { isChecking, startupNavigationPending } = useAuthRedirect();
+  useEffect(() => { if (!auth?.isLoading) void setMonitoringUser(profile?.id); }, [profile?.id, auth?.isLoading]);
+  useEffect(() => { setMonitoringScreen(route); }, [route]);
+  const { isChecking } = useAuthRedirect();
   useTelegramBackButton();
   if (isChecking) {
     return <StartupLogoLoader />;
   }
-  return <StartupNavigationContext.Provider value={startupNavigationPending}>
-    <View style={{flex:1}}>
-      <View style={{flex:1,opacity:startupNavigationPending?0:1}} pointerEvents={startupNavigationPending?'none':'auto'} accessibilityElementsHidden={startupNavigationPending} importantForAccessibility={startupNavigationPending?'no-hide-descendants':'auto'}><Slot /></View>
-      {startupNavigationPending?<View style={{position:'absolute',top:0,left:0,right:0,bottom:0}}><StartupLogoLoader /></View>:null}
-    </View>
-  </StartupNavigationContext.Provider>;
+  return <Slot />;
 }
 
 export default function RootLayout() {
-  return <AppRenderErrorBoundary><RootContents /></AppRenderErrorBoundary>;
-}
-
-function RootContents() {
-  const pathname=usePathname();
   const Root = Platform.OS === 'web' ? View : GestureHandlerRootView;
   const MaybeBottomSheetProvider = Platform.OS === 'web' ? React.Fragment : nativeBottomSheetProvider;
   const paperTheme = useMemo(() => ({
@@ -121,15 +109,13 @@ function RootContents() {
         <PaperProvider theme={paperTheme}>
           <MaybeBottomSheetProvider>
             <ThemeProvider>
-              <WebInteractionStyles/>
-              <AppThemeSurface routeKey={pathname}>
               <AuthProvider>
-                <EntityCardProvider>
                 <TrackingProvider>
                   <NotificationViewportProvider>
                     <OtaUpdateStatusProvider enabled={appIsReady}>
                       <NotificationHost>
                         <UpdateGate>
+                          <StatusBar translucent backgroundColor="transparent" barStyle="dark-content" />
                           {appIsReady ? (
                             <InnerLayout />
                           ) : (
@@ -140,9 +126,7 @@ function RootContents() {
                     </OtaUpdateStatusProvider>
                   </NotificationViewportProvider>
                 </TrackingProvider>
-                </EntityCardProvider>
               </AuthProvider>
-              </AppThemeSurface>
             </ThemeProvider>
           </MaybeBottomSheetProvider>
         </PaperProvider>
