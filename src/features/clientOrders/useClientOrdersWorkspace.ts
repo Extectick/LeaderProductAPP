@@ -2235,7 +2235,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setDraft((prev) => normalizeDraftOrder({
       ...prev,
       guid: order.guid,
-      clientOrderId: order.clientOrderId ?? prev.clientOrderId ?? null,
+      clientOrderId: order.clientOrderId
+        ?? (order.origin !== 'device' && prev.clientOrderId?.startsWith('legacy-server:') ? null : prev.clientOrderId ?? null),
       contentToken: order.contentToken,
       clientRevision: Number(order.clientRevision ?? prev.clientRevision ?? 0),
       revision: order.revision,
