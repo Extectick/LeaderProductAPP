@@ -1,10 +1,12 @@
 import type { ServiceAccessItem } from '@/utils/servicesService';
 
-// Server catalogs can expose newer services before this native runtime supports them.
+// The API catalog may ship before an OTA. Server visibility does not mean that
+// the current client contains the destination screen; never send users to 404.
 export const INSTALLED_SERVICE_ROUTES: Readonly<Record<string, string>> = {
-  qrcodes: '/services/qrcodes', appeals: '/services/appeals', tracking: '/services/tracking',
-  stock_balances: '/services/stock_balances', client_orders: '/services/client_orders',
-  transport_tasks: '/services/transport_tasks', tasks: '/tasks', admin: '/admin',
+  help: '/services/help', qrcodes: '/services/qrcodes', appeals: '/services/appeals',
+  tracking: '/services/tracking', stock_balances: '/services/stock_balances',
+  client_orders: '/services/client_orders', transport_tasks: '/services/transport_tasks',
+  tasks: '/tasks', admin: '/admin',
 };
 
 export function supportsServiceRoute(service: Pick<ServiceAccessItem, 'key' | 'route'>) {
