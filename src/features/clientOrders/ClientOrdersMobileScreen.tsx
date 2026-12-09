@@ -1,10 +1,3 @@
-import { useOrderLoopStage } from './screen/orderLoopStage';
-import { withPendingLineInput, type PendingLineInputReader } from './lib/pendingLineInput';
-import { Skeleton } from 'moti/skeleton';
-import { ReadSnapshotLabel } from './components/ReadSnapshotLabel';
-import { orderProfitFreshnessHint, summaryFreshnessHint } from './lib/orderReadFreshness';
-import { productPickerReadError, type ProductPickerReadError } from './lib/productPickerReadError';
-import { fillUnknownSelectedProduct, mergeHydratedPickerProducts, mergeRefreshedProductPage, pausePendingPickerProducts } from './lib/productFreshness';
 ﻿import TabBarSpacer from '@/components/Navigation/TabBarSpacer';
 import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
 import { InvoiceRequestField } from './screen/mobile/InvoiceRequestField';
@@ -16,12 +9,11 @@ import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { hasPriceReview } from './lib/priceReview';
 import { useOrderAction } from './hooks/useOrderAction';
 import { amendmentStatusLabel, persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
-import { isLegacyDraftConflict } from './lib/orderAmendmentReview';
 import ContextMenuTrigger from '@/components/ui/ContextMenuTrigger';
 import type { ContextMenuItem } from '@/components/ui/ContextMenu';
 import { LiquidGlassSurface } from '@/components/ui/LiquidGlassSurface';
 import { useThemeColor } from '@/hooks/useThemeColor';
-import { MobileOrderDocumentHeader } from './components/MobileOrderDocumentHeader';
+import { useServicesHeaderSlot } from '@/src/features/services/headerSlotContext';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import {
   canComputeLineProfit,
@@ -35,8 +27,6 @@ import {
   getClientOrderItemsCount,
   getClientOrderDisplayNumber,
   getDisplayedUnitPriceValue,
-  getEffectiveBasePrice,
-  MISSING_SELLING_PRICE_MESSAGE,
   getClientOrdersResponsiveMetrics,
   getOrderDisplayStatus,
   getOrderDisplayStatusLabelWithQueue,
@@ -49,6 +39,7 @@ import {
   isValidQuantityValue,
   isWeightDraftItem,
   displayedUnitPriceToBasePriceInput,
+  getEffectiveBasePrice,
   normalizePriceInput,
   normalizeQuantityInput,
   resolveClientOrdersDocumentBottomBarLayout,
@@ -56,7 +47,6 @@ import {
   resolveClientOrdersLayoutTier,
   type ClientOrdersDocumentBottomBarLayout,
   type DraftItem,
-  DEFAULT_ORDER_CURRENCY,
 } from './lib/clientOrdersShared';
 import {
   formatDateOnly,
@@ -70,7 +60,6 @@ import {
   getSelectedPickerGuid,
   isProductAlreadyInOrder,
   packageLabel,
-  pickerNeedsOrderContext,
   removeOrderItemsFromProductSelection,
   isWarehousePickerGroupRow,
   resolveProductPickerPressAction,
@@ -83,7 +72,6 @@ import {
   unitLabel,
 } from './lib/clientOrdersUi';
 import { hasMorePage } from './lib/clientOrdersPaging';
-import {clientOrderReadOnlyDraft} from './lib/clientOrderReadOnlyDraft';
 import { resolveStoredBooleanDefaultTrue, serializeStoredBoolean } from './lib/clientOrdersPrefs';
 import { getClientOrdersSearchTextInputProps } from './lib/clientOrdersSearchInput';
 import {
@@ -99,7 +87,8 @@ import {
 import { useClientOrdersWorkspace } from './hooks/useClientOrdersWorkspace';
 import { useCustomerPurchaseHistory } from './hooks/useCustomerPurchaseHistory';
 import { ProductPickerSnapshot } from './lib/productPickerSnapshot';
-import { indexPickerBaseQuantities, type ProductQuantityChange } from './lib/productPickerQuantity';
+import { applyProductPickerQuantity, indexPickerBaseQuantities, type ProductQuantityChange } from './lib/productPickerQuantity';
+import { productPickerReadError, type ProductPickerReadError } from './lib/productPickerReadError';
 import { ProductPickerRow, ProductPickerMetrics } from './screen/mobile/ProductPickerRow';
 import { getClientOrderInvoices, getClientOrderProductsBatch, getClientOrderReferenceDetails, requestClientOrderInvoice } from '@/utils/clientOrdersService';
 import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrdersTodaySummary, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
@@ -118,7 +107,7 @@ import PagerView, {
   type PagerViewOnPageSelectedEvent,
 } from './ClientOrdersPager';
 import { Alert, Animated, BackHandler, findNodeHandle, FlatList, Keyboard, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, UIManager, useWindowDimensions, View } from 'react-native';
-import type { FlatListProps, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ScrollViewProps } from 'react-native';
+import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
@@ -464,6 +453,15 @@ function normalizeClientOrderUserErrorMessage(value: unknown, fallback = 'Док
   return message;
 }
 
+function pickerNeedsOrderContext(kind: PickerKind | null) {
+  return kind === 'agreement'
+    || kind === 'contract'
+    || kind === 'deliveryAddress'
+    || kind === 'warehouse'
+    || kind === 'priceType'
+    || kind === 'product';
+}
+
 function pickerShouldAutofocusSearch(kind: PickerKind | null) {
   return kind === 'organization' || kind === 'counterparty' || kind === 'priceType' || kind === 'product';
 }
@@ -517,9 +515,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setScreenFocused(true);
     return () => setScreenFocused(false);
   }, []));
-  const pendingLineInput = React.useRef<PendingLineInputReader | null>(null);
   const workspace = useClientOrdersWorkspace({
-    pendingLineInput,
     confirmDiscard: requestDiscardConfirm,
     screenMode: mode,
     isScreenActive: screenFocused,
@@ -528,7 +524,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const lastService = useOptionalLastServiceRoute();
   const { isReachable } = useServerStatus();
   const topInset = useHeaderContentTopInset({ compact: true, hasSubtitle: false, extraGap: 2 });
-  const { headerBottomOffset } = useNotificationViewport();
+  const { headerBottomOffset, setHeaderBottomOffset } = useNotificationViewport();
+  const { setHeaderOverride } = useServicesHeaderSlot();
   const tabBarVisibility = useOptionalTabBarVisibility();
   const setTabBarHidden = tabBarVisibility?.setHidden;
   const background = useThemeColor({}, 'background');
@@ -571,9 +568,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const [pickerOffset, setPickerOffset] = React.useState(0);
   const [pickerHasMore, setPickerHasMore] = React.useState(false);
   const [pickerLoading, setPickerLoading] = React.useState(false);
-  const [pickerLoadError, setPickerLoadError] = React.useState(false);
   const [productReadError, setProductReadError] = React.useState<ProductPickerReadError | null>(null);
-  const [pickerReferencePending, setPickerReferencePending] = React.useState(false);
   const [pickerAppendLoading, setPickerAppendLoading] = React.useState(false);
   const [pickerHasLoadedOnce, setPickerHasLoadedOnce] = React.useState(false);
   const [selectedProducts, setSelectedProducts] = React.useState<ProductSelectionMap>(() => new Map());
@@ -630,15 +625,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     index: number;
   } | null>(null);
   const [referenceOpen, setReferenceOpen] = React.useState(false);
-  useOrderLoopStage(
-    editingItemKey || pendingProductItem ? 'line-editor' :
-    referenceOpen ? 'reference-picker' :
-    pickerKind === 'product' ? 'product-picker' :
-    pickerKind ? 'reference-picker' :
-    filtersOpen ? 'filters' :
-    mode === 'editor' ? (section === 'items' ? 'editor-items' : 'editor-header') : 'orders',
-    screenFocused ? Number(workspace.offlineUserId) : null,
-  );
   const [referenceLoading, setReferenceLoading] = React.useState(false);
   const [referenceError, setReferenceError] = React.useState<string | null>(null);
   const [referenceDetails, setReferenceDetails] = React.useState<ClientOrderReferenceDetails | null>(null);
@@ -673,7 +659,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const editorFocusedTargetRef = React.useRef<unknown>(null);
   const editorFocusTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const pickerRequestIdRef = React.useRef(0);
-  const pickerProductRequestRef = React.useRef<AbortController | null>(null);
   const pickerKindRef = React.useRef<PickerKind | null>(null);
   const pickerLoadSignatureRef = React.useRef('');
   const pickerAppendLoadingRef = React.useRef(false);
@@ -687,7 +672,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const pickerScrollYRef = React.useRef(0);
   const pickerScrollMetricsRef = React.useRef({ y: 0, contentHeight: 0, viewportHeight: 0 });
   const itemsSearchRequestIdRef = React.useRef(0);
-  const itemsSearchRequestRef = React.useRef<AbortController | null>(null);
   const itemsSearchLoadingMoreRef = React.useRef(false);
   const itemsSearchBlurTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const openingOrderRequestIdRef = React.useRef(0);
@@ -1177,7 +1161,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     // organization response can arrive between the tap on "Подбор товаров"
     // and the next effect, replacing the product rows with stale data.
     pickerRequestIdRef.current += 1;
-    pickerProductRequestRef.current?.abort();
     pickerKindRef.current = kind;
     clearEditorScrollRestoreTimers();
     editorScrollRestorePendingRef.current = mode === 'editor' && kind !== 'product';
@@ -1188,6 +1171,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
     pickerAutoFocusSuppressedRef.current = false;
     clearPickerFocusTimers();
+    // Full-screen pickers have their own header. Hide the document header in
+    // the same event as opening the picker so it cannot remain visible for a
+    // frame (or be restored by a stale document-header layout effect).
+    setHeaderOverride({ hidden: true });
     const shouldRestoreProductPicker = productPickerSnapshotRef.current.open(kind, productPickerContextSignature);
     setPickerKind(kind);
     setLinePriceTarget(kind === 'priceType' && lineKey ? lineKey : null);
@@ -1223,12 +1210,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     productPickerContextSignature,
     restorePickerListScroll,
     scrollPickerListToTop,
+    setHeaderOverride,
   ]);
 
   const handlePickerSearchChange = React.useCallback((value: string) => {
     if (value === pickerSearch) return;
     pickerRequestIdRef.current += 1;
-    pickerProductRequestRef.current?.abort();
     productPickerSnapshotRef.current.invalidate();
     if (pickerProductHydrationTimerRef.current) {
       clearTimeout(pickerProductHydrationTimerRef.current);
@@ -1261,43 +1248,22 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setPickerAppendLoading(append);
     pickerLoadSignatureRef.current = signature;
     const requestId = ++pickerRequestIdRef.current;
-    pickerProductRequestRef.current?.abort();
-    const controller = new AbortController();
-    pickerProductRequestRef.current = controller;
-    let referencePageGuids = new Set<string>();
-    setPickerReferencePending(false);
-    const referenceReadOptions = {signal: controller.signal, expectedUserId: Number(workspace.offlineUserId) > 0 ? Number(workspace.offlineUserId) : undefined,
-      onRefresh: (fresh: {items: any[]; meta: any}) => {
-        if (controller.signal.aborted || pickerRequestIdRef.current !== requestId) return;
-        setPickerReferencePending(!!fresh.meta.pending);
-        if (kind === 'priceType') setPickerLoadError(!!fresh.meta.refreshPaused);
-        if (fresh.meta.accessDenied) {setPickerItems([]); setPickerHasMore(false); return;}
-        const previous = referencePageGuids;
-        referencePageGuids = new Set(fresh.items.map(item => item.guid));
-        setPickerItems(current => [...current.filter(item => !previous.has(item.guid)), ...fresh.items]);
-        setPickerOffset(offset + fresh.items.length);
-        setPickerHasMore(!fresh.meta.pending && (typeof fresh.meta.hasMore === 'boolean' ? fresh.meta.hasMore : hasMorePage(fresh.items.length, pageSize, offset, fresh.meta.total)));
-      }};
-
-    let refreshedPageGuids = new Set<string>();
     if (!append) productPickerSnapshotRef.current.invalidate();
     if (!append) setPickerItems([]);
-    else if (kind === 'product') setPickerItems(pausePendingPickerProducts);
     setProductReadError(null);
     const recordProductFailure = (status: unknown) => {
-      if (controller.signal.aborted || pickerRequestIdRef.current !== requestId || pickerKindRef.current !== 'product') return;
+      if (pickerRequestIdRef.current !== requestId || pickerKindRef.current !== 'product') return;
       const failure = productPickerReadError(status, offset);
       setProductReadError(failure);
       setPickerHasMore(false);
       pickerLoadSignatureRef.current = '';
-      if (failure.kind === 'retry') return;
-      controller.abort();
-      productPickerSnapshotRef.current.invalidate();
-      setPickerItems([]);
-      setSelectedProducts(new Map());
-      setPickerOffset(0);
+      if (failure.kind !== 'retry') {
+        productPickerSnapshotRef.current.invalidate();
+        setPickerItems([]);
+        setSelectedProducts(new Map());
+        setPickerOffset(0);
+      }
     };
-    setPickerLoadError(false);
     setPickerLoading(true);
     try {
       const hasOrderContext = !!workspace.draft.organizationGuid && !!workspace.draft.counterpartyGuid;
@@ -1318,37 +1284,16 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         const all = workspace.settings?.organizations || [];
         const filtered = all.filter((item) => matchesTokenSearch(item, search));
         result = { items: filtered.slice(offset, offset + pageSize), meta: { total: filtered.length } };
-      } else if (kind === 'filterCounterparty' || kind === 'counterparty') result = await workspace.searchCounterparties({ search, limit: pageSize, offset, managerOnly: counterpartyManagerOnly }, referenceReadOptions);
-      else if (kind === 'agreement') result = await workspace.searchAgreements({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'contract') result = await workspace.searchContracts({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'warehouse') result = await workspace.searchWarehouses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'priceType') result = await workspace.searchPriceTypes({ search, limit: pageSize, offset }, referenceReadOptions);
-      else result = await workspace.searchProducts({ search, organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid, agreementGuid: workspace.draft.agreementGuid || undefined, warehouseGuid: workspace.draft.warehouseGuid || undefined, priceTypeGuid: workspace.draft.priceTypeGuid || undefined, inStockOnly, purchasedOnly, historyUserId: workspace.offlineUserId, historyFetchedAt: purchaseHistoryRevision || undefined, limit: pageSize, offset }, {
-        signal: controller?.signal,
-        onRefresh: (fresh) => {
-          if (controller?.signal.aborted || pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
-          if (fresh.meta.accessDenied) {
-            recordProductFailure(fresh.meta.accessStatus ?? 403);
-            return;
-          }
-          const freshByGuid = new Map(fresh.items.map(item => [item.guid, item]));
-          const previousPage = refreshedPageGuids;
-          refreshedPageGuids = new Set(fresh.items.map(item => item.guid));
-          setPickerItems(current => mergeRefreshedProductPage(current, previousPage, fresh.items));
-          setSelectedProducts(current => new Map([...current].map(([guid, item]) =>
-            [guid, freshByGuid.has(guid) ? fillUnknownSelectedProduct(item, freshByGuid.get(guid)!) : item])));
-        },
-      });
+      } else if (kind === 'filterCounterparty' || kind === 'counterparty') result = await workspace.searchCounterparties({ search, limit: pageSize, offset, managerOnly: counterpartyManagerOnly });
+      else if (kind === 'agreement') result = await workspace.searchAgreements({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
+      else if (kind === 'contract') result = await workspace.searchContracts({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
+      else if (kind === 'warehouse') result = await workspace.searchWarehouses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
+      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
+      else if (kind === 'priceType') result = await workspace.searchPriceTypes({ search, limit: pageSize, offset });
+      else result = await workspace.searchProducts({ search, organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid, agreementGuid: workspace.draft.agreementGuid || undefined, warehouseGuid: workspace.draft.warehouseGuid || undefined, priceTypeGuid: workspace.draft.priceTypeGuid || undefined, inStockOnly, purchasedOnly, historyUserId: workspace.offlineUserId, historyFetchedAt: purchaseHistoryRevision || undefined, limit: pageSize, offset });
       if (pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
       const items = result?.items || [];
-      if (kind !== 'product') {
-        referencePageGuids = new Set(items.map((item: any) => item.guid));
-        setPickerReferencePending(!!result?.meta?.pending);
-        if (kind === 'priceType') setPickerLoadError(!!result?.meta?.refreshPaused);
-      }
-      refreshedPageGuids = new Set(items.map((item: ClientOrderProduct) => item.guid));
-      if (append && items.length === 0 && !(kind === 'product' && result?.meta?.hasMore === true && Number.isFinite(result?.meta?.nextOffset) && result.meta.nextOffset > offset)) {
+      if (append && items.length === 0) {
         setPickerHasMore(false);
         return;
       }
@@ -1382,27 +1327,26 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
             if (pickerRequestIdRef.current !== requestId) return;
             if (pickerKindRef.current !== 'product') return;
             if (!productPickerSnapshotRef.current.matches(hydrationContextSignature)) return;
-            setPickerItems(current => mergeHydratedPickerProducts(current, freshItems));
+            if (!freshItems.length) return;
+            const updates = new Map(freshItems.map(product => [product.guid, product]));
+            setPickerItems(current => current.map(product => {
+              const update = updates.get(product.guid);
+              return update ? { ...product, ...update } : product;
+            }));
           }).catch(error => {
             const status = error?.status;
             if (status === 401 || status === 403) recordProductFailure(status);
           });
         }, 350);
       }
-      const nextOffset = kind === 'product' && Number.isFinite(result?.meta?.nextOffset) && result.meta.nextOffset > offset
-        ? result.meta.nextOffset : offset + items.length;
-      setPickerOffset(nextOffset);
-      setPickerHasMore(kind === 'product' && typeof result?.meta?.hasMore === 'boolean'
-        ? result.meta.hasMore : hasMorePage(items.length, pageSize, offset, result?.meta?.total));
+      setPickerOffset(offset + items.length);
+      setPickerHasMore(hasMorePage(items.length, pageSize, offset, result?.meta?.total));
     } catch (error) {
-      if (pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
-        if (kind === 'product') {
-          recordProductFailure((error as {status?: number} | null)?.status);
-        } else {
-          setPickerLoadError(true);
-          setPickerHasMore(false);
-          pickerLoadSignatureRef.current = '';
-        }
+      if (kind === 'product') {
+        recordProductFailure((error as { status?: number })?.status);
+      } else if (pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
+        setPickerHasMore(false);
+        pickerLoadSignatureRef.current = '';
       }
     } finally {
       if (append && pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
@@ -1447,8 +1391,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     void loadPickerPage(pickerKind, pickerSearch, 0, false);
   }, [loadPickerPage, pickerKind, pickerSearch]);
   React.useEffect(() => () => {
-    pickerRequestIdRef.current += 1;
-    pickerProductRequestRef.current?.abort();
     if (pickerProductHydrationTimerRef.current) clearTimeout(pickerProductHydrationTimerRef.current);
   }, []);
   React.useEffect(() => {
@@ -1482,7 +1424,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [clearPickerFocusTimers, pickerKind]);
 
   const closePicker = React.useCallback(() => {
-    pickerProductRequestRef.current?.abort();
     if (pickerProductHydrationTimerRef.current) {
       clearTimeout(pickerProductHydrationTimerRef.current);
       pickerProductHydrationTimerRef.current = null;
@@ -1522,16 +1463,21 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.cancelDetailLoading?.();
     setOpeningOrderGuid(null);
     setOpeningDocument(null);
+    setHeaderOverride({ hidden: true });
     setMode('orders');
     return true;
-  }, [openingOrderGuid, workspace.cancelDetailLoading]);
+  }, [openingOrderGuid, setHeaderOverride, workspace.cancelDetailLoading]);
   const closeDocumentToOrders = React.useCallback(() => {
     const leaveDocument = () => {
       Keyboard.dismiss();
       setOpeningDocument(null);
+      // Update the navigation header in the same batch as the local screen.
+      // Waiting for the mode-driven effect left one visible frame where the
+      // orders list was already shown under the old document header.
+      setHeaderOverride({ hidden: true });
       setMode('orders');
     };
-    if (!workspace.dirty) {
+    if (!workspace.dirty || workspace.readOnly) {
       leaveDocument();
       return;
     }
@@ -1539,7 +1485,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       if (!canLeave) return;
       leaveDocument();
     });
-  }, [workspace.confirmDiscardIfNeeded, workspace.dirty]);
+  }, [setHeaderOverride, workspace.confirmDiscardIfNeeded, workspace.dirty, workspace.readOnly]);
   const closeOrdersService = React.useCallback(() => {
     Keyboard.dismiss();
     lastService?.clearLastServiceRoute();
@@ -1853,6 +1799,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setSelectedProducts(new Map());
   }, []);
 
+  const changePickerQuantity = React.useCallback((product: ClientOrderProduct, change: ProductQuantityChange) => {
+    if (workspace.readOnly || workspace.mutationLocked) return;
+    const newItem = buildNewItem(product);
+    workspace.patchDraft(current => ({ ...current,
+      items: applyProductPickerQuantity(current.items, product, change, newItem),
+    }));
+  }, [workspace.readOnly, workspace.mutationLocked, workspace.patchDraft]);
+
   const transferSelectedProducts = React.useCallback(() => {
     const firstNewIndex = workspace.draft.items.length;
     const addedKeys = transferSelectedProductsToOrder(selectedProducts, workspace.draft.items, workspace.addProduct, { quantity: 0 });
@@ -2025,10 +1979,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const isErrorRetry = !!workspace.selectedOrderHas1cError && !workspace.dirty;
     const isResubmit = isQueuedResubmit || isSyncedResubmit || isErrorRetry;
     if (!workspace.online || workspace.selectedOrder?.origin === 'device') {
-      setConfirmDialog({ title: 'Поставить заказ в очередь?',
-        message: workspace.online
-          ? 'Заказ будет сохранён в очереди отправки. Ход обработки и результат проверки в 1С появятся в списке документов.'
-          : 'Заказ будет сохранён на телефоне. После восстановления связи проверьте статус отправки в списке документов.',
+      setConfirmDialog({ title: 'Поставить в очередь на устройстве?',
+        message: 'Заказ останется на телефоне. Чтобы передать его в 1С, нажмите «Отправить документы» в списке при наличии сети.',
         confirmLabel: 'В очередь', onConfirm: () => workspace.submitOrder() });
       return;
     }
@@ -2139,7 +2091,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     || workspace.selections.deliveryAddress?.fullAddress
     || workspace.selections.deliveryAddress?.name
   );
-  const dependentHeaderValidationReady = hasCounterpartyValue && !workspace.defaultsPending;
+  const dependentHeaderValidationReady = hasCounterpartyValue && !workspace.loadingDefaults;
   const headerRequiredState = React.useMemo(() => ({
     organization: !hasOrganizationValue,
     counterparty: !hasCounterpartyValue,
@@ -2191,8 +2143,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   React.useEffect(() => {
     const search = itemsSearch.trim();
     const requestId = ++itemsSearchRequestIdRef.current;
-    itemsSearchRequestRef.current?.abort();
-    itemsSearchRequestRef.current = null;
     const hasOrderContext = !!workspace.draft.organizationGuid && !!workspace.draft.counterpartyGuid;
     if (!search || !hasOrderContext) {
       setItemsSearchResults([]);
@@ -2204,9 +2154,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       setItemsSearchError(null);
       return undefined;
     }
-    const controller = new AbortController();
-    itemsSearchRequestRef.current = controller;
-    let refreshedPageGuids = new Set<string>();
     setItemsSearchError(null);
     const loadingTimer = setTimeout(() => {
       if (itemsSearchRequestIdRef.current === requestId) setItemsSearchLoading(true);
@@ -2222,21 +2169,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         inStockOnly,
         limit: ITEMS_SEARCH_PAGE_SIZE,
         offset: 0,
-      }, { signal: controller.signal, onRefresh: (fresh) => {
-        if (controller.signal.aborted || itemsSearchRequestIdRef.current !== requestId) return;
-        if (fresh.meta.accessDenied) { setItemsSearchResults([]); setItemsSearchHasMore(false); return; }
-        const previousPage = refreshedPageGuids;
-        refreshedPageGuids = new Set(fresh.items.map(item => item.guid));
-        setItemsSearchResults(current => mergeRefreshedProductPage(current, previousPage, fresh.items));
-      } }).then((result) => {
+      }).then((result) => {
         if (itemsSearchRequestIdRef.current !== requestId) return;
         const items = Array.isArray(result.items) ? result.items : [];
-        refreshedPageGuids = new Set(items.map(item => item.guid));
         const total = result?.meta?.total;
         setItemsSearchResults(items);
-        setItemsSearchOffset(Number.isFinite(result.meta.nextOffset) && result.meta.nextOffset! > 0 ? result.meta.nextOffset! : items.length);
-        setItemsSearchHasMore(typeof result.meta.hasMore === 'boolean' ? result.meta.hasMore
-          : hasMorePage(items.length, ITEMS_SEARCH_PAGE_SIZE, 0, total));
+        setItemsSearchOffset(items.length);
+        setItemsSearchHasMore(hasMorePage(items.length, ITEMS_SEARCH_PAGE_SIZE, 0, total));
       }).catch((error) => {
         if (itemsSearchRequestIdRef.current !== requestId) return;
         setItemsSearchResults([]);
@@ -2250,8 +2189,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     return () => {
       clearTimeout(loadingTimer);
       clearTimeout(requestTimer);
-      itemsSearchRequestIdRef.current += 1;
-      controller.abort();
     };
   }, [
     inStockOnly,
@@ -2267,8 +2204,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const search = itemsSearch.trim();
     if (!search || !workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid || itemsSearchLoading || itemsSearchLoadingMore || itemsSearchLoadingMoreRef.current || !itemsSearchHasMore) return;
     const requestId = itemsSearchRequestIdRef.current;
-    const signal = itemsSearchRequestRef.current?.signal;
-    if (!signal || signal.aborted) return;
     const offset = itemsSearchOffset;
     itemsSearchLoadingMoreRef.current = true;
     setItemsSearchLoadingMore(true);
@@ -2282,21 +2217,19 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       inStockOnly,
       limit: ITEMS_SEARCH_PAGE_SIZE,
       offset,
-    }, { signal }).then((result) => {
+    }).then((result) => {
       if (itemsSearchRequestIdRef.current !== requestId) return;
       const items = Array.isArray(result.items) ? result.items : [];
       const total = result?.meta?.total;
-      if (!items.length && !(result.meta.hasMore === true && Number.isFinite(result.meta.nextOffset) && result.meta.nextOffset! > offset)) {
+      if (!items.length) {
         setItemsSearchHasMore(false);
         return;
       }
       setItemsSearchResults((prev) => {
         const known = new Set(prev.map((item) => item.guid));
         const merged = [...prev, ...items.filter((item) => !known.has(item.guid))];
-        setItemsSearchOffset(Number.isFinite(result.meta.nextOffset) && result.meta.nextOffset! > offset
-          ? result.meta.nextOffset! : offset + items.length);
-        setItemsSearchHasMore(typeof result.meta.hasMore === 'boolean' ? result.meta.hasMore
-          : hasMorePage(items.length, ITEMS_SEARCH_PAGE_SIZE, offset, total));
+        setItemsSearchOffset(offset + items.length);
+        setItemsSearchHasMore(hasMorePage(items.length, ITEMS_SEARCH_PAGE_SIZE, offset, total));
         return merged;
       });
     }).catch((error) => {
@@ -2547,19 +2480,15 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const dismissWorkspaceError = React.useCallback(() => workspace.setError(null), [workspace.setError]);
   const documentHeaderSlot = React.useMemo(() => {
     if (mode !== 'editor') return null;
-    const reviewDraft = workspace.selectedOrder?.clientOrderId?.startsWith('legacy-server:')
-      && isLegacyDraftConflict(workspace.selectedOrder.submissionErrorDetails) && !submittedVersionOf(workspace.selectedOrder);
     return (
       <DocumentHeaderSlot
         styles={styles}
         error={workspace.error}
         onDismissError={workspace.error === persistedOrderSubmissionError(workspace.selectedOrder) ? undefined : dismissWorkspaceError}
         onReview={(workspace.selectedOrder?.submissionErrorDetails || hasPriceReview(workspace.selectedOrder))
-          && !workspace.readOnly && (!reviewDraft || workspace.online)
-          ? (reviewDraft ? () => workspace.saveDraft({ reason: 'manual' }) : workspace.submitOrder) : undefined}
-        reviewing={workspace.submitting || workspace.saving || workspace.mutationLocked}
-        reviewLabel={reviewDraft ? 'Сверить и сохранить черновик'
-          : submittedVersionOf(workspace.selectedOrder) ? 'Проверить и отправить изменения' : 'Повторить проверку заказа'}
+          && !workspace.readOnly ? workspace.submitOrder : undefined}
+        reviewing={workspace.submitting || workspace.mutationLocked}
+        reviewLabel={submittedVersionOf(workspace.selectedOrder) ? 'Проверить и отправить изменения' : 'Повторить проверку заказа'}
         itemsCount={workspace.draft.items.length}
         section={section}
         setSection={handleEditorSectionChange}
@@ -2581,14 +2510,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     section,
     workspace.draft.items.length,
     workspace.error,
-    workspace.online,
-    workspace.selectedOrder?.clientOrderId,
     workspace.selectedOrder?.submissionErrorDetails,
     workspace.selectedOrder?.draftReview,
     workspace.selectedOrder?.submittedVersion,
     workspace.readOnly,
-    workspace.saveDraft,
-    workspace.saving,
     workspace.submitOrder,
     workspace.submitting,
     workspace.mutationLocked,
@@ -2668,7 +2593,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     selectedOrder: workspace.selectedOrder,
     documentHeaderLoadingState: workspace.documentHeaderLoadingState,
     loadingDefaults: workspace.loadingDefaults,
-    defaultsPending: workspace.defaultsPending,
     hasDebt: workspace.hasDebt,
     readOnly: workspace.readOnly,
     mutationLocked: workspace.mutationLocked,
@@ -2680,13 +2604,36 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.isHeaderPriceTypeCustom,
     workspace.hasDebt,
     workspace.loadingDefaults,
-    workspace.defaultsPending,
     workspace.mutationLocked,
     workspace.patchDraft,
     workspace.readOnly,
     workspace.selectedOrder,
     workspace.selections,
   ]);
+  const documentHeaderOverride = React.useMemo(() => {
+    if (pickerKind) return { hidden: true as const };
+    if (mode !== 'editor') return { hidden: true as const };
+    return {
+      title: 'Заказы клиентов',
+      icon: 'receipt-outline',
+      titleSlot: documentHeaderTitleSlot,
+      showBack: true,
+      onBack: closeDocumentToOrders,
+      compact: true,
+      dense: true,
+      horizontalPadding: 6,
+      rightSlot: documentHeaderRightSlot,
+      bottomSlot: documentHeaderSlot,
+      surfaceVisible: true,
+      entranceMotion: 'none' as const,
+      variant: 'document' as const,
+      showServerStatus: false,
+    };
+  }, [closeDocumentToOrders, documentHeaderRightSlot, documentHeaderSlot, documentHeaderTitleSlot, mode, pickerKind]);
+  React.useLayoutEffect(() => {
+    if (screenFocused) setHeaderOverride(documentHeaderOverride);
+  }, [documentHeaderOverride, screenFocused, setHeaderOverride]);
+  React.useEffect(() => () => setHeaderOverride(null), [setHeaderOverride]);
   const isCounterpartyPicker = pickerKind === 'counterparty' || pickerKind === 'filterCounterparty';
   const pickerMissingOrderContext = pickerNeedsOrderContext(pickerKind) && (!workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid);
   const pickerResetLoading = pickerLoading && !pickerAppendLoading;
@@ -2743,18 +2690,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   ), [pickerMissingOrderContext]);
   const referencePickerEmpty = React.useMemo(() => {
     if (pickerResetLoading || pickerMissingOrderContext) return null;
-    if (pickerKind === 'priceType') {
-      if (pickerLoadError) return (
-        <PaperButton compact icon="refresh" onPress={() => {
-          pickerLoadSignatureRef.current = '';
-          void loadPickerPage('priceType', pickerSearch);
-        }}>Не удалось проверить виды цен. Повторить</PaperButton>
-      );
-      return <Text style={styles.filtersLookupEmpty}>{pickerReferencePending
-        ? 'Проверяем виды цен в 1С…' : 'Доступных видов цен по запросу не найдено.'}</Text>;
-    }
-    return <Text style={styles.filtersLookupEmpty}>{pickerReferencePending ? 'Справочник ещё проверяется в 1С. Повторите обновление позже.' : 'Ничего не найдено.'}</Text>;
-  }, [loadPickerPage, pickerKind, pickerLoadError, pickerMissingOrderContext, pickerResetLoading, pickerReferencePending, pickerSearch]);
+    return <Text style={styles.filtersLookupEmpty}>Ничего не найдено.</Text>;
+  }, [pickerMissingOrderContext, pickerResetLoading]);
   const referencePickerFooter = React.useMemo(() => (
     pickerFooterLoading
       ? <View style={styles.pickerFooter}><ActivityIndicator size="small" color="#2563EB" /><Text style={styles.pickerFooterText}>Загружаю...</Text></View>
@@ -2781,7 +2718,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const editorTopPadding = Math.max(topInset + DOCUMENT_HEADER_TABS_RESERVE, headerBottomOffset || 0);
   const ordersTopPadding = Platform.OS === 'web' ? 10 : Math.max(8, safeTop + 6);
   const pageTopPadding = mode === 'editor' ? editorTopPadding : ordersTopPadding;
-  const ordersBottomPanelReserve = Math.max(safeBottom, 8) + 166 + (workspace.todaySummary?.stale ? 14 : 0);
+  const ordersBottomPanelReserve = Math.max(safeBottom, 8) + 166;
   const showItemsSearchOverlay = mode === 'editor' && !workspace.readOnly && !workspace.mutationLocked && section === 'items' && !!itemsSearch.trim() && itemsSearchFocused;
   const itemsSearchOverlayTop = Math.max(topInset + 96, headerBottomOffset + 6);
   const showDocumentOpenLoader = documentContentLoading || !!workspace.pendingDetail;
@@ -2935,15 +2872,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const orderListEmptyComponent = React.useMemo(() => (
     showOrdersInitialLoading
       ? <OrdersInitialLoadingState styles={styles} />
-      : showOrdersEmptyState && (workspace.ordersMeta.pending || workspace.ordersMeta.incomplete)
-        ? <Text accessibilityLiveRegion="polite" style={{padding: 24}}>{workspace.ordersMeta.readState?.refreshPending ? 'Список заказов проверяется в 1С.' : 'Данные списка неполные. Повторите обновление.'} Можно создать локальный черновик.</Text>
       : showOrdersEmptyState
         ? <OrdersEmptyState styles={styles} filtered={hasActiveOrderFilters} />
         : null
-  ), [hasActiveOrderFilters, showOrdersEmptyState, showOrdersInitialLoading, workspace.ordersMeta.pending, workspace.ordersMeta.incomplete, workspace.ordersMeta.readState?.refreshPending]);
+  ), [hasActiveOrderFilters, showOrdersEmptyState, showOrdersInitialLoading]);
   const orderListFooterComponent = React.useMemo(() => (
     <>
-      {workspace.orders.length > 0 && workspace.ordersMeta.readState?.stale ? <Text accessibilityLiveRegion="polite" style={{padding: 12}}>{workspace.ordersMeta.readState.refreshPending ? 'Данные списка уточняются в 1С…' : 'Данные списка неполные или устарели. Повторите обновление.'}</Text> : null}
       {showOrdersFooter ? (
         <OrdersPaginationFooter
           styles={styles}
@@ -2954,7 +2888,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       ) : null}
       <TabBarSpacer />
     </>
-  ), [showOrdersFooter, workspace.loadMoreOrders, workspace.loadingMoreOrders, workspace.ordersAppendError, workspace.orders.length, workspace.ordersMeta.readState]);
+  ), [showOrdersFooter, workspace.loadMoreOrders, workspace.loadingMoreOrders, workspace.ordersAppendError]);
 
   return (
     <View style={[styles.screen, { backgroundColor: background, paddingTop: pageTopPadding }]}>
@@ -3047,13 +2981,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           importantForAccessibility={mode === 'editor' ? 'auto' : 'no-hide-descendants'}
           style={[styles.editorStage, mode !== 'editor' && styles.editorStageHidden]}
         >
-          {!workspace.readOnly && workspace.draft.counterpartyGuid && workspace.defaultsPending ? <View style={{paddingHorizontal: 16, paddingVertical: 8}}>
-            <Text accessibilityLiveRegion="polite">{workspace.defaultsRefreshStatus === 'retry'
-              ? 'Условия клиента пока не удалось уточнить. Уже выбранные значения сохранены.'
-              : 'Уточняем условия клиента в 1С. Можно продолжать заполнять заказ.'}</Text>
-            <PaperButton compact onPress={workspace.retryDefaults} disabled={workspace.loadingDefaults}>Повторить проверку условий</PaperButton>
-          </View> : null}
-          {workspace.verificationRequired && !workspace.pendingDetail ? <Pressable accessibilityRole="button" onPress={workspace.retryDetailVerification} style={{paddingHorizontal: 16, paddingVertical: 8}}><Text>Состояние заказа проверяется в 1С. Изменения сохраняются локально. Проверить снова</Text></Pressable> : null}
           {showDocumentOpenLoader ? (
             <ScrollView
               style={styles.editorPageScroll}
@@ -3070,7 +2997,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
               ]}
             >
               {workspace.pendingDetail ? <View accessibilityRole="summary" style={{padding: 20, gap: 12}}>
-                <Text accessibilityLiveRegion="polite">{!isReachable ? 'Состав заказа будет доступен после подключения.' : workspace.pendingDetail.readState.refreshPending ? 'Загружаем заказ из 1С…' : 'Данные заказа пока недоступны. Повторите проверку.'}</Text>
+                <Text accessibilityLiveRegion="polite">{!isReachable ? 'Состав заказа будет доступен после подключения.' : workspace.pendingDetail.refreshPending ? 'Загружаем заказ из 1С…' : 'Данные заказа пока недоступны. Повторите проверку.'}</Text>
                 {isReachable ? <Pressable accessibilityRole="button" onPress={workspace.retryDetailVerification}><Text>Проверить снова</Text></Pressable> : null}
               </View> : <DocumentOpenSkeleton styles={styles} section={section} />}
             </ScrollView>
@@ -3140,7 +3067,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
                     currency={workspace.draft.currency}
                     readOnly={!!workspace.readOnly}
                     mutationLocked={!!workspace.mutationLocked}
-                    pendingItemPriceKeys={workspace.pendingItemPriceKeys}
                     itemMessages={workspace.validation.itemMessages}
                     itemWarnings={workspace.validation.itemWarnings}
                     onEditItem={openLineEditor}
@@ -3154,13 +3080,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         </View>
       ) : null}
 
-      <MobileOrderDocumentHeader
-        visible={screenFocused && mode === 'editor' && !pickerKind}
-        onBack={closeDocumentToOrders}
-        titleSlot={documentHeaderTitleSlot}
-        rightSlot={documentHeaderRightSlot}
-        bottomSlot={documentHeaderSlot}
-      />
       <ItemsSearchResultsOverlay
         styles={styles}
         visible={showItemsSearchOverlay}
@@ -3252,11 +3171,11 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
             closePicker();
             handleEditorSectionChange('header');
           }}
+          purchaseDates={purchaseHistory.dates}
           inStockOnly={inStockOnly}
           onToggleInStockOnly={() => setInStockOnly((prev) => !prev)}
           purchasedOnly={purchasedOnly}
           onTogglePurchasedOnly={() => setPurchasedOnly(prev => !prev)}
-          purchaseDates={purchaseHistory.dates}
           purchaseHistoryReady={purchaseHistory.ready}
           historyNotice={purchaseHistory.loading && !purchaseHistory.ready ? 'Загружается история покупок…'
             : !purchaseHistory.ready ? 'История покупок ещё не загружена'
@@ -3272,7 +3191,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           online={isReachable}
           onPressProduct={handleProductPickerPress}
           onLongPressProduct={handleProductPickerLongPress}
-          onChangeQuantity={workspace.changePickerQuantity}
+          onChangeQuantity={changePickerQuantity}
           mutationLocked={workspace.readOnly || workspace.mutationLocked}
           onOpenImages={openProductGallery}
           onScroll={handlePickerScroll}
@@ -3433,7 +3352,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       </PickerBottomSheet>
 
       <ProductLineEditorSheet
-        pendingLineInput={pendingLineInput}
         styles={styles}
         visible={!!(pendingProductItem || editingItem)}
         topOffset={Math.max(topInset + 6, Math.round(height * 0.3))}
@@ -3470,68 +3388,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   );
 }
 
-/** The normal service's header and item cards, without mounting its mutable workspace.
- * Foreign-base documents never initialize lists, local queues, reference lookups,
- * product enrichment, invoices or save/share actions in the service publication.
- */
-export type ClientOrderReadOnlyViewProps = {
-  order: ClientOrder;
-  /** The viewer supplies Gorhom adapters so native scroll and close gestures share an owner. */
-  ScrollComponent?: React.ComponentType<ScrollViewProps>;
-  ListComponent?: React.ComponentType<FlatListProps<any>>;
-  contentTopInset?: number;
-  scrollOffset?: number;
-  onScrollOffsetChange?: (offset: number) => void;
-};
-export function ClientOrderReadOnlyView({order,ScrollComponent=ScrollView,ListComponent,contentTopInset=0,scrollOffset=0,onScrollOffsetChange}: ClientOrderReadOnlyViewProps) {
-  const background=useThemeColor({},'background'),text=useThemeColor({},'text'),muted=useThemeColor({},'secondaryText');
-  const card=useThemeColor({},'cardBackground'),accent=useThemeColor({},'tint'),border=useThemeColor({},'inputBorder');
-  const [section,setSection]=React.useState<'header'|'items'>('items');
-  const listRef=React.useRef<any>(null);
-  const draft=React.useMemo(()=>clientOrderReadOnlyDraft(order),[order]);
-  const currency=draft.currency;
-  const noop=React.useCallback(()=>{},[]);
-  const onScroll=React.useCallback((event:NativeSyntheticEvent<NativeScrollEvent>)=>{
-    const y=event.nativeEvent.contentOffset.y;
-    if(Number.isFinite(y))onScrollOffsetChange?.(Math.max(0,y));
-  },[onScrollOffsetChange]);
-  const changeSection=(next:'header'|'items')=>{
-    if(next===section)return;
-    onScrollOffsetChange?.(0);
-    setSection(next);
-  };
-  const workspace=React.useMemo(()=>({
-    draft,selectedOrder:order,readOnly:true,mutationLocked:true,loadingDefaults:false,
-    documentHeaderLoadingState:{},hasDebt:false,isHeaderPriceTypeCustom:false,patchDraft:noop,
-    selections:{organization:order.organization??null,counterparty:order.counterparty??null,agreement:order.agreement??null,
-      contract:order.contract??null,warehouse:order.warehouse??null,deliveryAddress:order.deliveryAddress??null},
-  }),[draft,order,noop]);
-  return <View testID="client-order-readonly-view" style={{flex:1,marginTop:contentTopInset,backgroundColor:background}}>
-    <View style={{paddingHorizontal:16,paddingTop:8,gap:8}}>
-      <Text selectable style={{fontSize:13,color:muted}}>{order.date1c?formatDateTime(order.date1c):''}</Text>
-      <View accessibilityRole="tablist" style={{flexDirection:'row',gap:8}}>
-        {(['header','items'] as const).map(key=><Pressable key={key} accessibilityRole="tab" accessibilityState={{selected:section===key}}
-          onPress={()=>changeSection(key)} style={{flex:1,minHeight:42,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:section===key?withColorOpacity(accent,0.14):card}}>
-          <Text style={{fontSize:15,fontWeight:'600',color:section===key?accent:muted}}>{key==='header'?'Шапка':`Товары (${draft.items.length})`}</Text>
-        </Pressable>)}
-      </View>
-    </View>
-    {(order.sourceTruncated||order.commentTruncated)?<Text testID="client-order-source-truncated" style={{paddingHorizontal:16,paddingTop:8,color:muted}}>{order.readOnlyReason||(order.commentTruncated?'Комментарий сокращён.':'Показана часть строк заказа.')}</Text>:null}
-    {section==='header'?<ScrollComponent testID="client-order-readonly-header" style={{flex:1}} keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:16,paddingBottom:32}}
-      contentOffset={{x:0,y:Math.max(0,scrollOffset)}} onScroll={onScroll} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
-      <HeaderSection workspace={workspace} pickerVisible={false} openPicker={noop} openDetails={noop} onCommentFocus={noop} onResetHeaderPriceType={noop}
-        onDownloadInvoice={noop} onShareInvoice={noop} onRequestInvoice={noop} invoiceDownloadBusy={false} invoiceShareBusy={false} invoiceRequesting={false} invoiceRequestPending={false} readOnlyPresentation />
-    </ScrollComponent>:<ItemsSection listRef={listRef} ListComponent={ListComponent}
-      listScrollProps={{testID:'client-order-readonly-items',contentOffset:{x:0,y:Math.max(0,scrollOffset)},onScroll,scrollEventThrottle:16,showsVerticalScrollIndicator:false}}
-      contentContainerStyle={{padding:16,paddingBottom:32}} filteredItems={draft.items}
-      generalDiscountPercent={draft.generalDiscountPercent} currency={draft.currency} readOnly mutationLocked itemMessages={{}} itemWarnings={{}}
-      onEditItem={noop} onRemoveItem={noop} onOpenImages={noop}/>}
-    <View style={{paddingHorizontal:16,paddingVertical:12,borderTopWidth:StyleSheet.hairlineWidth,borderColor:border}}>
-      <Text style={{fontSize:16,fontWeight:'700',color:text}}>Итого: {formatMoney(order.totalAmount,currency)}</Text>
-    </View>
-  </View>;
-}
-
 const HeaderSection = React.memo(function HeaderSection({
   workspace,
   pickerVisible,
@@ -3546,9 +3402,7 @@ const HeaderSection = React.memo(function HeaderSection({
   invoiceShareBusy,
   invoiceRequesting,
   invoiceRequestPending,
-  readOnlyPresentation = false,
 }: {
-  readOnlyPresentation?: boolean;
   workspace: any;
   pickerVisible: boolean;
   openPicker: (kind: PickerKind, lineKey?: string) => void;
@@ -3592,7 +3446,7 @@ const HeaderSection = React.memo(function HeaderSection({
   );
   const showDependentRequiredErrors = showRequiredErrors
     && hasCounterpartyValue
-    && !workspace.defaultsPending;
+    && !workspace.loadingDefaults;
   const showCounterpartyDebt = workspace.hasDebt
     && !workspace.selectedOrder?.isPostedIn1c;
   const deliveryAddressComment = workspace.selections.deliveryAddress?.deliveryComment || workspace.selections.deliveryAddress?.comment || '';
@@ -3612,7 +3466,7 @@ const HeaderSection = React.memo(function HeaderSection({
 
   return <View style={styles.cardStack}>
     <FlatDocumentField label="Организация" value={workspace.selections.organization?.name || 'Выбрать'} icon="office-building-outline" onPress={() => openPicker('organization')} disabled={readOnly} invalid={showRequiredErrors && !hasOrganizationValue} loading={workspace.documentHeaderLoadingState.organization} onDetails={() => openDetails('organization', workspace.draft.organizationGuid || workspace.selections.organization?.guid)} />
-    <FlatDocumentField label="Контрагент" value={workspace.selections.counterparty?.name || 'Выбрать'} labelBadgeText={showCounterpartyDebt ? 'долг' : null} icon="account-outline" onPress={() => openPicker('counterparty')} disabled={readOnly} invalid={(showRequiredErrors && !hasCounterpartyValue) || showCounterpartyDebt} loading={workspace.documentHeaderLoadingState.counterparty} detailsVisible={hasCounterpartyValue && !readOnlyPresentation} onDetails={() => openDetails('counterparty', workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid)} />
+    <FlatDocumentField label="Контрагент" value={workspace.selections.counterparty?.name || 'Выбрать'} labelBadgeText={showCounterpartyDebt ? 'долг' : null} icon="account-outline" onPress={() => openPicker('counterparty')} disabled={readOnly} invalid={(showRequiredErrors && !hasCounterpartyValue) || showCounterpartyDebt} loading={workspace.documentHeaderLoadingState.counterparty} detailsVisible={hasCounterpartyValue} onDetails={() => openDetails('counterparty', workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid)} />
     <FlatDocumentField label="Соглашение" value={workspace.selections.agreement?.name || 'Выбрать'} icon="file-document-outline" onPress={() => openPicker('agreement')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasAgreementValue} loading={workspace.documentHeaderLoadingState.agreement} onDetails={() => openDetails('agreement', workspace.draft.agreementGuid || workspace.selections.agreement?.guid)} />
     <FlatDocumentField label="Договор" value={workspace.selections.contract?.name || workspace.selections.contract?.number || 'Выбрать'} icon="file-sign" onPress={() => openPicker('contract')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasContractValue} loading={workspace.documentHeaderLoadingState.contract} onDetails={() => openDetails('contract', workspace.draft.contractGuid || workspace.selections.contract?.guid)} />
     <FlatDocumentField
@@ -3620,13 +3474,13 @@ const HeaderSection = React.memo(function HeaderSection({
       value={workspace.draft.priceTypeName || workspace.selections.agreement?.priceType?.name || 'Выбрать'}
       icon="tag-outline"
       onPress={() => openPicker('priceType')}
-      disabled={readOnly}
+      disabled={readOnly || missingOrderContext}
       invalid={showDependentRequiredErrors && !hasPriceTypeValue}
       loading={workspace.documentHeaderLoadingState.priceType}
       onDetails={() => openDetails('price-type', workspace.draft.priceTypeGuid || workspace.selections.agreement?.priceType?.guid)}
       onReset={workspace.isHeaderPriceTypeCustom ? onResetHeaderPriceType : undefined}
     />
-    {!readOnlyPresentation ? <InvoiceRequestField
+    <InvoiceRequestField
       styles={styles}
       workspace={workspace}
       readOnly={readOnly}
@@ -3637,7 +3491,7 @@ const HeaderSection = React.memo(function HeaderSection({
       shareBusy={invoiceShareBusy}
       requestBusy={invoiceRequesting}
       requestPending={invoiceRequestPending}
-    /> : null}
+    />
     <FlatSegmentedField
       label="Форма оплаты"
       value={workspace.draft.paymentForm}
@@ -3723,13 +3577,11 @@ function areHeaderSectionPropsEqual(previous: any, next: any) {
     && previous.invoiceShareBusy === next.invoiceShareBusy
     && previous.invoiceRequesting === next.invoiceRequesting
     && previous.invoiceRequestPending === next.invoiceRequestPending
-    && previous.readOnlyPresentation === next.readOnlyPresentation
     && a.draft === b.draft
     && a.selections === b.selections
     && a.selectedOrder === b.selectedOrder
     && a.documentHeaderLoadingState === b.documentHeaderLoadingState
     && a.loadingDefaults === b.loadingDefaults
-    && a.defaultsPending === b.defaultsPending
     && a.hasDebt === b.hasDebt
     && a.readOnly === b.readOnly
     && a.mutationLocked === b.mutationLocked
@@ -4678,7 +4530,6 @@ function ProductPickerFullscreenPanel({
     <ProductThumb item={item} style={styles.productPickerQuantityThumb} iconSize={24} onPress={() => rowActions.current.onOpenImages(item)} />
   ), [styles]);
   const quantities = React.useMemo(() => indexPickerBaseQuantities(orderItems), [orderItems]);
-  const pricesPaused = React.useMemo(() => items.some(item => item.freshness?.refreshPaused), [items]);
   const hasSearch = !!search.trim();
   const isResetLoading = loading && !appendLoading;
   const showInitialLoader = isResetLoading && hasOrderContext && !hasLoadedOnce && !items.length && !hasSearch;
@@ -4718,7 +4569,6 @@ function ProductPickerFullscreenPanel({
       <OfflineProductDataNote online={online} syncedAt={offlineDataSyncedAt} />
       {hasOrderContext && historyNotice ? <Text style={{ color: '#64748B', fontSize: 11, paddingHorizontal: 14, paddingVertical: 4 }}>{historyNotice}</Text> : null}
       {hasOrderContext && onRetryHistory ? <PaperButton compact icon="refresh" onPress={onRetryHistory}>Повторить загрузку истории</PaperButton> : null}
-      {pricesPaused ? <PaperButton compact icon="refresh" onPress={onRetryProducts}>Цены ещё не уточнены. Повторить</PaperButton> : null}
       {loadError ? (
         <View>
           <InfoText styles={styles} text={loadError.message} />
@@ -4733,7 +4583,7 @@ function ProductPickerFullscreenPanel({
         </View>
       ) : null}
     </>
-  ), [hasOrderContext, offlineDataSyncedAt, online, showInitialLoader, styles, historyNotice, onRetryHistory, loadError, onRetryProducts, onReviewOrderContext, pricesPaused]);
+  ), [hasOrderContext, offlineDataSyncedAt, online, showInitialLoader, styles, historyNotice, onRetryHistory, loadError, onRetryProducts, onReviewOrderContext]);
   const listEmpty = React.useMemo(() => {
     if (isResetLoading || !hasOrderContext || loadError || (purchasedOnly && !purchaseHistoryReady)) return null;
     return <Text style={styles.filtersLookupEmpty}>Ничего не найдено.</Text>;
@@ -4877,10 +4727,7 @@ function DocumentBottomBar({
     extrapolate: 'clamp',
   });
   const currency = workspace.draft.currency;
-  const awaitingPrice = (workspace.pendingItemPriceKeys?.size ?? 0) > 0;
-  const missingPrice = !workspace.readOnly && workspace.draft.items.some((item: DraftItem) =>
-    !isCancelledDraftItem(item) && getEffectiveBasePrice(item) == null);
-  const profitAvailable = !!workspace.localProfitAvailable && !missingPrice;
+  const profitAvailable = !!workspace.localProfitAvailable;
   const profitLoading = !!workspace.loadingReceiptPrices
     && workspace.draft.items.some((item: DraftItem) => !isCancelledDraftItem(item));
   const profitValue = profitAvailable
@@ -4903,11 +4750,11 @@ function DocumentBottomBar({
     {
       key: 'total',
       label: 'Сумма',
-      value: missingPrice ? '—' : formatMoney(workspace.localTotal, currency),
+      value: formatMoney(workspace.localTotal, currency),
       icon: 'cash-multiple',
       color: '#2563EB',
-      loading: awaitingPrice,
-      description: missingPrice ? 'Для расчёта суммы нужна цена каждой позиции.' : 'Итоговая сумма по активным строкам заказа с учетом скидок.',
+      loading: false,
+      description: 'Итоговая сумма по активным строкам заказа с учетом скидок.',
     },
     {
       key: 'empty',
@@ -4923,12 +4770,12 @@ function DocumentBottomBar({
       key: 'profit',
       label: 'Прибыль',
       labelSuffix: markupPercent === null ? null : formatMarkupPercent(markupPercent),
-      value: missingPrice ? '—' : profitAvailable ? profitValue : 'Рассчитать',
+      value: profitAvailable ? profitValue : 'Рассчитать',
       icon: 'chart-line',
       color: profitColor,
-      loading: awaitingPrice || profitLoading,
-      action: !missingPrice && !profitAvailable && !profitLoading ? workspace.refreshDocumentProfit : undefined,
-      description: missingPrice ? 'Для расчёта прибыли нужна цена продажи каждой позиции.' : profitAvailable
+      loading: profitLoading,
+      action: !profitAvailable && !profitLoading ? workspace.refreshDocumentProfit : undefined,
+      description: profitAvailable
         ? 'Прибыль рассчитана по активным строкам с известной ценой поступления. Процент — наценка к себестоимости. Строки без себестоимости пропущены.'
         : 'Прибыль появится после получения хотя бы одной цены поступления.',
     },
@@ -5061,15 +4908,12 @@ function DocumentBottomBar({
 
 const ItemsSection = React.memo(function ItemsSection({
   listRef,
-  ListComponent,
-  listScrollProps,
   contentContainerStyle,
   filteredItems,
   generalDiscountPercent,
   currency,
   readOnly,
   mutationLocked,
-  pendingItemPriceKeys,
   itemMessages,
   itemWarnings,
   onEditItem,
@@ -5077,15 +4921,12 @@ const ItemsSection = React.memo(function ItemsSection({
   onOpenImages,
 }: {
   listRef: React.RefObject<any>;
-  ListComponent?: React.ComponentType<FlatListProps<any>>;
-  listScrollProps?: Pick<FlatListProps<any>,'testID'|'contentOffset'|'onScroll'|'scrollEventThrottle'|'showsVerticalScrollIndicator'>;
   contentContainerStyle: any;
   filteredItems: any[];
   generalDiscountPercent: any;
   currency: string;
   readOnly: boolean;
   mutationLocked: boolean;
-  pendingItemPriceKeys?: ReadonlySet<string>;
   itemMessages: Record<string, string[]>;
   itemWarnings: Record<string, string[]>;
   onEditItem: (key: string) => void;
@@ -5100,20 +4941,17 @@ const ItemsSection = React.memo(function ItemsSection({
       currency={currency}
       readOnly={readOnly}
       mutationLocked={mutationLocked}
-      pricePending={pendingItemPriceKeys?.has(item.key) === true}
       lineMessages={itemMessages[item.key] || EMPTY_LINE_MESSAGES}
       lineWarnings={itemWarnings?.[item.key] || EMPTY_LINE_MESSAGES}
       onEditItem={onEditItem}
       onRemoveItem={onRemoveItem}
       onOpenImages={onOpenImages}
     />
-  ), [currency, generalDiscountPercent, itemMessages, itemWarnings, pendingItemPriceKeys, mutationLocked, onEditItem, onOpenImages, onRemoveItem, readOnly]);
+  ), [currency, generalDiscountPercent, itemMessages, itemWarnings, mutationLocked, onEditItem, onOpenImages, onRemoveItem, readOnly]);
   const keyExtractor = React.useCallback((item: any) => String(item.key), []);
-  const ListComponentWithRef=(ListComponent??FlatList) as typeof FlatList;
 
   return (
-    <ListComponentWithRef
-      {...listScrollProps}
+    <FlatList
       ref={listRef}
       style={[styles.editorPageScroll, styles.itemsFlatSection]}
       contentContainerStyle={contentContainerStyle}
@@ -5145,7 +4983,6 @@ function areLineItemCardPropsEqual(previous: any, next: any) {
     && previous.generalDiscountPercent === next.generalDiscountPercent
     && previous.currency === next.currency
     && previous.readOnly === next.readOnly
-    && previous.pricePending === next.pricePending
     && previous.mutationLocked === next.mutationLocked
     && previous.onEditItem === next.onEditItem
     && previous.onRemoveItem === next.onRemoveItem
@@ -5161,7 +4998,6 @@ const LineItemCard = React.memo(function LineItemCard({
   currency,
   readOnly: documentReadOnly,
   mutationLocked,
-  pricePending,
   lineMessages,
   lineWarnings,
   onEditItem,
@@ -5174,20 +5010,16 @@ const LineItemCard = React.memo(function LineItemCard({
   currency: string;
   readOnly: boolean;
   mutationLocked: boolean;
-  pricePending: boolean;
   lineMessages: string[];
   lineWarnings: string[];
   onEditItem: (key: string) => void;
   onRemoveItem: (key: string) => void;
   onOpenImages: (item: any) => void;
 }) {
-  const effectivePrice = getEffectiveBasePrice(item);
-  const priceUnknown = effectivePrice == null || (pricePending && effectivePrice <= 0 && !hasManualPrice(item));
   const displayedPrice = getDisplayedUnitPriceValue(item);
-  const lineTotalAmount = documentReadOnly&&typeof item.readOnlyLineAmount==='number'&&Number.isFinite(item.readOnlyLineAmount)?item.readOnlyLineAmount:computeLineTotal(item, generalDiscountPercent);
-  const hasDocumentAmount = documentReadOnly && Number.isFinite(item.readOnlyLineAmount);
-  const lineTotal = priceUnknown && !hasDocumentAmount ? '—' : formatMoney(lineTotalAmount, currency);
-  const lineProfitAvailable = !priceUnknown && canComputeLineProfit(item);
+  const lineTotalAmount = computeLineTotal(item, generalDiscountPercent);
+  const lineTotal = formatMoney(lineTotalAmount, currency);
+  const lineProfitAvailable = canComputeLineProfit(item);
   const lineProfitAmount = lineProfitAvailable
     ? computeLineProfit(item, generalDiscountPercent, lineTotalAmount)
     : 0;
@@ -5199,9 +5031,7 @@ const LineItemCard = React.memo(function LineItemCard({
   const lineProfitColor = lineProfitAmount < 0 ? '#DC2626' : '#16A34A';
   const packageLabelText = linePackageShortLabel(item);
   const muteValidation = documentReadOnly;
-  const visibleLineMessages = muteValidation ? [] : pricePending && priceUnknown
-    ? lineMessages.filter(message => message !== MISSING_SELLING_PRICE_MESSAGE && message !== 'Цена должна быть больше 0.')
-    : lineMessages;
+  const visibleLineMessages = muteValidation ? [] : lineMessages;
   const visibleLineWarnings = muteValidation ? [] : lineWarnings;
   const hasErrors = visibleLineMessages.length > 0;
   const hasWarnings = visibleLineWarnings.length > 0;
@@ -5280,11 +5110,7 @@ const LineItemCard = React.memo(function LineItemCard({
             <Text style={[styles.productPreviewPackage, readOnly && styles.productPreviewMetaReadOnly]} numberOfLines={1}>{packageLabelText}</Text>
             <Text style={[styles.productPreviewFormulaSeparator, readOnly && styles.productPreviewFormulaSeparatorReadOnly]}>×</Text>
             {manualPrice ? <MaterialCommunityIcons name="pencil-outline" size={12} color={hasErrors || hasWarnings ? '#DC2626' : '#64748B'} /> : null}
-            {priceUnknown && pricePending ? <SellingPriceSkeleton /> : (
-              <Text style={[styles.productPreviewPrice, readOnly && styles.productPreviewPriceReadOnly]} numberOfLines={1}>
-                {priceUnknown ? '—' : `${displayedPrice} ${(currency || DEFAULT_ORDER_CURRENCY).toUpperCase() === 'RUB' ? '₽' : currency || DEFAULT_ORDER_CURRENCY}`}
-              </Text>
-            )}
+            <Text style={[styles.productPreviewPrice, readOnly && styles.productPreviewPriceReadOnly]} numberOfLines={1}>{displayedPrice || '0'} ₽</Text>
           </View>
           <View style={styles.productPreviewTotals}>
             <Text style={[styles.productPreviewTotal, readOnly && styles.productPreviewTotalReadOnly]} numberOfLines={1}>{lineTotal}</Text>
@@ -5297,14 +5123,6 @@ const LineItemCard = React.memo(function LineItemCard({
     </Pressable>
   );
 }, areLineItemCardPropsEqual);
-
-function SellingPriceSkeleton() {
-  return (
-    <View accessible accessibilityRole="progressbar" accessibilityLabel="Загрузка цены" accessibilityState={{ busy: true }}>
-      <Skeleton colorMode="light" radius={3} width={58} height={14} />
-    </View>
-  );
-}
 
 function ProductThumb({
   item,
@@ -5593,7 +5411,7 @@ function CompactSearchbar({
   );
 }
 
-export function ProductLineEditorSheet({
+function ProductLineEditorSheet({
   styles,
   visible,
   topOffset,
@@ -5602,7 +5420,6 @@ export function ProductLineEditorSheet({
   workspace,
   allowZeroQuantity = false,
   metadataLoading = false,
-  pendingLineInput,
   onClose,
   onOpenImages,
 }: {
@@ -5614,7 +5431,6 @@ export function ProductLineEditorSheet({
   workspace: any;
   allowZeroQuantity?: boolean;
   metadataLoading?: boolean;
-  pendingLineInput: React.RefObject<PendingLineInputReader | null>;
   onClose: () => void;
   onOpenImages: (item: any) => void;
 }) {
@@ -5692,20 +5508,6 @@ export function ProductLineEditorSheet({
     }, 180);
   }, [commitPrice]);
 
-  // Read at error-boundary cleanup, before the debounced quantity/price can
-  // reach workspace state. Ordinary typing still only renders this sheet.
-  React.useLayoutEffect(() => {
-    pendingLineInput.current = draft => {
-      if (!visible || !item || workspace.readOnly || workspace.mutationLocked) return draft;
-      const price = pendingPricePatchRef.current;
-      const patch: Partial<DraftItem> = price && price.key === item.key ? {...price.patch} : {};
-      if (quantityCommitTimerRef.current && quantityItemKeyRef.current === item.key) {
-        patch.quantity = quantityValueRef.current;
-      }
-      return withPendingLineInput(draft, workspace.draft, item, patch, allowZeroQuantity);
-    };
-  });
-
   const previousDisplayedItemKeyRef = React.useRef(displayedItemKey);
   const visibleRef = React.useRef(false);
   React.useEffect(() => {
@@ -5779,14 +5581,14 @@ export function ProductLineEditorSheet({
   const currentManualPrice = displayedItemWithLocalEdits.manualPrice || '';
   const priceValid = readOnly || !currentManualPrice || isValidManualPriceValue(currentManualPrice);
   const displayedPrice = currentDisplayedPrice;
-  const showPriceSkeleton = !priceFocused && !hasManualPrice(displayedItem)
-    && workspace.pendingItemPriceKeys?.has(displayedItem.key) === true;
   const priceInputDisplayValue = priceFocused && previousDisplayedItemKeyRef.current === displayedItemKey
     ? priceInputValue
     : displayedPrice;
   const lineTotalAmount = computeLineTotal(displayedItemWithLocalEdits, workspace.draft.generalDiscountPercent);
-  const lineTotal = getEffectiveBasePrice(displayedItemWithLocalEdits) == null ? '—'
-    : formatMoney(lineTotalAmount, displayedItem.currency || workspace.draft.currency);
+  const lineTotal = formatMoney(
+    lineTotalAmount,
+    displayedItem.currency || workspace.draft.currency
+  );
   const lineProfitAvailable = canComputeLineProfit(displayedItemWithLocalEdits);
   const lineProfitAmount = lineProfitAvailable
     ? computeLineProfit(displayedItemWithLocalEdits, workspace.draft.generalDiscountPercent, lineTotalAmount)
@@ -5935,8 +5737,8 @@ export function ProductLineEditorSheet({
             <View style={[styles.productEditorPriceBox, !priceValid && styles.productEditorPriceBoxInvalid, readOnly && styles.productEditorReadOnlySurface]}>
               <SheetTextInput
                 ref={priceInputRef}
-                value={showPriceSkeleton ? '' : priceInputDisplayValue}
-                placeholder={showPriceSkeleton ? '' : readOnly ? '—' : 'Введите цену'}
+                value={priceInputDisplayValue}
+                placeholder="—"
                 placeholderTextColor="#94A3B8"
                 keyboardType="decimal-pad"
                 selectTextOnFocus
@@ -5962,9 +5764,6 @@ export function ProductLineEditorSheet({
                 }}
                 style={[styles.productEditorPriceInput, styles.productEditorPriceInputContent, readOnly && styles.productEditorReadOnlyInputText]}
               />
-              {showPriceSkeleton ? <View pointerEvents="none" style={styles.productEditorPriceSkeleton}>
-                <SellingPriceSkeleton />
-              </View> : null}
               <Text style={[styles.productEditorCurrency, readOnly && styles.productEditorReadOnlyMutedText]}>₽</Text>
               <Pressable
                 accessibilityRole="button"
@@ -6769,13 +6568,12 @@ function OrdersBottomBar({
               label="Прибыль"
               labelSuffix={markupPercent === null ? null : formatMarkupPercent(markupPercent)}
               value={profit ?? 'Рассчитать'}
-              loading={loadingMetrics || (calculatingProfit && profit === null)}
+              loading={loadingMetrics || calculatingProfit}
               color={profitColor}
               action={profit === null && !loadingMetrics && !calculatingProfit ? onCalculateProfit : undefined}
             />
           </View>
         </View>
-        <ReadSnapshotLabel hint={summaryFreshnessHint(summary)} label={summary?.refreshPending ? 'Предыдущие данные · обновляются' : 'Предыдущие данные'} />
       </LiquidGlassSurface>
     </View>
   );
@@ -7870,7 +7668,6 @@ const OrderCard = React.memo(function OrderCard({
                   </Text>
                 </View>
               ) : null}
-              <ReadSnapshotLabel hint={orderProfitFreshnessHint(order)} label="Предыдущий расчёт" />
             </View>
           </View>
           {submittedVersion ? (
@@ -8428,7 +8225,6 @@ const styles = StyleSheet.create({
   productEditorPackageButtonActive: { borderColor: '#2563EB', backgroundColor: '#FFFFFF' },
   productEditorPackageText: { color: '#64748B', fontSize: 11, fontWeight: '700' },
   productEditorPackageTextActive: { color: '#2563EB', fontWeight: '900' },
-  productEditorPriceSkeleton: { position: 'absolute', left: 10, alignSelf: 'center' },
   productEditorPriceBox: { height: 52, borderRadius: 5, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingRight: 3 },
   productEditorPriceBoxInvalid: { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
   productEditorPriceInput: { flex: 1, height: 50, minHeight: 50, backgroundColor: 'transparent' },

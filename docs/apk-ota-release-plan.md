@@ -21,11 +21,10 @@ This static APK is absent from the `AppUpdate` catalog, which still advertises
 0.1.37/build 36. Before selecting an OTA runtime, verify the APK actually served
 by `/download` and the installed version; the catalog and Git version alone are
 insufficient. Do not relabel an existing bundle for a different native runtime.
-The full release candidate is now 0.1.48/build 47 (Expo SDK 58), which requires a
-new signed APK before any OTA targeting runtime 0.1.48. Keep older-runtime OTAs
-isolated. Publishing this release must update both the AppUpdate catalog and the
-static /download page; changing Git version alone does not replace either APK.
-Sentry is disabled for both prod and dev releases, as described below.
+The committed version now matches the existing 0.1.38 APK; this alignment does
+not rebuild or replace that APK. OTA 0.1.37.2 remains for 0.1.37 installations.
+Manual OTA releases may explicitly set `skipSentry=true` to disable JS Sentry
+and skip diagnostic checks/uploads while keeping the other publication checks.
 
 - [x] APP проверяет обновления через `UpdateGate`.
 - [x] API имеет `/updates/check`, `/updates/upload`, `/updates/upload-url`.
@@ -319,49 +318,3 @@ Release checklist:
 - [x] 2026-06-24: Production versioning added: APK `v<versionName>+<versionCode>`, OTA `v<versionName>+<versionCode>.ota.<N>` per runtime.
 - [x] Phase 5 completed.
 - [ ] Phase 6 completed.
-
-### Release diagnostics readiness (2026-11-05)
-
-When diagnostics are explicitly enabled, the reusable `Release diagnostics preflight`
-workflow on the trusted release runner checks the existing private monitoring
-endpoint `127.0.0.1:19001/_health/` before an expensive build, and publication
-checks it again before symbol upload. The retry workflow checks before dependency
-installation and before symbols. Use Retry verified release publication with `preflightOnly=true` to run this
-check alone on dev; its normal publication job is skipped. It publishes nothing
-and requires no application credentials. The other required form fields are
-ignored in this mode.
-
-The trusted runner publishes through its local Docker/API path; it does not need
-an additional SSH private key. The Windows244 Sentry tunnel uses a dedicated
-restricted key and a pinned host126 identity. If the preflight fails, restore that
-tunnel and verify the pinned identity through an already trusted administration
-channel. Keep StrictHostKeyChecking enabled. Preserve host126 SSH host keys across
-cloud-init instance changes; do not generate a fresh identity after each reboot.
-After repair, retry the existing encrypted candidate instead of rebuilding an APK
-or creating another OTA. Symbol verification is required only for a candidate
-that explicitly enables Sentry; the current releases disable it.
-
-### Release diagnostics policy (2026-11-10)
-
-The owner disabled Sentry for both prod and dev. APK, OTA and retry workflows set
-`EXPO_PUBLIC_SENTRY_ENABLED=false` and empty DSN/upload credentials. Runtime JS
-and the native bridge do not initialize diagnostics. New APKs omit the custom
-native initializer and set Android `io.sentry.auto-init=false` even if the SDK
-is autolinked. No Sentry service, symbol upload or monitoring healthcheck blocks
-these releases. The compatibility OTA input `skipSentry` no longer enables or
-disables diagnostics: all exports currently disable it.
-
-The reusable preflight still validates release channels and runs release-policy
-and transport tests. Its optional `sentryEnabled=true` is only an explicit
-standalone diagnostics check. Artifact encryption, commit/channel/version checks,
-APK hashes/signature, OTA runtime/asset checks and integrity tests remain required.
-
-Fresh encrypted candidates include `release-artifacts/diagnostics-policy.json`,
-bound to their channel, source commit and diagnostics state. Both prod and dev
-retries reject missing, mismatched or enabled policies when publishing with
-Sentry disabled. Export a fresh candidate rather than changing only publication
-environment variables: they cannot alter an already compiled bundle.
-
-Already installed APKs may contain their older native initialization. An OTA
-cannot remove that compiled code. The new 0.1.48/build 47 APK is required to get
-the new native runtime, durable order outbox and disabled native diagnostics.
