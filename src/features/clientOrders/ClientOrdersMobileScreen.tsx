@@ -16,6 +16,7 @@ import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { hasPriceReview } from './lib/priceReview';
 import { useOrderAction } from './hooks/useOrderAction';
 import { amendmentStatusLabel, persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
+import { isLegacyDraftConflict } from './lib/orderAmendmentReview';
 import ContextMenuTrigger from '@/components/ui/ContextMenuTrigger';
 import type { ContextMenuItem } from '@/components/ui/ContextMenu';
 import { LiquidGlassSurface } from '@/components/ui/LiquidGlassSurface';
@@ -2546,15 +2547,19 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const dismissWorkspaceError = React.useCallback(() => workspace.setError(null), [workspace.setError]);
   const documentHeaderSlot = React.useMemo(() => {
     if (mode !== 'editor') return null;
+    const reviewDraft = workspace.selectedOrder?.clientOrderId?.startsWith('legacy-server:')
+      && isLegacyDraftConflict(workspace.selectedOrder.submissionErrorDetails) && !submittedVersionOf(workspace.selectedOrder);
     return (
       <DocumentHeaderSlot
         styles={styles}
         error={workspace.error}
         onDismissError={workspace.error === persistedOrderSubmissionError(workspace.selectedOrder) ? undefined : dismissWorkspaceError}
         onReview={(workspace.selectedOrder?.submissionErrorDetails || hasPriceReview(workspace.selectedOrder))
-          && !workspace.readOnly ? workspace.submitOrder : undefined}
-        reviewing={workspace.submitting || workspace.mutationLocked}
-        reviewLabel={submittedVersionOf(workspace.selectedOrder) ? 'Проверить и отправить изменения' : 'Повторить проверку заказа'}
+          && !workspace.readOnly && (!reviewDraft || workspace.online)
+          ? (reviewDraft ? () => workspace.saveDraft({ reason: 'manual' }) : workspace.submitOrder) : undefined}
+        reviewing={workspace.submitting || workspace.saving || workspace.mutationLocked}
+        reviewLabel={reviewDraft ? 'Сверить и сохранить черновик'
+          : submittedVersionOf(workspace.selectedOrder) ? 'Проверить и отправить изменения' : 'Повторить проверку заказа'}
         itemsCount={workspace.draft.items.length}
         section={section}
         setSection={handleEditorSectionChange}
@@ -2576,10 +2581,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     section,
     workspace.draft.items.length,
     workspace.error,
+    workspace.online,
+    workspace.selectedOrder?.clientOrderId,
     workspace.selectedOrder?.submissionErrorDetails,
     workspace.selectedOrder?.draftReview,
     workspace.selectedOrder?.submittedVersion,
     workspace.readOnly,
+    workspace.saveDraft,
+    workspace.saving,
     workspace.submitOrder,
     workspace.submitting,
     workspace.mutationLocked,

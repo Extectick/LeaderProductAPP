@@ -61,7 +61,7 @@ import { isReconciledOrderOperation, isSameOrderOperation, orderChangeReview } f
 import { acceptedSubmissionConfirmsDeviceDraft, sameDeviceDraftInput } from './lib/deviceDraftRecovery';
 import { isRealizedCanonicalOrder, matchesDeliveryDateRange, matchesOrderState, mergeOrderState, orderStateSummary } from './lib/orderStateReconciliation';
 import { kickOrderOutbox, retryOrderOutboxNow, isAsyncOrderOutboxEnabled } from './offline/orderOutbox';
-import { cacheRealizedOrderDetail, readOrderMirror, readOrderMirrors, readReconciledOrderDrafts, refreshOrderMirrors, retireRedundantDeviceDraft } from './offline/orderOutboxDatabase';
+import { cacheRealizedOrderDetail, readLastOrderDeliveryRevision, readOrderMirror, readOrderMirrors, readReconciledOrderDrafts, refreshOrderMirrors, retireRedundantDeviceDraft } from './offline/orderOutboxDatabase';
 import { orderOutboxChangeVersion, subscribeOrderOutboxChange } from './offline/orderOutboxEvents';
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
 import { getServerStatus } from '@/src/shared/network/serverStatus';
@@ -70,7 +70,7 @@ import { useDraftBackups } from './offline/useDraftBackups';
 import { isRecoverableLegacySaveError, legacyOrderMatches, legacySubmissionAccepted, runLegacyOrderOperation } from './lib/legacyOrderRecovery';
 import { draftReviewItemMessages, reviewFromError } from './lib/draftReview';
 import { hasPriceReview, priceReviewPrompt, type PriceReviewPrompt, type PriceReviewChoice } from './lib/priceReview';
-import { prepareOrderAmendment } from './lib/orderAmendmentReview';
+import { isLegacyDraftConflict, prepareLegacyDraftReview, prepareOrderAmendment } from './lib/orderAmendmentReview';
 import { orderBusinessInputHash, preserveSubmittedVersion, persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
 import {
   isNetworkUnavailableError as isSharedNetworkUnavailableError,
@@ -916,20 +916,47 @@ async function confirmOrderChange(review: NonNullable<ReturnType<typeof orderCha
       { cancelable: true, onDismiss: () => resolve(false) }));
 }
 
-async function confirmAmendment(review: Awaited<ReturnType<typeof previewClientOrderAmendment>>) {
-  const prefix = review.number1c ? `Заказ ${review.number1c} уже находится в 1С.\n` : 'Предыдущая версия уже отправлена.\n';
+async function confirmAmendment(review: Awaited<ReturnType<typeof previewClientOrderAmendment>>, draftIntent?: 'SAVE' | 'SUBMIT') {
+  const prefix = draftIntent ? 'На сервере есть другая версия черновика.\n'
+    : review.number1c ? `Заказ ${review.number1c} уже находится в 1С.\n` : 'Предыдущая версия уже отправлена.\n';
   const changes = review.changes.map(line => `${line.productName}: ${line.reason} (${line.before ?? '—'} → ${line.after ?? 'удалено'})`).join('\n');
-  const message = `${prefix}Отправить следующие изменения актуальной версии?\n${changes || 'Версия на сервере обновилась; состав изменений проверен.'}`;
+  const question = draftIntent === 'SAVE' ? 'Сохранить версию с телефона в этом черновике?'
+    : draftIntent === 'SUBMIT' ? 'Применить версию с телефона и отправить заказ в 1С?'
+      : 'Отправить следующие изменения актуальной версии?';
+  const message = `${prefix}${question}\n${changes || (draftIntent ? 'Реквизиты или состав черновика отличаются.' : 'Версия на сервере обновилась; состав изменений проверен.')}`;
   return Platform.OS === 'web' && typeof window !== 'undefined' ? window.confirm(message)
     : new Promise<boolean>(resolve => Alert.alert('Согласование изменений', message,
       [{ text: 'Отмена', style: 'cancel', onPress: () => resolve(false) },
-        { text: 'Отправить изменения', onPress: () => resolve(true) }],
+        { text: draftIntent === 'SAVE' ? 'Сохранить черновик' : draftIntent === 'SUBMIT' ? 'Отправить в 1С' : 'Отправить изменения', onPress: () => resolve(true) }],
       { cancelable: true, onDismiss: () => resolve(false) }));
 }
 
 function needsAmendmentReview(order?: ClientOrder | null) {
   const code = order?.submissionErrorDetails?.backendErrorCode || order?.draftReview?.code || '';
-  return !!submittedVersionOf(order) || ['ORDER_CONTENT_CONFLICT', 'ORDER_CHANGE_REVIEW_REQUIRED', 'LEGACY_DRAFT_CONFLICT'].includes(code);
+  return !!submittedVersionOf(order) || isLegacyDraftConflict(order?.submissionErrorDetails)
+    || ['ORDER_CONTENT_CONFLICT', 'ORDER_CHANGE_REVIEW_REQUIRED', 'LEGACY_DRAFT_CONFLICT'].includes(code);
+}
+
+function reviewLegacyDraft(clientOrderId: string, payload: ClientOrderSavePayload, clientRevision: number,
+  offlineUserId: string, intent: 'SAVE' | 'SUBMIT') {
+  const userId = Number(offlineUserId);
+  return prepareLegacyDraftReview({ clientOrderId, payload, clientRevision, userId, intent,
+    online: getServerStatus().isReachable,
+    readOrder: guid => getClientOrder(guid, { expectedUserId: userId, requireFresh: true }),
+    read: (id, body) => previewClientOrderAmendment(id, body, userId),
+    confirm: review => confirmAmendment(review, intent) });
+}
+
+async function prepareOrderForQueue(entry: DeviceDraftEntry, payload: ClientOrderSavePayload, clientRevision: number,
+  offlineUserId: string, requireReview = false) {
+  if (entry.clientOrderId.startsWith('legacy-server:') && isLegacyDraftConflict(entry.order.submissionErrorDetails)) {
+    return reviewLegacyDraft(entry.clientOrderId, payload, clientRevision, offlineUserId, 'SUBMIT');
+  }
+  const prepared = !requireReview && !isAsyncOrderOutboxEnabled() ? payload : await prepareOrderAmendment({
+    clientOrderId: entry.clientOrderId, payload, clientRevision, required: requireReview || needsAmendmentReview(entry.order),
+    online: getServerStatus().isReachable, read: previewClientOrderAmendment, confirm: confirmAmendment,
+  });
+  return prepared ? { payload: prepared, serverRevision: entry.serverRevision } : null;
 }
 
 function nextDeviceDraftClientRevision(entry: DeviceDraftEntry, server?: ClientOrder | null) {
@@ -1155,9 +1182,13 @@ function withDeviceDraftSyncFailure(entry: DeviceDraftEntry, message: string): D
 function withOfflineDraftFailure(entry: DeviceDraftEntry, error: unknown, message: string): DeviceDraftEntry {
   const next = withDeviceDraftSyncFailure(entry, message);
   const status = getOfflineDraftFailureStatus(error);
-  const details = (error as { errorDetails?: { serverGuid?: string } })?.errorDetails;
+  const failure = error as ClientOrder['submissionErrorDetails'];
+  const details = failure?.errorDetails;
   return { ...next, status, serverGuid: details?.serverGuid || next.serverGuid,
     order: { ...next.order, offlineDraftStatus: status,
+      submissionErrorDetails: isLegacyDraftConflict(failure)
+        ? { backendErrorCode: failure?.backendErrorCode ?? 'CONFLICT', message, errorDetails: details }
+        : entry.order.submissionErrorDetails,
       draftReview: reviewFromError(error, entry.payload.warehouseGuid ?? entry.order.warehouse?.guid) ?? entry.order.draftReview } as ClientOrder };
 }
 
@@ -2598,7 +2629,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const saveDraftOnDevice = React.useCallback(async (
     payload: ClientOrderSavePayload,
     syncError?: string | null,
-    operation?: { clientOrderId?: string; clientRevision?: number; intent: 'SAVE' | 'SUBMIT' },
+    operation?: { clientOrderId?: string; clientRevision?: number; serverRevision?: number | null; intent: 'SAVE' | 'SUBMIT' },
     snapshot = { draft, selections },
   ) => {
     const { draft: orderDraft, selections: orderSelections } = snapshot;
@@ -2623,7 +2654,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       intent,
       status: intent === 'SUBMIT' ? 'READY_TO_SEND' : 'ON_DEVICE',
       serverGuid,
-      serverRevision: existing?.serverRevision ?? (serverGuid ? orderDraft.revision : null),
+      serverRevision: operation?.serverRevision ?? existing?.serverRevision ?? (serverGuid ? orderDraft.revision : null),
       order: {
         ...buildDeviceOrderFromDraft({
           draft: { ...orderDraft, guid: localGuid, clientOrderId, clientRevision, revision, geoEvents: payload.geoEvents ?? orderDraft.geoEvents },
@@ -2846,13 +2877,11 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           if (!deviceDraftEntriesRef.current.some(entry => isSameOrderOperation(entry, target))) continue;
           const revision = nextDeviceDraftClientRevision(target, apiOrdersRef.current.find(order => isSameListOrder(order, target.order)));
           const payload = { ...target.payload, offlineReview: { pricePolicy } };
-          const prepared = isAsyncOrderOutboxEnabled() ? await prepareOrderAmendment({ clientOrderId: target.clientOrderId,
-            payload, clientRevision: revision, required: needsAmendmentReview(target.order), online: getServerStatus().isReachable,
-            read: previewClientOrderAmendment, confirm: confirmAmendment }) : payload;
+          const prepared = await prepareOrderForQueue(target, payload, revision, offlineUserId);
           if (!prepared || activeOfflineUserRef.current !== offlineUserId) return;
           // Keep the old receipt immutable; persist the choice in a new revision.
           await replaceDeviceDraftEntries(deviceDraftEntriesRef.current.map(entry => isSameOrderOperation(entry, target)
-            ? { ...entry, clientRevision: revision, status: 'READY_TO_SEND', payload: prepared,
+            ? { ...entry, clientRevision: revision, status: 'READY_TO_SEND', payload: prepared.payload, serverRevision: prepared.serverRevision,
               order: { ...entry.order, readOnly: false, clientRevision: revision, offlineDraftStatus: 'READY_TO_SEND',
                 draftReview: null, submissionErrorDetails: null, lastExportError: null } as ClientOrder,
               lastSyncError: null, nextSyncAt: null, updatedAt: new Date().toISOString() } : entry));
@@ -2873,14 +2902,14 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         if (syncOptions.pricePolicy && syncOptions.pricePolicy !== 'ASK') {
           payload = { ...payload, offlineReview: { pricePolicy: syncOptions.pricePolicy } } as ClientOrderSavePayload;
         }
-        const prepared = await prepareOrderAmendment({ clientOrderId: target.clientOrderId, payload,
-          clientRevision: revision, required: needsAmendmentReview(target.order), online: getServerStatus().isReachable,
-          read: previewClientOrderAmendment, confirm: confirmAmendment });
+        const prepared = await prepareOrderForQueue(target, payload, revision, offlineUserId).catch(error => {
+          if (activeOfflineUserRef.current === offlineUserId) setOrdersError(userErrorMessage(error, 'Не удалось проверить версию заказа.'));
+          return null;
+        });
         if (!prepared || activeOfflineUserRef.current !== offlineUserId) return;
-        payload = prepared;
         if (deviceDraftEntriesRef.current.some(entry => isSameOrderOperation(entry, target))) {
           await replaceDeviceDraftEntries(deviceDraftEntriesRef.current.map(entry => isSameOrderOperation(entry, target)
-            ? { ...entry, clientRevision: revision, status: 'READY_TO_SEND', payload,
+            ? { ...entry, clientRevision: revision, status: 'READY_TO_SEND', payload: prepared.payload, serverRevision: prepared.serverRevision,
               order: { ...entry.order, readOnly: false, clientRevision: revision, offlineDraftStatus: 'READY_TO_SEND',
                 draftReview: null, submissionErrorDetails: null, lastExportError: null } as ClientOrder,
               lastSyncError: null, updatedAt: new Date().toISOString() } : entry));
@@ -4006,11 +4035,16 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       setError('Заказ уже поставлен в очередь. Завершите отправку или снимите его с очереди перед созданием ссылки.');
       return null;
     }
+    const legacyConflict = !!deviceEntry?.clientOrderId.startsWith('legacy-server:')
+      && isLegacyDraftConflict(deviceEntry.order.submissionErrorDetails);
+    const saveLegacyDraftToServer = options?.reason === 'manual' && options.intent !== 'SUBMIT'
+      && !!deviceEntry?.clientOrderId.startsWith('legacy-server:') && (deviceEntry.intent === 'SAVE' || legacyConflict)
+      && !submittedVersionOf(deviceEntry.order) && getServerStatus().isReachable && validateDraft(draft).canSave;
     const localOnly = options?.localOnly || (isAsyncOrderOutboxEnabled() && options?.intent === 'SUBMIT')
-      || (!options?.serverOnly && !!deviceEntry) || !getServerStatus().isReachable;
+      || (!options?.serverOnly && !!deviceEntry && !saveLegacyDraftToServer) || !getServerStatus().isReachable;
     const autosave = options?.reason === 'autosave';
     if (!autosave) addMonitoringBreadcrumb('order.save_requested');
-    if (!options?.serverOnly && !options?.pricePolicy && deviceEntry && !dirtyRef.current
+    if (!saveLegacyDraftToServer && !options?.serverOnly && !options?.pricePolicy && deviceEntry && !dirtyRef.current
       && (autosave || deviceEntry.intent === (options?.intent ?? 'SAVE'))) {
       // Rejected packets require a fresh revision/review, but a lost ACK must
       // retry the exact frozen operation instead of silently replacing it.
@@ -4045,7 +4079,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       }
       const intent = options?.intent === 'SUBMIT' ? 'SUBMIT' : 'SAVE';
       // A save/blur after ACK must not turn an identical submitted packet into a new SAVE revision.
-      if (!options?.serverOnly && intent === 'SAVE' && deviceEntry && sameDeviceDraftInput(payload, deviceEntry.payload)) {
+      if (!saveLegacyDraftToServer && !options?.serverOnly && intent === 'SAVE' && deviceEntry && sameDeviceDraftInput(payload, deviceEntry.payload)) {
         if (draftEditVersionRef.current === editVersion && selectedGuidRef.current === selectedAtStart) {
           dirtyRef.current = false; setDirty(false); setAutosaveState('saved');
         }
@@ -4059,10 +4093,17 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         return selectedOrder;
       }
       if (intent === 'SUBMIT') payload = { ...payload, offlineReview: { pricePolicy: options?.pricePolicy ?? 'ASK' } };
-      const clientOrderId = deviceEntry?.clientOrderId ?? draft.clientOrderId ?? null;
+      const updateTargetGuid = deviceEntry?.serverGuid
+        ?? (draft.guid && !isDeviceDraftGuid(draft.guid) ? draft.guid : null);
+      const clientOrderId = deviceEntry?.clientOrderId ?? draft.clientOrderId
+        ?? (updateTargetGuid ? `legacy-server:${updateTargetGuid}` : null);
+      const lastDeliveryRevision = intent === 'SUBMIT' && isAsyncOrderOutboxEnabled() && clientOrderId?.startsWith('legacy-server:')
+        ? await readLastOrderDeliveryRevision(offlineUserId, clientOrderId) : 0;
+      if (draftEditVersionRef.current !== editVersion || selectedGuidRef.current !== selectedAtStart
+        || activeOfflineUserRef.current !== offlineUserId || findDeviceDraftEntry(draft.guid, clientOrderId) !== deviceEntry) return null;
       const clientRevision = clientOrderId
         ? Math.max(
-            0,
+            lastDeliveryRevision,
             draft.clientRevision || 0,
             deviceEntry?.clientRevision || 0,
             Number(selectedOrder?.clientRevision || 0),
@@ -4070,11 +4111,12 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
             Number(submittedVersionOf(selectedOrder)?.clientRevision || 0)
           ) + 1
         : 0;
-      const updateTargetGuid = deviceEntry?.serverGuid
-        ?? (draft.guid && !isDeviceDraftGuid(draft.guid) ? draft.guid : null);
       const initialRevision = updateTargetGuid === deviceEntry?.serverGuid
         ? deviceEntry.serverRevision ?? draft.revision
         : draft.revision;
+      const isCurrent = () => draftEditVersionRef.current === editVersion && selectedGuidRef.current === selectedAtStart
+        && activeOfflineUserRef.current === offlineUserId && (!stagedDeviceOrder
+          || findDeviceDraftEntry(stagedDeviceOrder.guid, clientOrderId)?.clientRevision === stagedDeviceOrder.clientRevision);
       const saveToApi = async (revision: number) => {
         if (!payload) throw new Error('Нет данных для сохранения заказа.');
         if (clientOrderId && !clientOrderId.startsWith('legacy-server:')) {
@@ -4091,35 +4133,34 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         try { return await updateClientOrder(updateTargetGuid, { ...payload, revision }); }
         catch (error) {
           if (!isRecoverableLegacySaveError(error)) throw error;
-          return runLegacyOrderOperation({ guid: updateTargetGuid, revision, userId: Number(offlineUserId),
-            intent: 'SAVE', payload }, {
-            read: getClientOrder, update: updateClientOrder,
-            submit: () => { throw new Error('Сохранение не разрешает отправку.'); },
-            checkpoint: async saved => {
-              if (!deviceEntry) return;
-              await replaceDeviceDraftEntries(deviceDraftEntriesRef.current.map(item => isSameOrderOperation(item, deviceEntry)
-                ? { ...item, serverGuid: saved.guid, serverRevision: saved.revision,
-                  order: { ...item.order, revision: saved.revision } } : item));
-            },
-            isCurrent: () => activeOfflineUserRef.current === offlineUserId && draftEditVersionRef.current === editVersion,
-          });
         }
+        return runLegacyOrderOperation({ guid: updateTargetGuid, revision, userId: Number(offlineUserId),
+          intent: 'SAVE', payload }, {
+          read: guid => getClientOrder(guid, { expectedUserId: Number(offlineUserId) }), update: updateClientOrder,
+          submit: () => { throw new Error('Сохранение не разрешает отправку.'); },
+          checkpoint: async () => {},
+          isCurrent,
+        });
       };
 
+      let verifiedServerRevision: number | null | undefined;
       if (localOnly && intent === 'SUBMIT' && clientOrderId && needsAmendmentReview(deviceEntry?.order ?? selectedOrder)) {
         // Save new edits BEFORE any network/confirmation; SAVE never enters the outbox.
-        await saveDraftOnDevice(payload, null, { clientOrderId, clientRevision, intent: 'SAVE' });
-        const prepared = await prepareOrderAmendment({ clientOrderId, payload, clientRevision, required: true,
-          online: getServerStatus().isReachable, read: previewClientOrderAmendment, confirm: confirmAmendment });
-        if (!prepared || draftEditVersionRef.current !== editVersion || selectedGuidRef.current !== selectedAtStart
-          || activeOfflineUserRef.current !== offlineUserId) return null;
-        payload = prepared;
+        if (!legacyConflict || dirtyRef.current) {
+          await saveDraftOnDevice(payload, null, { clientOrderId, clientRevision, intent: 'SAVE' });
+        }
+        const reviewingEntry = findDeviceDraftEntry(draft.guid, clientOrderId);
+        const prepared = reviewingEntry && await prepareOrderForQueue(reviewingEntry, payload, clientRevision, offlineUserId, true);
+        if (!prepared || !isCurrent()
+          || findDeviceDraftEntry(draft.guid, clientOrderId) !== reviewingEntry) return null;
+        payload = prepared.payload;
+        verifiedServerRevision = prepared.serverRevision;
       }
 
       // Persist the exact operation before sending it. If the server commits but
       // the response is lost, every retry carries the same client identity.
       if (clientOrderId) {
-        stagedDeviceOrder = await saveDraftOnDevice(payload, null, { clientOrderId, clientRevision, intent });
+        stagedDeviceOrder = await saveDraftOnDevice(payload, null, { clientOrderId, clientRevision, intent, serverRevision: verifiedServerRevision });
       }
 
       // Local save/queue is complete after SQLite commits. Never reopen the
@@ -4148,19 +4189,36 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         return localOrder;
       }
 
+      if (!isCurrent()) return null;
       let order: ClientOrder;
+      const canReviewLegacySave = intent === 'SAVE' && !autosave && clientOrderId?.startsWith('legacy-server:')
+        && !submittedVersionOf(deviceEntry?.order ?? selectedOrder);
+      const reviewAndSave = async () => {
+        const prepared = await reviewLegacyDraft(clientOrderId!, payload!, clientRevision, offlineUserId, 'SAVE');
+        if (!prepared || !isCurrent()) return null;
+        payload = prepared.payload;
+        return prepared.matchingOrder ?? saveToApi(prepared.serverRevision);
+      };
       try {
-        order = await saveToApi(initialRevision);
+        const saved = canReviewLegacySave && legacyConflict ? await reviewAndSave() : await saveToApi(initialRevision);
+        if (!saved) return null;
+        order = saved;
       } catch (e) {
-        const review = orderChangeReview(e);
-        if (!review || options?.reason === 'autosave') throw e;
-        const accepted = await confirmOrderChange(review);
-        if (!accepted || draftEditVersionRef.current !== editVersion || selectedGuidRef.current !== selectedAtStart) throw e;
-        payload.integrity = { baseContentToken: review.baseContentToken, confirmationToken: review.confirmationToken };
-        if (clientOrderId) {
-          stagedDeviceOrder = await saveDraftOnDevice(payload, null, { clientOrderId, clientRevision, intent });
+        if (canReviewLegacySave && !legacyConflict && isLegacyDraftConflict(e as ClientOrder['submissionErrorDetails'])) {
+          const saved = await reviewAndSave();
+          if (!saved) return null;
+          order = saved;
+        } else {
+          const review = orderChangeReview(e);
+          if (!review || options?.reason === 'autosave') throw e;
+          const accepted = await confirmOrderChange(review);
+          if (!accepted || !isCurrent()) throw e;
+          payload.integrity = { baseContentToken: review.baseContentToken, confirmationToken: review.confirmationToken };
+          if (clientOrderId) {
+            stagedDeviceOrder = await saveDraftOnDevice(payload, null, { clientOrderId, clientRevision, intent });
+          }
+          order = await saveToApi(initialRevision);
         }
-        order = await saveToApi(initialRevision);
       }
 
       if (activeOfflineUserRef.current !== offlineUserId) return null;
@@ -4229,7 +4287,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       return order;
     } catch (e: any) {
       if (activeOfflineUserRef.current !== offlineUserId) return null;
-      if (!options?.serverOnly && payload && isNetworkUnavailableError(e)) {
+      if (!options?.serverOnly && payload && isNetworkUnavailableError(e)
+        && (options?.intent !== 'SUBMIT' || !needsAmendmentReview(deviceEntry?.order ?? selectedOrder) || stagedDeviceOrder)) {
         try {
           let localOrder = stagedDeviceOrder ?? await saveDraftOnDevice(payload, null, { intent: options?.intent ?? 'SAVE' });
           if (options?.intent === 'SUBMIT') {
@@ -4265,6 +4324,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
             )));
             if (draftEditVersionRef.current === editVersion && selectedGuidRef.current === selectedAtStart) {
               setSelectedOrder(current => current ? { ...current,
+                submissionErrorDetails: deviceDraftEntriesRef.current.find(entry => isSameOrderOperation(entry, stagedEntry))?.order.submissionErrorDetails
+                  ?? current.submissionErrorDetails,
                 draftReview: reviewFromError(e, payload?.warehouseGuid) ?? current.draftReview } : current);
             }
           } catch (storageError) {
@@ -5120,14 +5181,15 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         const submitGeoEvent = deviceEntry.payload.geoEvents?.find(event => event.type === 'SUBMITTED')
           ?? await captureOrderGeoEvent('SUBMITTED', 250);
         if (!deviceDraftEntriesRef.current.some(entry => isSameOrderOperation(entry, deviceEntry))) return null;
-        const submitRevision = isAsyncOrderOutboxEnabled() || pricePolicy ? nextDeviceDraftClientRevision(deviceEntry, target)
+        const lastDeliveryRevision = isAsyncOrderOutboxEnabled() && deviceEntry.clientOrderId.startsWith('legacy-server:')
+          ? await readLastOrderDeliveryRevision(offlineUserId, deviceEntry.clientOrderId) : 0;
+        const submitRevision = isAsyncOrderOutboxEnabled() || pricePolicy || isLegacyDraftConflict(deviceEntry.order.submissionErrorDetails)
+          ? Math.max(nextDeviceDraftClientRevision(deviceEntry, target), lastDeliveryRevision + 1)
           : deviceEntry.intent !== 'SUBMIT' ? deviceEntry.clientRevision + 1 : deviceEntry.clientRevision;
         const proposed = { ...deviceEntry.payload,
           ...(pricePolicy ? { offlineReview: { pricePolicy } } : {}),
           geoEvents: [...(deviceEntry.payload.geoEvents || []).filter(event => event.clientEventId !== submitGeoEvent.clientEventId), submitGeoEvent] };
-        const prepared = isAsyncOrderOutboxEnabled() ? await prepareOrderAmendment({ clientOrderId: deviceEntry.clientOrderId,
-          payload: proposed, clientRevision: submitRevision, required: needsAmendmentReview(deviceEntry.order),
-          online: getServerStatus().isReachable, read: previewClientOrderAmendment, confirm: confirmAmendment }) : proposed;
+        const prepared = await prepareOrderForQueue(deviceEntry, proposed, submitRevision, offlineUserId);
         if (!prepared || activeOfflineUserRef.current !== offlineUserId
           || !deviceDraftEntriesRef.current.some(entry => isSameOrderOperation(entry, deviceEntry))) return null;
         await replaceDeviceDraftEntries(deviceDraftEntriesRef.current.map((entry) => isSameOrderOperation(entry, deviceEntry)
@@ -5136,7 +5198,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
               intent: 'SUBMIT' as const,
               clientRevision: submitRevision,
               status: 'READY_TO_SEND' as const,
-              payload: { ...prepared,
+              serverRevision: prepared.serverRevision,
+              payload: { ...prepared.payload,
                 ...(!isAsyncOrderOutboxEnabled() && pendingReview ? { integrity: { baseContentToken: pendingReview.baseContentToken, confirmationToken: pendingReview.confirmationToken } } : {}),
                 geoEvents: [...(entry.payload.geoEvents || []).filter(event => event.clientEventId !== submitGeoEvent.clientEventId), submitGeoEvent] },
               order: { ...entry.order, clientRevision: submitRevision, geoEvents: [...(entry.order.geoEvents || []).filter(event => event.clientEventId !== submitGeoEvent.clientEventId), submitGeoEvent], offlineDraftStatus: 'READY_TO_SEND',
@@ -5157,12 +5220,14 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         const input = orderToDraft(detail);
         const now = new Date().toISOString();
         const clientOrderId = detail.clientOrderId || `legacy-server:${detail.guid}`;
-        const clientRevision = Number(detail.clientRevision || 0) + 1;
+        const lastDeliveryRevision = clientOrderId.startsWith('legacy-server:')
+          ? await readLastOrderDeliveryRevision(offlineUserId, clientOrderId) : 0;
+        const clientRevision = Math.max(Number(detail.clientRevision || 0), lastDeliveryRevision) + 1;
         const payload = await prepareOrderAmendment({ clientOrderId,
           payload: { ...buildPayload(input, 'manual'), geoEvents: [...(detail.geoEvents || []), submitGeoEvent] },
           clientRevision, required: needsAmendmentReview(detail), online: getServerStatus().isReachable,
           read: previewClientOrderAmendment, confirm: confirmAmendment });
-        if (!payload) return null;
+        if (!payload || activeOfflineUserRef.current !== offlineUserId || findDeviceDraftEntry(targetGuid, clientOrderId)) return null;
         const entry: DeviceDraftEntry = { id: makeDeviceDraftGuid(), clientOrderId, clientRevision,
           intent: 'SUBMIT', status: 'READY_TO_SEND', serverGuid: detail.guid, serverRevision: detail.revision,
           order: { ...detail, origin: 'device', clientOrderId, clientRevision, offlineDraftStatus: 'READY_TO_SEND', readOnly: false,
