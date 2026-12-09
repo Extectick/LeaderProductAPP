@@ -1212,7 +1212,7 @@ export async function putClientOrderByClientId(
   return normalizeClientOrder(res.data);
 }
 
-export async function previewClientOrderAmendment(clientOrderId: string, payload: any, expectedUserId?: number): Promise<ClientOrderAmendmentReview> {
+export async function previewClientOrderAmendment(clientOrderId: string, payload: any, expectedUserId?: string): Promise<ClientOrderAmendmentReview> {
   const res = await apiClient<any, ClientOrderAmendmentReview>(`${API_ENDPOINTS.CLIENT_ORDERS.BY_CLIENT_ID(clientOrderId)}/review`, {
     method: 'POST', body: payload, timeoutMs: 15_000, networkRetryCount: 0, expectedUserId,
   });

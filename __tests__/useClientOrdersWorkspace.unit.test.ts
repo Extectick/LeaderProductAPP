@@ -976,6 +976,10 @@ describe('useClientOrdersWorkspace', () => {
         expect(updateClientOrder).toHaveBeenLastCalledWith(entry.order.guid, expect.objectContaining({ revision: 3 }));
         expect(submitClientOrder).not.toHaveBeenCalled();
         expect(createClientOrder).not.toHaveBeenCalled();
+        expect(reopened.current.draft.clientOrderId).toBeNull();
+        jest.mocked(submitClientOrder).mockResolvedValue({ ...server, status: 'QUEUED', syncState: 'QUEUED', revision: 5 } as any);
+        await act(async () => { await reopened.current.submitOrder(); });
+        expect(submitClientOrder).toHaveBeenCalledWith(entry.order.guid, 4, expect.any(Array));
       } finally { await act(async () => reopened.renderer.unmount()); }
     } finally { await act(async () => harness.renderer.unmount()); }
   });

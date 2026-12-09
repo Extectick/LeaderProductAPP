@@ -887,8 +887,8 @@ function reviewLegacyDraft(clientOrderId: string, payload: ClientOrderSavePayloa
   const userId = Number(offlineUserId);
   return prepareLegacyDraftReview({ clientOrderId, payload, clientRevision, userId, intent,
     online: getServerStatus().isReachable,
-    readOrder: guid => getClientOrder(guid, { expectedUserId: userId, requireFresh: true }),
-    read: (id, body) => previewClientOrderAmendment(id, body, userId),
+    readOrder: guid => getClientOrder(guid, { expectedUserId: offlineUserId }),
+    read: (id, body) => previewClientOrderAmendment(id, body, offlineUserId),
     confirm: review => confirmAmendment(review, intent) });
 }
 
@@ -2095,7 +2095,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setDraft((prev) => normalizeDraftOrder({
       ...prev,
       guid: order.guid,
-      clientOrderId: order.clientOrderId ?? prev.clientOrderId ?? null,
+      clientOrderId: order.clientOrderId
+        ?? (order.origin !== 'device' && prev.clientOrderId?.startsWith('legacy-server:') ? null : prev.clientOrderId ?? null),
       contentToken: order.contentToken,
       clientRevision: Number(order.clientRevision ?? prev.clientRevision ?? 0),
       revision: order.revision,
@@ -3761,7 +3762,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         }
         return runLegacyOrderOperation({ guid: updateTargetGuid, revision, userId: Number(offlineUserId),
           intent: 'SAVE', payload }, {
-          read: guid => getClientOrder(guid, { expectedUserId: Number(offlineUserId) }), update: updateClientOrder,
+          read: guid => getClientOrder(guid, { expectedUserId: offlineUserId }), update: updateClientOrder,
           submit: () => { throw new Error('Сохранение не разрешает отправку.'); },
           checkpoint: async () => {},
           isCurrent,
