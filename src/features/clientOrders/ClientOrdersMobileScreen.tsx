@@ -11,7 +11,6 @@ import { InvoiceRequestField } from './screen/mobile/InvoiceRequestField';
 import { useOptionalTabBarVisibility } from '@/components/Navigation/TabBarVisibilityContext';
 import { useNotificationViewport } from '@/context/NotificationViewportContext';
 import DateTimeInput from '@/components/ui/DateTimeInput';
-import { OrderShareFeedback } from './components/OrderShareFeedback';
 import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { hasPriceReview } from './lib/priceReview';
 import { recordPickerAction, type PickerAction } from '@/src/shared/monitoring/pickerActions';
@@ -124,6 +123,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
   Button as PaperButton,
+  Dialog,
   List,
   Menu,
   Portal,
@@ -2016,7 +2016,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [editorPagerOffset, editorPagerPosition, openingDocument, openingOrderGuid, workspace.selectOrder]);
 
   const orderSharing = useOrderShareActions(workspace);
-  const openOrderShare = React.useCallback(() => { setActionsMenuOpen(false); void orderSharing.copy(); }, [orderSharing.copy]);
+  const openOrderShare = React.useCallback(() => { setActionsMenuOpen(false); orderSharing.open(); }, [orderSharing.open]);
 
   const selectOrder = React.useCallback(
     (order: ClientOrder) => selectOrderByGuid(order.guid),
@@ -2681,8 +2681,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         styles={styles}
         loading={documentContentLoading}
         documentNumber={documentDisplayTitle}
-        onCopyLink={orderSharing.copy}
-        copyingLink={orderSharing.copying}
+        onCopyLink={openOrderShare}
+        copyingLink={!!orderSharing.working}
         copyLinkDisabled={workspace.mutationLocked}
         status={documentStatusCode}
         statusText={documentStatusFullText}
@@ -2699,8 +2699,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     );
   }, [
     documentDisplayTitle,
-    orderSharing.copy,
-    orderSharing.copying,
+    openOrderShare,
+    orderSharing.working,
     workspace.mutationLocked,
     documentContentLoading,
     documentStatusCode,
@@ -2943,7 +2943,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [selectOrder]);
   const handleOrderListContextAction = React.useCallback((order: ClientOrder, action: OrderListContextAction) => {
     if (action === 'order-share') {
-      void orderSharing.copyFromList(order.guid);
+      orderSharing.open(order.guid);
       return;
     }
     const isRetry = !!(
@@ -2994,7 +2994,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
 
     void requestInvoiceNow(order);
-  }, [orderSharing.copyFromList, openInvoiceActions, requestInvoiceNow, workspace.copyOrderFromList, workspace.submitOrderFromList, workspace.syncDeviceDrafts, workspace.unqueueOrder]);
+  }, [orderSharing.open, openInvoiceActions, requestInvoiceNow, workspace.copyOrderFromList, workspace.submitOrderFromList, workspace.syncDeviceDrafts, workspace.unqueueOrder]);
   const orderListContextMenuDisabled = !!openingOrderGuid
     || !!openingDocument
     || workspace.submitting
@@ -3538,7 +3538,45 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         onClose={() => setProductGallery(null)}
       />
 
-      <OrderShareFeedback message={orderSharing.feedback} onDismiss={orderSharing.dismissFeedback} />
+      <Portal>
+        <Dialog visible={orderSharing.dialogOpen} onDismiss={orderSharing.close}>
+          <Dialog.Title>Поделиться с клиентом</Dialog.Title>
+          <Dialog.Content>
+            {workspace.online ? (
+              <PaperButton icon="link-variant" disabled={!!orderSharing.working} onPress={() => void orderSharing.run('link')}>
+                Скопировать ссылку
+              </PaperButton>
+            ) : null}
+            {orderSharing.options.map(({ format, name, file, cachedLabel }) => (
+              <View key={format}>
+                {workspace.online ? (
+                  <PaperButton
+                    icon={format === 'xlsx' ? 'file-excel-outline' : 'file-word-outline'}
+                    loading={orderSharing.working === format}
+                    disabled={!!orderSharing.working}
+                    onPress={() => void orderSharing.run(format)}
+                  >Отправить {name}</PaperButton>
+                ) : null}
+                {file && (!workspace.online || orderSharing.feedback && !orderSharing.working) ? (
+                  <>
+                    <PaperButton disabled={!!orderSharing.working} onPress={() => void orderSharing.run(format, file)}>
+                      Отправить сохранённый {name}
+                    </PaperButton>
+                    <Text variant="bodySmall" style={{ textAlign: 'center' }}>{cachedLabel}</Text>
+                  </>
+                ) : null}
+              </View>
+            ))}
+            {!workspace.online && !orderSharing.options.some(option => option.file) ? (
+              <Text>{orderSharing.loadingCache ? 'Ищу сохранённые файлы…' : 'Подключитесь к сети, чтобы подготовить предложение.'}</Text>
+            ) : null}
+            {orderSharing.feedback ? <Text accessibilityLiveRegion="polite">{orderSharing.feedback}</Text> : null}
+          </Dialog.Content>
+          <Dialog.Actions>
+            <PaperButton disabled={!!orderSharing.working} onPress={orderSharing.close}>Закрыть</PaperButton>
+          </Dialog.Actions>
+        </Dialog>
+      </Portal>
       <ConfirmDialog
         styles={styles}
         state={confirmDialog}
@@ -4119,7 +4157,7 @@ function DocumentActionsMenu({
         <Menu.Item leadingIcon="content-save-outline" title={workspace.saving ? 'Сохраняю...' : 'Сохранить'} onPress={saveDraftFromMenu} disabled={workspace.readOnly || workspace.mutationLocked || !workspace.validation.canSave} />
       ) : null}
       <Menu.Item leadingIcon="cloud-upload-outline" title={workspace.submitting ? 'Отправляю...' : 'Отправить в 1С'} onPress={submitFromMenu} disabled={workspace.readOnly || workspace.mutationLocked || !workspace.canSubmitOrder} />
-      <Menu.Item leadingIcon="link-variant" title="Ссылка для клиента" onPress={onShareOrder} disabled={workspace.mutationLocked} />
+      <Menu.Item leadingIcon="share-variant-outline" title="Поделиться с клиентом" onPress={onShareOrder} disabled={workspace.mutationLocked} />
       <Menu.Item leadingIcon="content-copy" title={workspace.copying ? 'Копирую...' : 'Копировать'} onPress={copyFromMenu} disabled={workspace.mutationLocked || !workspace.hasEditableDocument} />
       {invoiceCount > 0 ? (
         <>
@@ -4253,7 +4291,7 @@ function DocumentHeaderTitleSlot({
       </Menu>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${documentNumber}. Скопировать ссылку для клиента`}
+        accessibilityLabel={`${documentNumber}. Поделиться с клиентом`}
         accessibilityState={{ busy: copyingLink, disabled: copyLinkDisabled || copyingLink }}
         disabled={copyLinkDisabled || copyingLink}
         onPress={onCopyLink}
@@ -7850,7 +7888,7 @@ const OrderCard = React.memo(function OrderCard({
   const contextItems = React.useMemo<ContextMenuItem<OrderListContextAction>[]>(() => [
     {
       key: 'order-share',
-      label: 'Ссылка для клиента',
+      label: 'Поделиться с клиентом',
       action: 'order-share',
       icon: 'link-outline',
       onSelect: () => onContextAction(order, 'order-share'),

@@ -9,7 +9,6 @@ import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
 import { AppWorkspaceHeader } from '@/components/ui/AppWorkspaceHeader';
 import { ClientOrdersWebTheme } from './screen/desktop/ClientOrdersWebTheme';
 import { handleWebCellKey, stepWebQuantity } from './screen/desktop/clientOrdersWebEditing';
-import { OrderShareFeedback } from './components/OrderShareFeedback';
 import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { hasPriceReview, priceReviewPrompt, type PriceReviewPrompt, type PriceReviewChoice } from './lib/priceReview';
 import { ProductImageGalleryDialog, WebProductImage, PRODUCT_IMAGE_PLACEHOLDER_URI, type ProductGalleryImage } from './components/ProductImageGalleryDialog';
@@ -3543,14 +3542,14 @@ export default function ClientOrdersWebScreen() {
         anchorReference="anchorPosition"
         anchorPosition={orderContextMenu ? { top: orderContextMenu.mouseY, left: orderContextMenu.mouseX } : undefined}
       >
-        <MenuItem disabled={workspace.mutationLocked || workspace.loadingDetail || orderSharing.copying} onClick={() => {
+        <MenuItem disabled={workspace.mutationLocked || workspace.loadingDetail || !!orderSharing.working} onClick={() => {
           const guid = orderContextMenu?.order.guid;
           closeOrderContextMenu();
-          if (guid) void orderSharing.copyFromList(guid);
+          if (guid) orderSharing.open(guid);
         }}>
           <Stack direction="row" spacing={1} sx={{
             alignItems: "center"
-          }}><Ionicons name="link-outline" size={16} color="var(--co-accent)" /><Typography sx={{ fontSize: 13, fontWeight: 600 }}>Ссылка для клиента</Typography></Stack>
+          }}><Ionicons name="share-social-outline" size={16} color="var(--co-accent)" /><Typography sx={{ fontSize: 13, fontWeight: 600 }}>Поделиться с клиентом</Typography></Stack>
         </MenuItem>
         <MenuItem onClick={openContextOrder}>
           <Stack direction="row" spacing={1} sx={{
@@ -3619,13 +3618,48 @@ export default function ClientOrdersWebScreen() {
           setPendingCancelOrder(null); setConfirmCancelOpen(true);
         }}>{toolbarUsesDeleteDraft ? 'Удалить черновик' : toolbarUsesRestore ? 'Восстановить заказ' : 'Отменить заказ…'}</MenuItem>
         <Divider />
-        <MenuItem disabled={workspace.mutationLocked || orderSharing.copying} onClick={() => { setDocumentMenuAnchor(null); void orderSharing.copy(); }}>
+        <MenuItem disabled={workspace.mutationLocked || !!orderSharing.working} onClick={() => { setDocumentMenuAnchor(null); orderSharing.open(); }}>
           <Stack direction="row" spacing={1} sx={{
             alignItems: "center"
-          }}><Ionicons name="link-outline" size={16} color="var(--co-accent)" /><Typography sx={{ fontSize: 13, fontWeight: 600 }}>Ссылка для клиента</Typography></Stack>
+          }}><Ionicons name="share-social-outline" size={16} color="var(--co-accent)" /><Typography sx={{ fontSize: 13, fontWeight: 600 }}>Поделиться с клиентом</Typography></Stack>
         </MenuItem>
       </Menu>
-      <OrderShareFeedback message={orderSharing.feedback} onDismiss={orderSharing.dismissFeedback} />
+      <Dialog open={orderSharing.dialogOpen} onClose={orderSharing.close} maxWidth="xs" fullWidth>
+        <DialogTitle>Поделиться с клиентом</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1}>
+            {workspace.online ? (
+              <Button disabled={!!orderSharing.working} onClick={() => void orderSharing.run('link')}>
+                Скопировать ссылку
+              </Button>
+            ) : null}
+            {orderSharing.options.map(({ format, name, file, cachedLabel }) => (
+              <Stack key={format}>
+                {workspace.online ? (
+                  <Button disabled={!!orderSharing.working} onClick={() => void orderSharing.run(format)}>
+                    Скачать {name}
+                  </Button>
+                ) : null}
+                {file && (!workspace.online || orderSharing.feedback && !orderSharing.working) ? (
+                  <>
+                    <Button disabled={!!orderSharing.working} onClick={() => void orderSharing.run(format, file)}>
+                      Скачать сохранённый {name}
+                    </Button>
+                    <Typography variant="caption" sx={{ textAlign: 'center' }}>{cachedLabel}</Typography>
+                  </>
+                ) : null}
+              </Stack>
+            ))}
+            {!workspace.online && !orderSharing.options.some(option => option.file) ? (
+              <Typography>{orderSharing.loadingCache ? 'Ищу сохранённые файлы…' : 'Подключитесь к сети, чтобы подготовить предложение.'}</Typography>
+            ) : null}
+            {orderSharing.feedback ? <Typography role="status">{orderSharing.feedback}</Typography> : null}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={!!orderSharing.working} onClick={orderSharing.close}>Закрыть</Button>
+        </DialogActions>
+      </Dialog>
       <Dialog open={priceReviewOpen} onClose={() => closePriceReview(null)} maxWidth="xs" fullWidth>
         <DialogTitle>{reviewPrompt.title}</DialogTitle>
         {reviewPrompt.message ? <DialogContent><Typography sx={{ whiteSpace: 'pre-line' }}>{reviewPrompt.message}</Typography></DialogContent> : null}
