@@ -1,60 +1,22 @@
 import React from 'react';
-import { ActivityIndicator, BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useNavigation, useRouter } from 'expo-router';
+import { useOrderLoopStage } from './orderLoopStage';
+import { ClientOrdersErrorBoundary } from './ClientOrdersErrorBoundary';
+import { ActivityIndicator, BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { AuthContext } from '@/context/AuthContext';
 import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
 import { useNotificationViewport } from '@/context/NotificationViewportContext';
 import { useServicesHeaderSlot } from '@/src/features/services/headerSlotContext';
 import { logger } from '@/utils/logger';
-import { captureException } from '@/src/shared/monitoring';
 import { getProfile } from '@/utils/userService';
 import { isClientOrdersOnecUserLinked } from '../lib/clientOrdersAccess';
 import ClientOrdersMobileLayout from './mobile/ClientOrdersMobileLayout';
+import {ClientOrderLinkedScreen} from '../ClientOrderLinkedScreen';
 import ClientOrdersDesktopLayout from './desktop/ClientOrdersDesktopLayout';
 
-const WEB_DESKTOP_BREAKPOINT = 1024;
-
-type ErrorBoundaryProps = {
-  children: React.ReactNode;
-  onExit: () => void;
-};
-
-type ErrorBoundaryState = {
-  error: Error | null;
-};
-
-class ClientOrdersErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null };
-
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { error };
-  }
-
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    captureException(error, { contexts: { react_native_context: { componentStack: info.componentStack } } });
-  }
-
-  render() {
-    if (!this.state.error) return this.props.children;
-
-    return (
-      <View style={styles.errorRoot}>
-        <View style={styles.errorCard}>
-          <Text style={styles.errorTitle}>Не удалось открыть заказы клиентов</Text>
-          <Text style={styles.errorText} selectable>
-            {this.state.error.message || 'Произошла ошибка интерфейса.'}
-          </Text>
-          <Pressable style={styles.errorButton} onPress={this.props.onExit}>
-            <Text style={styles.errorButtonText}>В каталог сервисов</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
-  }
-}
-
 function ClientOrdersScreenContent() {
-  const { width } = useWindowDimensions();
+  const linkedParams=useLocalSearchParams<{orderGuid?:string|string[];orderBaseKey?:string|string[]}>();
+  const linkedSource=linkedParams.orderBaseKey!==undefined;
   const router = useRouter();
   const navigation = useNavigation<any>();
   const auth = React.useContext(AuthContext);
@@ -64,8 +26,9 @@ function ClientOrdersScreenContent() {
   const [profileRefreshing, setProfileRefreshing] = React.useState(false);
   const [profileRefreshError, setProfileRefreshError] = React.useState<string | null>(null);
   const closeOverlayRef = React.useRef<(() => boolean) | null>(null);
-  const isOnecUserMissing = Boolean(auth && !auth.isLoading && !isClientOrdersOnecUserLinked(auth.profile));
-  const exitToServices = React.useCallback(() => router.replace('/services'), [router]);
+  useOrderLoopStage(linkedSource ? 'linked-order' : Platform.OS === 'web' ? 'web-workspace' : null);
+  const isOnecUserMissing = Boolean(!linkedSource && auth && !auth.isLoading && !isClientOrdersOnecUserLinked(auth.profile));
+  const exitToServices = React.useCallback(() => {if(linkedSource&&router.canGoBack())router.back();else router.replace('/services');}, [router,linkedSource]);
 
   React.useLayoutEffect(() => {
     if (!isOnecUserMissing) return undefined;
@@ -118,6 +81,8 @@ function ClientOrdersScreenContent() {
     return () => subscription.remove();
   }, [exitToServices]);
 
+  if(linkedSource)return <ClientOrderLinkedScreen orderGuid={linkedParams.orderGuid} orderBaseKey={linkedParams.orderBaseKey} onBack={exitToServices}/>;
+
   if (isOnecUserMissing) {
     return (
       <View
@@ -169,7 +134,9 @@ function ClientOrdersScreenContent() {
     );
   }
 
-  if (Platform.OS === 'web' && width >= WEB_DESKTOP_BREAKPOINT) {
+  // The web workspace owns its responsive panes. Replacing it at a breakpoint
+  // destroys the live draft/input state while the user is resizing the window.
+  if (Platform.OS === 'web') {
     return <ClientOrdersDesktopLayout />;
   }
 
@@ -188,45 +155,6 @@ export default function ClientOrdersScreen() {
 }
 
 const styles = StyleSheet.create({
-  errorRoot: {
-    flex: 1,
-    justifyContent: 'center',
-    padding: 20,
-    backgroundColor: '#F8FAFC',
-  },
-  errorCard: {
-    gap: 14,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#DBEAFE',
-    backgroundColor: '#FFFFFF',
-    padding: 20,
-  },
-  errorTitle: {
-    color: '#0F172A',
-    fontSize: 18,
-    fontWeight: '900',
-    lineHeight: 23,
-  },
-  errorText: {
-    color: '#475569',
-    fontSize: 14,
-    fontWeight: '700',
-    lineHeight: 20,
-  },
-  errorButton: {
-    minHeight: 46,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 16,
-  },
-  errorButtonText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '900',
-  },
   blockedRoot: {
     flex: 1,
     alignItems: 'center',
