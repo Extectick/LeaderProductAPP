@@ -18,6 +18,12 @@ async function database() {
   if (!db) throw new Error('Хранилище очереди недоступно. Документы не отправлены.');
   return db;
 }
+export async function readLastOrderDeliveryRevision(userId: string, clientOrderId: string) {
+  const db = await database();
+  const row = await db.getFirstAsync<{ revision: number | null }>(`SELECT MAX(client_revision) AS revision
+    FROM offline_order_deliveries WHERE user_id=? AND client_order_id=? AND api_scope=?`, userId, clientOrderId, ORDER_API_SCOPE);
+  return row?.revision ?? 0;
+}
 function packet(row: any): Delivery {
   return { apiScope: row.api_scope, userId: row.user_id, clientOrderId: row.client_order_id, clientRevision: row.client_revision,
     payloadHash: row.payload_hash, payload: JSON.parse(row.payload_json), leaseToken: row.lease_token,

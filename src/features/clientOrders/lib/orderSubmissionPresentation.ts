@@ -64,7 +64,9 @@ export function persistedOrderSubmissionError(order?: ClientOrder | null, option
   const code = failure?.backendErrorCode || review?.code;
   const details = failure?.errorDetails || review?.details;
   let message = failure?.message || review?.message || order.lastExportError || order.last1cError || null;
-  if (code === 'ORDER_CONTENT_CONFLICT' || code === 'LEGACY_DRAFT_CONFLICT') {
+  if ((code === 'LEGACY_DRAFT_CONFLICT' || details?.kind === 'LEGACY_DRAFT_CONFLICT') && !submittedVersionOf(order)) {
+    message = 'На сервере появилась другая версия черновика. Правки на телефоне сохранены. Подключитесь к сети, чтобы сравнить версии и сохранить черновик.';
+  } else if (code === 'ORDER_CONTENT_CONFLICT' || code === 'LEGACY_DRAFT_CONFLICT') {
     message = 'Версия заказа в 1С/на сервере изменилась. Ваши правки сохранены. Нажмите отправку, чтобы сравнить и согласовать изменения.';
   } else if (code === 'ORDER_CHANGE_REVIEW_REQUIRED') {
     const changes = Array.isArray(details?.changes) ? details.changes : [];
