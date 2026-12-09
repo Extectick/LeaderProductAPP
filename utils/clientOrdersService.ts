@@ -1341,9 +1341,9 @@ export async function putClientOrderByClientId(
   return normalizeClientOrder(res.data);
 }
 
-export async function previewClientOrderAmendment(clientOrderId: string, payload: any): Promise<ClientOrderAmendmentReview> {
+export async function previewClientOrderAmendment(clientOrderId: string, payload: any, expectedUserId?: number): Promise<ClientOrderAmendmentReview> {
   const res = await apiClient<any, ClientOrderAmendmentReview>(`${API_ENDPOINTS.CLIENT_ORDERS.BY_CLIENT_ID(clientOrderId)}/review`, {
-    method: 'POST', body: payload, timeoutMs: 15_000, networkRetryCount: 0,
+    method: 'POST', body: payload, timeoutMs: 15_000, networkRetryCount: 0, expectedUserId,
   });
   if (!res.ok || !res.data) throwApiError('Не удалось согласовать изменения. Локальная копия сохранена.', res);
   return res.data;

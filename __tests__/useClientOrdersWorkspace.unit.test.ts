@@ -13,6 +13,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 jest.mock('../src/features/clientOrders/offline/orderOutbox', () => ({ kickOrderOutbox: jest.fn(), retryOrderOutboxNow: jest.fn(async () => {}), isAsyncOrderOutboxEnabled: jest.fn(() => false) }));
 jest.mock('../src/features/clientOrders/offline/orderOutboxDatabase', () => ({ readOrderMirrors: jest.fn(async () => []),
+  readLastOrderDeliveryRevision: jest.fn(async () => 0),
   readOrderMirror: jest.fn(), readReconciledOrderDrafts: jest.fn(), cacheRealizedOrderDetail: jest.fn(),
   refreshOrderMirrors: jest.fn(async () => {}), retireRedundantDeviceDraft: jest.fn(async () => null) }));
 
@@ -493,6 +494,7 @@ describe('useClientOrdersWorkspace', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readOrderMirrors.mockResolvedValue([]);
+    jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readLastOrderDeliveryRevision.mockResolvedValue(0);
     jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readOrderMirror.mockResolvedValue(null);
     jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').readReconciledOrderDrafts.mockResolvedValue([]);
     jest.requireMock('../src/features/clientOrders/offline/orderOutboxDatabase').cacheRealizedOrderDetail.mockResolvedValue(undefined);
@@ -1336,6 +1338,103 @@ describe('useClientOrdersWorkspace', () => {
     ] } };
     return entry;
   }
+
+  function legacyConflictFixture() {
+    const guid = 'order-guid';
+    const entry = localEntry(`legacy-server:${guid}`, 'NEEDS_EDIT');
+    entry.serverGuid = guid;
+    entry.serverRevision = 1;
+    entry.clientRevision = 12;
+    const server = queuedOrder(0, { createdByUser: { id: 1 }, status: 'DRAFT', syncState: 'DRAFT',
+      revision: 2, contentToken: 'b'.repeat(64), comment: 'Серверная версия',
+      agreement: { guid: 'agreement-guid' }, contract: { guid: 'contract-guid' }, warehouse: { guid: 'warehouse-guid' },
+      deliveryAddress: { guid: 'address-guid' }, deliveryDate: entry.order.localDraft.deliveryDate, deliveryMethod: 'ДоКлиента',
+      currency: 'RUB', items: [{ lineGuid: 'line', product: { guid: 'product-guid', name: 'Товар' }, quantity: 2, basePrice: 100 }] });
+    Object.assign(entry.order, { guid, clientRevision: 12, submissionErrorDetails: {
+      backendErrorCode: 'CONFLICT', errorDetails: { kind: 'LEGACY_DRAFT_CONFLICT' },
+    } });
+    const records = memoryDraftStore([entry]);
+    jest.mocked(getClientOrder).mockResolvedValue(server as any);
+    jest.mocked(previewClientOrderAmendment).mockResolvedValue({ orderGuid: guid, serverRevision: 2, number1c: null,
+      baseContentToken: server.contentToken as string, requiresConfirmation: true,
+      changes: [{ productName: 'Комментарий', reason: 'Изменение реквизита', before: 'Серверная версия', after: null }] });
+    return { entry, records, server };
+  }
+
+  it('saves and reopens conflicting edits offline, then updates only the original draft at the reviewed revision', async () => {
+    const { entry, records, server } = legacyConflictFixture();
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      await act(async () => { await harness.current.selectOrder(entry.order.guid); setServerUnavailable('offline'); });
+      await act(async () => { harness.current.patchDraft({ comment: 'Правка без связи' }); });
+      await act(async () => { await harness.current.saveDraft({ reason: 'manual' }); });
+      expect(records.get(entry.id)).toMatchObject({ intent: 'SAVE', serverRevision: 1, payload: { comment: 'Правка без связи' } });
+      expect(previewClientOrderAmendment).not.toHaveBeenCalled();
+      expect(updateClientOrder).not.toHaveBeenCalled();
+      await act(async () => harness.renderer.unmount());
+
+      const reopened = await ordersListWorkspace(1, 'editor');
+      try {
+        await act(async () => { await reopened.current.selectOrder(entry.order.guid); setServerReachable(); });
+        expect(reopened.current.draft.comment).toBe('Правка без связи');
+        const alert = jest.requireMock('react-native').Alert.alert;
+        alert.mockImplementation((_title: string, _message: string, buttons: any[]) => buttons[0].onPress());
+        await act(async () => { await reopened.current.saveDraft({ reason: 'manual' }); });
+        expect(records.get(entry.id)).toMatchObject({ intent: 'SAVE', serverRevision: 1, payload: { comment: 'Правка без связи' } });
+        expect(updateClientOrder).not.toHaveBeenCalled();
+        alert.mockImplementation((_title: string, _message: string, buttons: any[]) => buttons[1].onPress());
+        jest.mocked(updateClientOrder).mockResolvedValue({ ...server, revision: 3, comment: 'Правка без связи' } as any);
+        await act(async () => { await reopened.current.saveDraft({ reason: 'manual' }); });
+        expect(updateClientOrder).toHaveBeenLastCalledWith(entry.order.guid, expect.objectContaining({
+          revision: 2, comment: 'Правка без связи', integrity: { baseContentToken: server.contentToken },
+        }));
+        expect(records.has(entry.id)).toBe(false);
+        expect(reopened.current.selectedOrder).toMatchObject({ guid: entry.order.guid, revision: 3, status: 'DRAFT' });
+        await act(async () => { reopened.current.patchDraft({ comment: 'Следующая правка' }); });
+        jest.mocked(updateClientOrder).mockResolvedValue({ ...server, revision: 4, comment: 'Следующая правка' } as any);
+        await act(async () => { await reopened.current.saveDraft({ reason: 'manual' }); });
+        expect(updateClientOrder).toHaveBeenLastCalledWith(entry.order.guid, expect.objectContaining({ revision: 3 }));
+        expect(submitClientOrder).not.toHaveBeenCalled();
+        expect(createClientOrder).not.toHaveBeenCalled();
+      } finally { await act(async () => reopened.renderer.unmount()); }
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('replaces an old rejected submission with a new packet bound to the reviewed server revision', async () => {
+    jest.requireMock('../src/features/clientOrders/offline/orderOutbox').isAsyncOrderOutboxEnabled.mockReturnValue(true);
+    const { entry, records, server } = legacyConflictFixture();
+    jest.requireMock('react-native').Alert.alert.mockImplementation((_title: string, _message: string, buttons: any[]) => buttons[1].onPress());
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      await act(async () => { await harness.current.selectOrder(entry.order.guid); });
+      await act(async () => { await harness.current.submitOrder(); });
+      expect(records.get(entry.id)).toMatchObject({
+        intent: 'SUBMIT', status: 'READY_TO_SEND', serverGuid: entry.serverGuid, serverRevision: 2, clientRevision: 13,
+        payload: { integrity: { baseContentToken: server.contentToken } },
+      });
+      expect(updateClientOrder).not.toHaveBeenCalled();
+      expect(submitClientOrder).not.toHaveBeenCalled();
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('keeps the local draft if another editor saves after the comparison', async () => {
+    const { entry, records, server } = legacyConflictFixture();
+    jest.requireMock('react-native').Alert.alert.mockImplementation((_title: string, _message: string, buttons: any[]) => {
+      jest.mocked(getClientOrder).mockResolvedValue({ ...server, revision: 3, comment: 'Другая запись' } as any);
+      buttons[1].onPress();
+    });
+    jest.mocked(updateClientOrder).mockRejectedValue(Object.assign(new Error('Версия заказа устарела'), { status: 409 }));
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      await act(async () => { await harness.current.selectOrder(entry.order.guid); });
+      await act(async () => { await harness.current.saveDraft({ reason: 'manual' }); });
+      expect(updateClientOrder).toHaveBeenCalledTimes(1);
+      expect(updateClientOrder).toHaveBeenCalledWith(entry.order.guid, expect.objectContaining({ revision: 2 }));
+      expect(records.get(entry.id)).toMatchObject({ intent: 'SAVE', serverRevision: 1 });
+      expect(records.get(entry.id).payload.items).toEqual(JSON.parse(JSON.stringify(entry.payload.items)));
+      expect(submitClientOrder).not.toHaveBeenCalled();
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
 
   it.each(['editor', 'list'] as const)('waits for markers to restore before submitting from %s and blocks partial orders', async action => {
     const entry = priceEntry();
