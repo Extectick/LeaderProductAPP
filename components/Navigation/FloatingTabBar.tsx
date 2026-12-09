@@ -97,7 +97,7 @@ type Props = BottomTabBarProps & {
   items: BottomTabItem[];
 };
 
-export default function FloatingTabBar({ items, state, emitter, navigateToTab, insets }: Props) {
+export default function FloatingTabBar({ items, state, navigation, insets }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const setTabBarHeight = useContext(BottomTabBarHeightCallbackContext);
@@ -262,7 +262,7 @@ export default function FloatingTabBar({ items, state, emitter, navigateToTab, i
                     return;
                   }
 
-                  const event = emitter.emit({
+                  const event = navigation.emit({
                     type: 'tabPress',
                     target: route.key,
                     canPreventDefault: true,
@@ -272,12 +272,12 @@ export default function FloatingTabBar({ items, state, emitter, navigateToTab, i
                     if (Platform.OS !== 'web') {
                       void Haptics.selectionAsync();
                     }
-                    navigateToTab(route.key);
+                    navigation.navigate(route.name);
                   }
                 };
 
                 const onLongPress = () => {
-                  emitter.emit({ type: 'tabLongPress', target: route.key });
+                  navigation.emit({ type: 'tabLongPress', target: route.key });
                 };
 
                   return (
