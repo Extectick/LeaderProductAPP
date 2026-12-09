@@ -3143,6 +3143,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   const saveDraft = React.useCallback(async (options?: SaveOptions) => {
     if (appliedDraftEditVersion !== draftEditVersionRef.current) return null;
     if (readOnly || foregroundSaveRef.current || deviceDraftSyncingRef.current) return null;
+    if (activeOfflineUserRef.current !== offlineUserId) return null;
     if (options?.reason === 'autosave' && failedAutosaveVersionRef.current === draftEditVersionRef.current) return null;
     const deviceEntry = findDeviceDraftEntry(draft.guid, draft.clientOrderId);
     if (options?.serverOnly && deviceEntry?.intent === 'SUBMIT') {
@@ -3184,7 +3185,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           ) + 1
         : 0;
       const updateTargetGuid = deviceEntry?.serverGuid
-        ?? (draft.guid && !isDeviceDraftGuid(draft.guid) && !deviceEntry ? draft.guid : null);
+        ?? (draft.guid && !isDeviceDraftGuid(draft.guid) ? draft.guid : null);
       const initialRevision = updateTargetGuid === deviceEntry?.serverGuid
         ? deviceEntry.serverRevision ?? draft.revision
         : draft.revision;
@@ -3271,6 +3272,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         order = await saveToApi(initialRevision);
       }
 
+      if (activeOfflineUserRef.current !== offlineUserId) return null;
       if (draftEditVersionRef.current !== editVersion || selectedGuidRef.current !== selectedAtStart) {
         await replaceDeviceDraftEntries(deviceDraftEntriesRef.current.filter(entry =>
           !(entry.clientOrderId === clientOrderId && entry.clientRevision === clientRevision)));
@@ -3283,6 +3285,9 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         draft.guid || stagedDeviceOrder?.guid,
         clientRevision || undefined
       );
+      if (activeOfflineUserRef.current !== offlineUserId) return null;
+      if (options?.serverOnly && (draftEditVersionRef.current !== editVersion
+        || selectedGuidRef.current !== selectedAtStart || findDeviceDraftEntry(draft.guid || stagedDeviceOrder?.guid, clientOrderId))) return null;
       const savedDeliveryAddressGuid = order.deliveryAddress?.guid ?? null;
       const requestedDeliveryAddressGuid = payload.deliveryAddressGuid ?? null;
       const selectedDeliveryAddressForSave =
@@ -3315,6 +3320,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       if (!autosave) addMonitoringBreadcrumb(intent === 'SUBMIT' ? 'order.submit_accepted' : 'order.save_completed');
       return order;
     } catch (e: any) {
+      if (activeOfflineUserRef.current !== offlineUserId) return null;
       if (payload && isNetworkUnavailableError(e)) {
         try {
           let localOrder = stagedDeviceOrder ?? await saveDraftOnDevice(payload, null, { intent: options?.intent ?? 'SAVE' });
@@ -3388,6 +3394,38 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     deviceDraftsStorageKey,
     offlineUserId,
   ]);
+
+  const prepareOrderForOffer = React.useCallback(async (guid?: string) => {
+    if (!getServerStatus().isReachable) throw new Error('Для подготовки нового предложения нужна связь.');
+    if (activeOfflineUserRef.current !== offlineUserId || offlineUserId === 'anonymous'
+      || !deviceDraftsHydrated || mutationLocked || loadingDetail || foregroundSaveRef.current || deviceDraftSyncingRef.current) {
+      throw new Error('Дождитесь загрузки заказа или завершения текущей операции.');
+    }
+    const target = guid ?? selectedGuidRef.current ?? draft.guid;
+    const entry = findDeviceDraftEntry(target, guid === undefined ? draft.clientOrderId : undefined);
+    if (entry?.intent === 'SUBMIT') throw new Error('Дождитесь завершения отправки заказа, затем подготовьте предложение.');
+    const selected = selectedGuidRef.current;
+    const editVersion = draftEditVersionRef.current;
+    const editorTarget = guid === undefined || guid === selected;
+    const isCurrent = () => activeOfflineUserRef.current === offlineUserId && (!editorTarget
+      || (selectedGuidRef.current === selected && draftEditVersionRef.current === editVersion));
+    if (editorTarget && (entry || dirtyRef.current || !target || isDeviceDraftGuid(target))) {
+      const saved = await saveDraft({ reason: 'manual', intent: 'SAVE', serverOnly: true });
+      if (activeOfflineUserRef.current !== offlineUserId || draftEditVersionRef.current !== editVersion
+        || !saved?.guid || saved.origin === 'device' || isDeviceDraftGuid(saved.guid)) {
+        throw new Error('Не удалось подтвердить сохранение черновика на сервере. Проверьте заказ и повторите.');
+      }
+      return saved;
+    }
+    if (!target || entry || isDeviceDraftGuid(target)) {
+      throw new Error('Откройте черновик, чтобы сохранить правки и подготовить предложение.');
+    }
+    const order = await getClientOrder(target, { expectedUserId: Number(offlineUserId) });
+    if (!isCurrent() || findDeviceDraftEntry(target) || !order?.guid || order.origin === 'device') {
+      throw new Error('Заказ изменился. Откройте его и повторите подготовку предложения.');
+    }
+    return order;
+  }, [deviceDraftsHydrated, draft.clientOrderId, draft.guid, findDeviceDraftEntry, loadingDetail, mutationLocked, offlineUserId, saveDraft]);
 
   React.useEffect(() => {
     if (!dirty || readOnly || saving || submitting) return undefined;
@@ -4393,6 +4431,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setOrdersError,
     loadMoreOrders,
     refreshOrders,
+    prepareOrderForOffer,
     applyInvoiceRequestResult,
     filters,
     setFilters,
