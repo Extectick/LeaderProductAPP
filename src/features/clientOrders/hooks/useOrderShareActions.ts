@@ -55,11 +55,13 @@ export function useOrderShareActions(workspace: Workspace) {
     setTarget(next);
     setFeedback('');
   }, []);
-  const close = React.useCallback(() => {
-    if (busyRef.current) return;
+  const dismiss = React.useCallback(() => {
     targetRef.current = null;
     setTarget(null);
   }, []);
+  const close = React.useCallback(() => {
+    if (!busyRef.current) dismiss();
+  }, [dismiss]);
 
   const run = React.useCallback(async (action: Action, cachedFile?: OfferFile) => {
     const request = targetRef.current;
@@ -120,5 +122,5 @@ export function useOrderShareActions(workspace: Workspace) {
     const file = cached?.key === cacheKey ? cached?.files[format] : undefined;
     return { format, name, file, cachedLabel: file ? orderOfferCacheLabel(file, selected?.revision, edited) : null };
   });
-  return { open, close, dialogOpen, run, working, feedback, loadingCache, options };
+  return { open, close, dismiss, dialogOpen, run, working, feedback, loadingCache, options };
 }

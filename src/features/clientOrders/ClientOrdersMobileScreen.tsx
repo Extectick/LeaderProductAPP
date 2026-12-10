@@ -12,6 +12,7 @@ import { useOptionalTabBarVisibility } from '@/components/Navigation/TabBarVisib
 import { useNotificationViewport } from '@/context/NotificationViewportContext';
 import DateTimeInput from '@/components/ui/DateTimeInput';
 import { useOrderShareActions } from './hooks/useOrderShareActions';
+import { OrderShareSheet } from './components/OrderShareSheet';
 import { hasPriceReview } from './lib/priceReview';
 import { recordPickerAction, type PickerAction } from '@/src/shared/monitoring/pickerActions';
 import { CoveredOrderEditor } from './screen/mobile/CoveredOrderEditor';
@@ -123,7 +124,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
   Button as PaperButton,
-  Dialog,
   List,
   Menu,
   Portal,
@@ -3538,45 +3538,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         onClose={() => setProductGallery(null)}
       />
 
-      <Portal>
-        <Dialog visible={orderSharing.dialogOpen} onDismiss={orderSharing.close}>
-          <Dialog.Title>Поделиться с клиентом</Dialog.Title>
-          <Dialog.Content>
-            {workspace.online ? (
-              <PaperButton icon="link-variant" disabled={!!orderSharing.working} onPress={() => void orderSharing.run('link')}>
-                Скопировать ссылку
-              </PaperButton>
-            ) : null}
-            {orderSharing.options.map(({ format, name, file, cachedLabel }) => (
-              <View key={format}>
-                {workspace.online ? (
-                  <PaperButton
-                    icon={format === 'xlsx' ? 'file-excel-outline' : 'file-word-outline'}
-                    loading={orderSharing.working === format}
-                    disabled={!!orderSharing.working}
-                    onPress={() => void orderSharing.run(format)}
-                  >Отправить {name}</PaperButton>
-                ) : null}
-                {file && (!workspace.online || orderSharing.feedback && !orderSharing.working) ? (
-                  <>
-                    <PaperButton disabled={!!orderSharing.working} onPress={() => void orderSharing.run(format, file)}>
-                      Отправить сохранённый {name}
-                    </PaperButton>
-                    <Text variant="bodySmall" style={{ textAlign: 'center' }}>{cachedLabel}</Text>
-                  </>
-                ) : null}
-              </View>
-            ))}
-            {!workspace.online && !orderSharing.options.some(option => option.file) ? (
-              <Text>{orderSharing.loadingCache ? 'Ищу сохранённые файлы…' : 'Подключитесь к сети, чтобы подготовить предложение.'}</Text>
-            ) : null}
-            {orderSharing.feedback ? <Text accessibilityLiveRegion="polite">{orderSharing.feedback}</Text> : null}
-          </Dialog.Content>
-          <Dialog.Actions>
-            <PaperButton disabled={!!orderSharing.working} onPress={orderSharing.close}>Закрыть</PaperButton>
-          </Dialog.Actions>
-        </Dialog>
-      </Portal>
+      {orderSharing.dialogOpen ? <OrderShareSheet online={workspace.online} sharing={orderSharing} /> : null}
       <ConfirmDialog
         styles={styles}
         state={confirmDialog}
