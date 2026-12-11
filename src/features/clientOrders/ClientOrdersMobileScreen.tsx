@@ -5,6 +5,13 @@ import { useNotificationViewport } from '@/context/NotificationViewportContext';
 import DateTimeInput from '@/components/ui/DateTimeInput';
 import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { useOrderAction } from './hooks/useOrderAction';
+import { useDeliveryAddressOperation } from './hooks/useDeliveryAddressOperation';
+import { DeliveryAddressEditor } from './screen/mobile/DeliveryAddressEditor';
+import { syncOfflineDeliveryAddresses } from './offline/offlineOrdersSync';
+import {
+  deliveryAddressIdentity, deliveryAddressLabel, deliveryLocationChanged, sameDeliveryAddress,
+  type DeliveryAddressCommand, type DeliveryAddressReceipt,
+} from './lib/deliveryAddressEditor';
 import ContextMenuTrigger from '@/components/ui/ContextMenuTrigger';
 import type { ContextMenuItem } from '@/components/ui/ContextMenu';
 import { LiquidGlassSurface } from '@/components/ui/LiquidGlassSurface';
@@ -84,7 +91,7 @@ import { ProductPickerSnapshot } from './lib/productPickerSnapshot';
 import { applyProductPickerQuantity, productPickerQuantity, type ProductQuantityChange } from './lib/productPickerQuantity';
 import { ProductPickerRow, ProductPickerMetrics } from './screen/mobile/ProductPickerRow';
 import { getClientOrderInvoices, getClientOrderProductsBatch, getClientOrderReferenceDetails, requestClientOrderInvoice } from '@/utils/clientOrdersService';
-import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrdersTodaySummary, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
+import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderDeliveryAddressOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrdersTodaySummary, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
 import { toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
 import { setAutomaticUpdateChecksPaused } from '@/src/shared/appUpdate/automaticUpdateChecks';
@@ -565,6 +572,16 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const [pickerLoadError, setPickerLoadError] = React.useState(false);
   const [pickerAppendLoading, setPickerAppendLoading] = React.useState(false);
   const [pickerHasLoadedOnce, setPickerHasLoadedOnce] = React.useState(false);
+  const addressScope = JSON.stringify([workspace.offlineUserId, workspace.draft.counterpartyGuid]);
+  const activeAddressScope = React.useRef(addressScope);
+  const [addressList, setAddressList] = React.useState<{ scope: string; canAdd: boolean } | null>(null);
+  const [addressEditor, setAddressEditor] = React.useState<{ scope: string; address: ClientOrderDeliveryAddressOption | null } | null>(null);
+  const [addressSelectionNotice, setAddressSelectionNotice] = React.useState<{ scope: string; message: string } | null>(null);
+  const currentAddressDraft = React.useRef(workspace);
+  React.useLayoutEffect(() => {
+    activeAddressScope.current = addressScope;
+    currentAddressDraft.current = workspace;
+  }, [addressScope, workspace]);
   const [selectedProducts, setSelectedProducts] = React.useState<ProductSelectionMap>(() => new Map());
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
@@ -809,6 +826,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     linePriceTarget,
   }), [filterCounterparty, linePriceTarget, pickerKind, workspace]);
   const visiblePickerItems = React.useMemo(() => {
+    if (pickerKind === 'deliveryAddress' && addressList?.scope !== addressScope) return [];
     if (pickerKind === 'product') {
       if (!productPickerSnapshotRef.current.matches(productPickerContextSignature)) return [];
       return pickerItems.map(item => ({ ...item, lastPurchasedDate: purchaseHistory.dates.get(String(item.guid).toLowerCase()) || null }));
@@ -820,7 +838,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const selectedItem = pickerItems.find((item) => item?.guid === selectedPickerGuid);
     if (!selectedItem) return pickerItems;
     return [selectedItem, ...pickerItems.filter((item) => item?.guid !== selectedPickerGuid)];
-  }, [pickerItems, pickerKind, selectedPickerGuid, purchaseHistory.dates, productPickerContextSignature]);
+  }, [addressList?.scope, addressScope, pickerItems, pickerKind, selectedPickerGuid, purchaseHistory.dates, productPickerContextSignature]);
   React.useEffect(() => {
     setSelectedProducts((current) => removeOrderItemsFromProductSelection(current, workspace.draft.items));
   }, [workspace.draft.items]);
@@ -1212,7 +1230,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     requestAnimationFrame(() => scrollPickerListToTop(false));
   }, [scrollPickerListToTop, pickerSearch]);
 
-  const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false) => {
+  const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false, preserveAddresses = false) => {
     const pageSize = kind === 'product' ? PRODUCT_PICKER_PAGE_SIZE : kind === 'warehouse' ? 100 : PAGE_SIZE;
     const contextSignature = [
       workspace.draft.organizationGuid || '',
@@ -1223,7 +1241,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     ].join(':');
     const productFilter = kind === 'product' ? productPickerContextSignature : 'all';
     const counterpartyFilter = (kind === 'counterparty' || kind === 'filterCounterparty') && counterpartyManagerOnly ? 'manager' : 'all';
-    const signature = `${kind}|${contextSignature}|${search}|${offset}|${append ? 'append' : 'reset'}|${productFilter}|${counterpartyFilter}`;
+    const networkState = kind === 'deliveryAddress' ? workspace.online : '';
+    const signature = `${kind}|${workspace.offlineUserId}|${contextSignature}|${search}|${offset}|${append ? 'append' : 'reset'}|${productFilter}|${counterpartyFilter}|${networkState}`;
     if ((append && pickerAppendLoadingRef.current) || pickerLoadSignatureRef.current === signature) return;
     if (append) {
       pickerAppendLoadingRef.current = true;
@@ -1234,7 +1253,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     pickerLoadSignatureRef.current = signature;
     const requestId = ++pickerRequestIdRef.current;
     if (!append) productPickerSnapshotRef.current.invalidate();
-    if (!append) setPickerItems([]);
+    if (!append && !preserveAddresses) setPickerItems([]);
     setPickerLoadError(false);
     setPickerLoading(true);
     try {
@@ -1260,10 +1279,40 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       else if (kind === 'agreement') result = await workspace.searchAgreements({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
       else if (kind === 'contract') result = await workspace.searchContracts({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
       else if (kind === 'warehouse') result = await workspace.searchWarehouses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
-      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset });
+      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses(
+        { organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset },
+        workspace.offlineUserId === 'anonymous' ? undefined : Number(workspace.offlineUserId),
+        preserveAddresses,
+      );
       else if (kind === 'priceType') result = await workspace.searchPriceTypes({ search, limit: pageSize, offset });
       else result = await workspace.searchProducts({ search, organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid, agreementGuid: workspace.draft.agreementGuid || undefined, warehouseGuid: workspace.draft.warehouseGuid || undefined, priceTypeGuid: workspace.draft.priceTypeGuid || undefined, inStockOnly, purchasedOnly, historyUserId: workspace.offlineUserId, historyFetchedAt: purchaseHistoryRevision || undefined, limit: pageSize, offset });
       if (pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
+      if (kind === 'deliveryAddress') {
+        if (activeAddressScope.current !== addressScope || (result?.localOffline && preserveAddresses)) return;
+        setAddressList({ scope: addressScope, canAdd: (result?.canAdd ?? result?.canManage) === true });
+        const addresses = (result?.items || []) as ClientOrderDeliveryAddressOption[];
+        if (preserveAddresses) {
+          setAddressEditor(previous => {
+            if (previous?.scope !== addressScope || !previous.address) return previous;
+            const id = deliveryAddressIdentity(previous.address);
+            const current = addresses.find(address => deliveryAddressIdentity(address) === id);
+            return current ? { scope: addressScope, address: current } : previous;
+          });
+        }
+        const active = currentAddressDraft.current;
+        const selected = active.selections.deliveryAddress;
+        if (selected && !result?.localOffline && !active.readOnly && !active.selectedOrderSynced) {
+          const fresh = addresses.find(item => sameDeliveryAddress(selected, item));
+          if (fresh && deliveryLocationChanged(selected, fresh)) {
+            active.setDeliveryAddress(null);
+            setAddressSelectionNotice({ scope: addressScope, message: 'Место доставки изменилось. Подтвердите адрес для этого заказа.' });
+          } else if (fresh && (fresh.guid !== selected.guid || fresh.version !== selected.version
+            || fresh.addressId !== selected.addressId || fresh.latitude !== selected.latitude || fresh.longitude !== selected.longitude
+            || fresh.deliveryComment !== selected.deliveryComment || fresh.comment !== selected.comment)) {
+            active.refreshSelectedDeliveryAddress(fresh);
+          }
+        }
+      }
       const items = result?.items || [];
       if (append && items.length === 0) {
         setPickerHasMore(false);
@@ -1326,12 +1375,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       }
     }
   }, [
+    addressScope,
     counterpartyManagerOnly,
     inStockOnly,
     purchasedOnly,
     purchaseHistoryReadyForFilter,
     purchaseHistoryRevision,
     workspace.offlineUserId,
+    workspace.online,
     workspace.draft.agreementGuid,
     workspace.draft.counterpartyGuid,
     workspace.draft.organizationGuid,
@@ -1348,6 +1399,84 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     productPickerContextSignature,
     scrollPickerListToTop,
   ]);
+
+  const applyAddressOperation = React.useCallback((command: DeliveryAddressCommand, receipt: DeliveryAddressReceipt) => {
+    const userId = workspace.offlineUserId;
+    if (activeAddressScope.current !== JSON.stringify([userId, command.counterpartyGuid])) return;
+    const matches = (address?: ClientOrderDeliveryAddressOption | null) => !!address && (
+      (!!command.addressId && (command.addressId === deliveryAddressIdentity(address) || command.addressId === address.guid))
+      || sameDeliveryAddress(address, receipt.address)
+    );
+    if (pickerKindRef.current === 'deliveryAddress') {
+      pickerRequestIdRef.current += 1;
+      pickerAppendLoadingRef.current = false;
+      pickerLoadSignatureRef.current = '';
+      setPickerAppendLoading(false);
+      setPickerItems(items => {
+        const updated = items.filter(item => !matches(item));
+        if (receipt.address && matchesTokenSearch(receipt.address, pickerSearch)) updated.push(receipt.address);
+        return sortDeliveryAddressOptions(updated);
+      });
+      setPickerHasMore(false);
+      void loadPickerPage('deliveryAddress', pickerSearch, 0, false, true);
+    }
+    if (command.action !== 'delete') setAddressEditor(null);
+    const selected = workspace.selections.deliveryAddress;
+    const selectedMatches = matches(selected) || (!!command.addressId && command.addressId === workspace.draft.deliveryAddressGuid);
+    if (selectedMatches && !workspace.readOnly && !workspace.selectedOrderSynced) {
+      if (command.action === 'delete' || !receipt.address || receipt.locationChanged
+        || (selected && deliveryLocationChanged(selected, receipt.address))) {
+        workspace.setDeliveryAddress(null);
+        setAddressSelectionNotice({ scope: addressScope, message: command.action === 'delete'
+          ? 'Адрес удалён. Выберите другой адрес доставки для заказа.'
+          : 'Место доставки изменилось. Подтвердите адрес для этого заказа.' });
+      } else {
+        workspace.refreshSelectedDeliveryAddress(receipt.address);
+      }
+    }
+    void syncOfflineDeliveryAddresses(userId, {
+      counterpartyGuid: command.counterpartyGuid,
+      previousId: command.addressId || receipt.removedAddressId,
+      address: receipt.address,
+    });
+  }, [addressScope, loadPickerPage, pickerSearch, workspace]);
+
+  const addressOperation = useDeliveryAddressOperation({
+    userId: workspace.offlineUserId,
+    counterpartyGuid: workspace.draft.counterpartyGuid,
+    visible: pickerKind === 'deliveryAddress',
+    online: workspace.online,
+    onApplied: applyAddressOperation,
+  });
+  React.useEffect(() => {
+    if (pickerKind !== 'deliveryAddress' || addressOperation.code !== 'ADDRESS_VERSION_CONFLICT') return;
+    pickerLoadSignatureRef.current = '';
+    void loadPickerPage('deliveryAddress', pickerSearch, 0, false, true);
+  }, [addressOperation.code, loadPickerPage, pickerKind, pickerSearch]);
+  const canDraftAddress = workspace.offlineUserId !== 'anonymous' && !!workspace.draft.counterpartyGuid;
+  const canAddAddress = canDraftAddress && addressList?.scope === addressScope && addressList.canAdd;
+  const addressActionBusy = !addressOperation.loaded || addressOperation.working || !!addressOperation.pending;
+  const openAddressEditor = React.useCallback((address: ClientOrderDeliveryAddressOption | null) => {
+    Keyboard.dismiss();
+    addressOperation.clearMessage();
+    setAddressEditor({ scope: addressScope, address });
+  }, [addressOperation, addressScope]);
+  const deleteAddress = React.useCallback((address: ClientOrderDeliveryAddressOption) => {
+    const addressId = deliveryAddressIdentity(address);
+    if (!addressId || addressActionBusy || !workspace.online || address.canManage !== true) return;
+    const title = deliveryAddressLabel(address);
+    setConfirmDialog({
+      title: 'Удалить адрес доставки?',
+      message: address.sharedAcrossCounterparties
+        ? `${title}\n\nЭто общий адрес партнёра. Он будет удалён у связанных контрагентов.`
+        : title,
+      confirmLabel: 'Удалить',
+      destructive: true,
+      onConfirm: () => activeAddressScope.current === addressScope && pickerKindRef.current === 'deliveryAddress'
+        ? addressOperation.submit({ action: 'delete', addressId, expectedVersion: address.version ?? undefined })
+        : undefined,
+    });
+  }, [addressActionBusy, addressOperation, addressScope, workspace.online]);
 
   React.useEffect(() => {
     if (!pickerKind) return;
@@ -1689,7 +1818,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     else if (selectedKind === 'agreement') await workspace.setAgreement(item);
     else if (selectedKind === 'contract') await workspace.setContract(item);
     else if (selectedKind === 'warehouse') workspace.setWarehouse(item);
-    else if (selectedKind === 'deliveryAddress') workspace.setDeliveryAddress(item);
+    else if (selectedKind === 'deliveryAddress') {
+      setAddressSelectionNotice(null);
+      workspace.setDeliveryAddress(item);
+    }
     else if (selectedKind === 'priceType') {
       if (selectedLinePriceTarget) {
         workspace.setItemPriceType(selectedLinePriceTarget, item);
@@ -2612,6 +2744,57 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
     const isSelected = !!selectedPickerGuid && selectedPickerGuid === item.guid;
     const description = getPickerItemMeta(pickerKind, item) || '';
+    const showAddressActions = pickerKind === 'deliveryAddress' && !!deliveryAddressIdentity(item)
+      && (workspace.online ? item.canManage === true : canDraftAddress);
+    const title = getPickerItemTitle(item);
+    const content = (
+      <>
+        <View style={styles.pickerFlatTextWrap}>
+          <View style={styles.pickerFlatTitleRow}>
+            <Text style={[styles.pickerFlatTitle, item.shipmentProhibited && styles.pickerFlatTitleDebt]} numberOfLines={2}>{title}</Text>
+            {item.shipmentProhibited ? <Text style={styles.pickerDebtBadge}>Долг</Text> : null}
+          </View>
+          {description ? <Text style={styles.pickerFlatMeta} numberOfLines={2}>{description}</Text> : null}
+        </View>
+        {isSelected
+          ? <MaterialCommunityIcons name="check-circle" size={21} color="#16A34A" />
+          : <MaterialCommunityIcons name="chevron-right" size={22} color="#94A3B8" />}
+      </>
+    );
+    if (showAddressActions) {
+      return (
+        <View style={[styles.pickerFlatRow, isSelected && styles.pickerFlatRowSelected]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: isSelected }}
+            onPress={() => void selectPickerItem(item)}
+            style={({ pressed }) => [styles.pickerAddressChoice, pressed && styles.flatPressed]}
+          >
+            {content}
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Редактировать адрес ${title}`}
+            disabled={addressActionBusy}
+            onPress={() => openAddressEditor(item)}
+            style={[styles.pickerAddressAction, addressActionBusy && styles.disabled]}
+          >
+            <MaterialCommunityIcons name="pencil-outline" size={21} color="#2563EB" />
+          </Pressable>
+          {workspace.online ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Удалить адрес ${title}`}
+              disabled={addressActionBusy}
+              onPress={() => deleteAddress(item)}
+              style={[styles.pickerAddressAction, addressActionBusy && styles.disabled]}
+            >
+              <MaterialCommunityIcons name="trash-can-outline" size={21} color="#B91C1C" />
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
     return (
       <Pressable
         onPress={() => void selectPickerItem(item)}
@@ -2621,19 +2804,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           pressed && styles.flatPressed,
         ]}
       >
-        <View style={styles.pickerFlatTextWrap}>
-          <View style={styles.pickerFlatTitleRow}>
-            <Text style={[styles.pickerFlatTitle, item.shipmentProhibited && styles.pickerFlatTitleDebt]} numberOfLines={2}>{getPickerItemTitle(item)}</Text>
-            {item.shipmentProhibited ? <Text style={styles.pickerDebtBadge}>Долг</Text> : null}
-          </View>
-          {description ? <Text style={styles.pickerFlatMeta} numberOfLines={2}>{description}</Text> : null}
-        </View>
-        {isSelected
-          ? <MaterialCommunityIcons name="check-circle" size={21} color="#16A34A" />
-          : <MaterialCommunityIcons name="chevron-right" size={22} color="#94A3B8" />}
+        {content}
       </Pressable>
     );
-  }, [pickerKind, selectPickerItem, selectedPickerGuid]);
+  }, [addressActionBusy, canDraftAddress, deleteAddress, openAddressEditor, pickerKind, selectPickerItem, selectedPickerGuid, workspace.online]);
   const referencePickerHeader = React.useMemo(() => (
     pickerMissingOrderContext
       ? <InfoText styles={styles} text="Сначала выберите организацию и контрагента." />
@@ -3182,7 +3356,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           searchLoading={pickerSearchLoading}
           filters={pickerFilters}
           data={visiblePickerItems}
-          extraData={`${pickerKind}:${selectedPickerGuid || ''}:${counterpartyManagerOnly ? 'my-clients' : 'all-clients'}`}
+          extraData={`${pickerKind}:${selectedPickerGuid || ''}:${counterpartyManagerOnly ? 'my-clients' : 'all-clients'}:${addressActionBusy}:${workspace.online}`}
           keyExtractor={(item, index) => String(item?.__warehouseGroupKey || item?.guid || item?.id || item?.name || item?.fullAddress || `${pickerKind}-${index}`)}
           renderItem={renderReferencePickerItem}
           listRef={pickerListRef}
@@ -3190,6 +3364,40 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           ListHeaderComponent={referencePickerHeader}
           ListEmptyComponent={referencePickerEmpty}
           ListFooterComponent={referencePickerFooter}
+          footer={pickerKind === 'deliveryAddress' && !pickerMissingOrderContext && (
+            addressSelectionNotice?.scope === addressScope || addressOperation.message || addressOperation.pending
+            || (workspace.online ? canAddAddress : canDraftAddress)
+          ) ? (
+            <Surface elevation={2} style={[styles.pickerAddressFooter, { paddingBottom: Math.max(safeBottom, 10) }]}>
+              {addressSelectionNotice?.scope === addressScope ? (
+                <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressSelectionNotice.message}</Text>
+              ) : null}
+              {addressOperation.message ? (
+                <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressOperation.message}</Text>
+              ) : null}
+              {addressOperation.pending ? (
+                <PaperButton
+                  mode="outlined"
+                  disabled={!workspace.online || addressOperation.working}
+                  onPress={addressOperation.canRetry ? addressOperation.retry : addressOperation.check}
+                >
+                  {addressOperation.canRetry ? 'Повторить отправку' : 'Проверить подтверждение 1С'}
+                </PaperButton>
+              ) : null}
+              {(workspace.online ? canAddAddress : canDraftAddress) && (
+                <PaperButton
+                  mode="contained"
+                  icon="map-marker-plus-outline"
+                  buttonColor="#2563EB"
+                  textColor="#FFFFFF"
+                  disabled={addressActionBusy}
+                  onPress={() => openAddressEditor(null)}
+                >
+                  Добавить адрес
+                </PaperButton>
+              )}
+            </Surface>
+          ) : null}
           onScroll={handlePickerScroll}
           onMomentumScrollEnd={handlePickerScroll}
           onLayout={handlePickerListLayout}
@@ -3205,6 +3413,18 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           }}
         />
       )}
+
+      {pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope ? (
+        <DeliveryAddressEditor
+          key={`${addressScope}:${deliveryAddressIdentity(addressEditor.address) || 'new'}`}
+          userId={workspace.offlineUserId}
+          counterpartyGuid={workspace.draft.counterpartyGuid}
+          existing={addressEditor.address}
+          online={workspace.online}
+          operation={addressOperation}
+          onClose={() => setAddressEditor(null)}
+        />
+      ) : null}
 
       <PickerBottomSheet
         styles={styles}
@@ -8564,6 +8784,9 @@ const styles = StyleSheet.create({
   pickerSearchInputFlat: { fontSize: 13, color: '#0F172A', fontWeight: '800' },
   pickerListContent: { paddingBottom: 20, flexGrow: 1 },
   pickerFlatRow: { minHeight: 54, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingLeft: 10, paddingRight: 8, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pickerAddressChoice: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pickerAddressAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  pickerAddressFooter: { backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 10, gap: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#CBD5E1' },
   warehouseGroupHeader: { minHeight: 38, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#D8E2F0', backgroundColor: '#F1F5F9', flexDirection: 'row', alignItems: 'center', gap: 7 },
   warehouseGroupHeaderText: { color: '#334155', fontSize: 12, lineHeight: 16, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 0.35 },
   productPickerRow: { minHeight: 84, paddingLeft: 5, paddingRight: 10, paddingVertical: 2, gap: 8 },

@@ -48,6 +48,7 @@ type Props = {
   focusSelectedCounter?: number;
   focusDepartureCounter?: number;
   showHeader?: boolean;
+  showEmptyMap?: boolean;
   framed?: boolean;
 };
 
@@ -570,6 +571,7 @@ export default function TransportRouteMap({
   focusSelectedCounter = 0,
   focusDepartureCounter = 0,
   showHeader = true,
+  showEmptyMap = false,
   framed = true,
 }: Props) {
   const iframeRef = useRef<any>(null);
@@ -714,7 +716,7 @@ export default function TransportRouteMap({
         </View>
       ) : null}
       <View style={[styles.mapContainer, !framed && styles.mapContainerPlain, { height }]}>
-        {mapPoints.length || departurePickMode ? (
+        {mapPoints.length || departurePickMode || showEmptyMap ? (
           Platform.OS === 'web' ? (
             React.createElement('iframe', {
               ref: iframeRef,

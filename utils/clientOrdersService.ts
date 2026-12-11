@@ -7,6 +7,8 @@ import { getServerStatus } from '@/src/shared/network/serverStatus';
 import {
   hasActiveOfflineEntity,
   readActiveOfflineEntityItems,
+  readOfflineDatasetMeta,
+  readOfflineEntityItems,
   type OfflineEntity,
 } from '@/src/features/clientOrders/offline/offlineOrdersDatabase';
 
@@ -28,6 +30,8 @@ export type PaginationMeta = {
 export type PagedResult<T> = {
   items: T[];
   meta: PaginationMeta;
+  canManage?: boolean;
+  canAdd?: boolean;
 };
 
 export type ClientOrdersTodaySummary = {
@@ -180,6 +184,12 @@ export type ClientOrderReferenceDetails = {
 
 export type ClientOrderDeliveryAddressOption = {
   guid?: string | null;
+  addressId?: string | null;
+  version?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  canManage?: boolean;
+  sharedAcrossCounterparties?: boolean;
   name?: string | null;
   fullAddress?: string | null;
   address?: string | null;
@@ -529,12 +539,14 @@ function throwApiError(fallback: string, res: { message?: string; status?: numbe
   throw error;
 }
 
-function mapPagedResponse<T>(res: { ok: boolean; data?: { items?: T[] } | T[]; meta?: PaginationMeta; message?: string }, fallback: string): PagedResult<T> {
+function mapPagedResponse<T>(res: { ok: boolean; data?: { items?: T[]; canManage?: boolean; canAdd?: boolean } | T[]; meta?: PaginationMeta; message?: string }, fallback: string): PagedResult<T> {
   if (!res.ok || !res.data) throw new Error(getErrorMessage(fallback, res.message));
   const data = Array.isArray(res.data) ? res.data : res.data.items;
   return {
     items: Array.isArray(data) ? data : [],
     meta: res.meta || {},
+    ...(!Array.isArray(res.data) && typeof res.data.canManage === 'boolean' ? { canManage: res.data.canManage } : {}),
+    ...(!Array.isArray(res.data) && typeof res.data.canAdd === 'boolean' ? { canAdd: res.data.canAdd } : {}),
   };
 }
 
@@ -835,17 +847,21 @@ export async function getClientOrderReferenceDetails(kind: ClientOrderReferenceK
 async function getPagedSelector<T>(
   endpoint: string,
   params: Record<string, string | number | boolean | undefined | null>,
-  fallbackMessage: string
+  fallbackMessage: string,
+  expectedUserId?: number,
+  fresh = false,
 ) {
   const query = buildQuery(params);
   const path = query ? `${endpoint}?${query}` : endpoint;
-  return dedupeRead(`GET ${path}`, async () => {
-    const res = await apiClient<void, { items: T[] }>(path, {
+  const load = async () => {
+    const res = await apiClient<void, { items: T[]; canManage?: boolean; canAdd?: boolean }>(path, {
       timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
+      ...(expectedUserId === undefined ? {} : { expectedUserId }),
     });
     if (!res.ok || !res.data) throwApiError(fallbackMessage, res);
     return mapPagedResponse(res, fallbackMessage);
-  });
+  };
+  return fresh ? load() : dedupeRead(expectedUserId === undefined ? `GET ${path}` : `GET ${expectedUserId} ${path}`, load);
 }
 
 async function getReferenceSelector<T>(
@@ -879,11 +895,14 @@ async function getReferenceSelector<T>(
 async function getOfflineSelector<T>(
   entity: OfflineEntity,
   params: { search?: string; limit?: number; offset?: number; organizationGuid?: string; counterpartyGuid?: string },
-  mapper: (item: any) => T
+  mapper: (item: any) => T,
+  userId?: number,
 ) {
-  if (!(await hasActiveOfflineEntity(entity))) return null;
-  const stored = await readActiveOfflineEntityItems<any>(entity);
-  if (!stored.length) return null;
+  if (userId === undefined ? !await hasActiveOfflineEntity(entity) : !await readOfflineDatasetMeta(String(userId), entity)) return null;
+  const stored = userId === undefined
+    ? await readActiveOfflineEntityItems<any>(entity)
+    : await readOfflineEntityItems<any>(String(userId), entity);
+  if (!stored.length && userId === undefined) return null;
   const search = (params.search || '').trim().toLocaleLowerCase('ru');
   const all = stored.filter((item) => {
     const counterpartyGuid = item.counterpartyGuid ?? item.counterparty?.guid;
@@ -1011,16 +1030,17 @@ export async function searchClientOrderDeliveryAddresses(params?: {
   limit?: number;
   offset?: number;
   includeInactive?: boolean;
-}) {
+}, expectedUserId?: number, fresh = false) {
   const input = params || {};
   return getReferenceSelector(
     () => getPagedSelector<ClientOrderDeliveryAddressOption>(
-      API_ENDPOINTS.CLIENT_ORDERS.DELIVERY_ADDRESSES, input, 'Не удалось загрузить адреса доставки'
+      API_ENDPOINTS.CLIENT_ORDERS.DELIVERY_ADDRESSES, input, 'Не удалось загрузить адреса доставки', expectedUserId, fresh,
     ),
     () => getOfflineSelector<ClientOrderDeliveryAddressOption>('delivery-addresses', input, (item) => ({
       ...item,
       counterpartyGuid: item.counterparty?.guid ?? item.counterpartyGuid ?? null,
-    }))
+      ...(expectedUserId === undefined ? {} : { canManage: false }),
+    }), expectedUserId),
   );
 }
 

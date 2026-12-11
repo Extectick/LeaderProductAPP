@@ -6,6 +6,7 @@ import { OfflineSyncError, offlineSyncErrorMessage } from './offlineSyncError';
 import { fetchOfflineChanges, fetchOfflineManifest, fetchOfflineSnapshot, type OfflineManifestEntry } from './offlineOrdersApi';
 import {
   abortOfflineEntitySnapshot,
+  applyConfirmedOfflineDeliveryAddress,
   applyOfflineChanges,
   appendOfflineEntitySnapshot,
   beginOfflineEntitySnapshot,
@@ -21,7 +22,8 @@ import {
 const PAGE_SIZE = 1000;
 const THROTTLE_MS = 2 * 60_000;
 const pendingByUser = new Map<string, Promise<boolean>>();
-registerAppReloadBlocker(() => pendingByUser.size ? 'Дождитесь завершения загрузки данных' : null);
+const pendingAddressesByUser = new Map<string, Promise<boolean>>();
+registerAppReloadBlocker(() => pendingByUser.size || pendingAddressesByUser.size ? 'Дождитесь завершения загрузки данных' : null);
 const lastCheckedAtByUser = new Map<string, number>();
 export type OfflineSyncTransfer = {
   entity: 'catalog' | OfflineEntity | null;
@@ -48,7 +50,7 @@ function report(userId: string, status: OfflineSyncProgress) {
   });
 }
 
-async function fullSync(userId: string, remote: OfflineManifestEntry, progress: EntityProgress) {
+async function fullSync(userId: string, remote: OfflineManifestEntry, progress: EntityProgress, expectedUserId?: number) {
   progress(0, { itemsLoaded: 0, itemsTotal: remote.itemCount });
   const stagingUserId = await beginOfflineEntitySnapshot(userId, remote.entity);
   if (!stagingUserId) return false;
@@ -57,7 +59,10 @@ async function fullSync(userId: string, remote: OfflineManifestEntry, progress: 
   const seen = new Set<string>();
   try {
     do {
-      const page = await fetchOfflineSnapshot(remote.entity, { cursor, limit: PAGE_SIZE });
+      const params: { cursor: string | null; limit: number } = { cursor, limit: PAGE_SIZE };
+      const page = expectedUserId === undefined
+        ? await fetchOfflineSnapshot(remote.entity, params)
+        : await fetchOfflineSnapshot(remote.entity, params, expectedUserId);
       if (
         page.epoch !== remote.epoch
         || page.schemaVersion !== remote.schemaVersion
@@ -96,18 +101,21 @@ async function fullSync(userId: string, remote: OfflineManifestEntry, progress: 
   }
 }
 
-async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevision: string, progress: EntityProgress) {
+async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevision: string, progress: EntityProgress, expectedUserId?: number) {
   let revision = fromRevision;
   let hasMore = true;
   let itemsLoaded = 0;
   progress(0, { itemsLoaded, itemsTotal: null });
   while (hasMore) {
-    const page = await fetchOfflineChanges(remote.entity, {
+    const params = {
       afterRevision: revision,
       untilRevision: remote.revision,
       epoch: remote.epoch,
       limit: PAGE_SIZE,
-    });
+    };
+    const page = expectedUserId === undefined
+      ? await fetchOfflineChanges(remote.entity, params)
+      : await fetchOfflineChanges(remote.entity, params, expectedUserId);
     if (page.epoch !== remote.epoch || page.schemaVersion !== remote.schemaVersion) {
       throw new Error(`Набор ${remote.entity} изменился во время загрузки`);
     }
@@ -136,7 +144,7 @@ async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevis
   return true;
 }
 
-async function syncEntity(userId: string, remote: OfflineManifestEntry, progress: EntityProgress, start: (updating: boolean) => void) {
+async function syncEntity(userId: string, remote: OfflineManifestEntry, progress: EntityProgress, start: (updating: boolean) => void, expectedUserId?: number) {
   const local = await readOfflineDatasetMeta(userId, remote.entity);
   const requiresFull = !local
     || local.epoch !== remote.epoch
@@ -146,14 +154,14 @@ async function syncEntity(userId: string, remote: OfflineManifestEntry, progress
     || (local.revision === remote.revision && local.itemCount !== remote.itemCount);
   if (requiresFull) {
     start(!!local);
-    return fullSync(userId, remote, progress);
+    return fullSync(userId, remote, progress, expectedUserId);
   }
   if (BigInt(local.revision) < BigInt(remote.revision)) {
     start(true);
     try {
-      return await deltaSync(userId, remote, local.revision, progress);
+      return await deltaSync(userId, remote, local.revision, progress, expectedUserId);
     } catch (error) {
-      if ((error as { status?: number })?.status === 409) return fullSync(userId, remote, progress);
+      if ((error as { status?: number })?.status === 409) return fullSync(userId, remote, progress, expectedUserId);
       throw error;
     }
   }
@@ -234,7 +242,10 @@ export function syncOfflineOrderData(userId: string, options: { force?: boolean;
   const existing = pendingByUser.get(userId);
   if (existing) return existing;
   report(userId, initialProgress());
-  const pending = perform(userId, options.force === true)
+  const activeAddressSync = pendingAddressesByUser.get(userId);
+  const pending = (activeAddressSync
+    ? activeAddressSync.then(() => perform(userId, options.force === true))
+    : perform(userId, options.force === true))
     .then((result) => {
       if (result) report(userId, { progress: 1, error: null,
         transfer: { entity: null, updating: false, completed: OFFLINE_ENTITIES.length + 1, total: OFFLINE_ENTITIES.length + 1 } });
@@ -257,6 +268,38 @@ export function syncOfflineOrderData(userId: string, options: { force?: boolean;
 
 export function scheduleOfflineOrderDataSync(userId: string) {
   void syncOfflineOrderData(userId, { silent: true });
+}
+
+export function syncOfflineDeliveryAddresses(
+  userId: string,
+  confirmed?: Parameters<typeof applyConfirmedOfflineDeliveryAddress>[1],
+) {
+  const expectedUserId = Number(userId);
+  if (Platform.OS === 'web' || !Number.isSafeInteger(expectedUserId) || expectedUserId <= 0) return Promise.resolve(false);
+  // Serialize the dataset with normal sync. Read the manifest after older
+  // downloads finish so a completion never applies an earlier address snapshot.
+  const pending = Promise.all([pendingByUser.get(userId), pendingAddressesByUser.get(userId)])
+    .then(async () => {
+      if (confirmed) {
+        await applyConfirmedOfflineDeliveryAddress(userId, confirmed).catch(error => {
+          reportOfflineSyncFailure(error, { stage: 'offline.entity', entity: 'delivery-addresses' });
+        });
+      }
+      const manifest = await fetchOfflineManifest(expectedUserId);
+      const remote = manifest.entities.find(entry => entry.entity === 'delivery-addresses');
+      if (!manifest.enabled || !remote || (remote.revision === '0' && !remote.lastSourceUpdateAt && !remote.lastFullReconcileAt)) return false;
+      return syncEntity(userId, remote, () => {}, () => {}, expectedUserId);
+    })
+    .catch(error => {
+      reportOfflineSyncFailure(error, { stage: 'offline.entity', entity: 'delivery-addresses' });
+      resetOfflineOrderSyncThrottle(userId);
+      return false;
+    })
+    .finally(() => {
+      if (pendingAddressesByUser.get(userId) === pending) pendingAddressesByUser.delete(userId);
+    });
+  pendingAddressesByUser.set(userId, pending);
+  return pending;
 }
 
 export function isOfflineOrderDataSyncing(userId: string) {

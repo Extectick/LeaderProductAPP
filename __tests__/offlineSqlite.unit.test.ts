@@ -40,6 +40,27 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+it('projects a confirmed address change without overwriting another account, customer or offline revision', async () => {
+  const directoryMeta = meta('delivery-addresses', '12');
+  const existing = { guid: 'old', addressId: 'stable', version: 3, counterparty: { guid: 'c1' } };
+  const differentCustomer = { ...existing, counterparty: { guid: 'c2' } };
+  await offline.replaceOfflineEntity('u1', directoryMeta, [existing, differentCustomer]);
+  await offline.replaceOfflineEntity('u2', directoryMeta, [existing]);
+  const confirmed = { guid: 'new', addressId: 'stable', version: 4, latitude: 55.03, longitude: 82.92 };
+  await offline.applyConfirmedOfflineDeliveryAddress('u1', { counterpartyGuid: 'c1', previousId: 'stable', address: confirmed });
+  expect(await offline.readOfflineEntityItems('u1', 'delivery-addresses')).toEqual([
+    { ...confirmed, counterpartyGuid: 'c1', canManage: false }, differentCustomer,
+  ]);
+  expect(await offline.readOfflineEntityItems('u2', 'delivery-addresses')).toEqual([existing]);
+  expect(await offline.readOfflineDatasetMeta('u1', 'delivery-addresses')).toMatchObject({ revision: '12' });
+
+  await offline.applyConfirmedOfflineDeliveryAddress('u1', { counterpartyGuid: 'c1', previousId: 'old', address: existing });
+  expect(await offline.readOfflineEntityItems('u1', 'delivery-addresses')).toHaveLength(2);
+  await offline.applyConfirmedOfflineDeliveryAddress('u1', { counterpartyGuid: 'c1', previousId: 'stable' });
+  expect(await offline.readOfflineEntityItems('u1', 'delivery-addresses')).toEqual([differentCustomer]);
+  expect(await offline.readOfflineDatasetMeta('u1', 'delivery-addresses')).toMatchObject({ revision: '12' });
+});
+
 it('reproduces SQLite locking with unqueued Expo-style exclusive transactions', async () => {
   let release!: () => void;
   let started!: () => void;

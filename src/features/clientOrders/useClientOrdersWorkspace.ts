@@ -3688,6 +3688,15 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setSelections((prev) => ({ ...prev, deliveryAddress }));
   }, [patchDraft]);
 
+  const refreshSelectedDeliveryAddress = React.useCallback((address: ClientOrderDeliveryAddressOption | null) => {
+    if ((address?.guid || '') !== draft.deliveryAddressGuid) {
+      setDeliveryAddress(address);
+      return;
+    }
+    deliveryAddressManualVersionRef.current += 1;
+    setSelections(previous => ({ ...previous, deliveryAddress: address }));
+  }, [draft.deliveryAddressGuid, setDeliveryAddress]);
+
   const refreshItemPricing = React.useCallback(async (item: DraftItem, priceType: ClientOrderPriceTypeOption | null) => {
     if (!draft.counterpartyGuid) return;
     try {
@@ -4461,6 +4470,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setContract,
     setWarehouse,
     setDeliveryAddress,
+    refreshSelectedDeliveryAddress,
     setItemPatch,
     setItemMetadataPatches,
     enrichItemMetadata,

@@ -1,6 +1,6 @@
 import { apiClient } from '../utils/apiClient';
 import { getClientOrderDefaults, searchClientOrderDeliveryAddresses } from '../utils/clientOrdersService';
-import { readActiveOfflineEntityItems } from '../src/features/clientOrders/offline/offlineOrdersDatabase';
+import { readActiveOfflineEntityItems, readOfflineDatasetMeta, readOfflineEntityItems } from '../src/features/clientOrders/offline/offlineOrdersDatabase';
 import { setServerReachable, setServerUnavailable } from '../src/shared/network/serverStatus';
 
 jest.mock('../utils/apiClient', () => ({ apiClient: jest.fn() }));
@@ -9,6 +9,7 @@ jest.mock('@/src/features/productCatalog', () => ({
 }));
 jest.mock('@/src/features/clientOrders/offline/offlineOrdersDatabase', () => ({
   hasActiveOfflineEntity: jest.fn(async () => true), readActiveOfflineEntityItems: jest.fn(),
+  readOfflineDatasetMeta: jest.fn(), readOfflineEntityItems: jest.fn(),
 }));
 const addresses = [
   { guid: 'partner:one', counterparty: { guid: 'c1' }, fullAddress: 'Омск, Мира 1', comment: 'С 10 до 18', kindName: 'Адрес доставки 1', isDefault: false },
@@ -43,6 +44,18 @@ test('offline search and defaults select only this counterparty addresses', asyn
   const defaults = await getClientOrderDefaults({ counterpartyGuid: 'c1', organizationGuid: 'org' });
   expect(defaults.deliveryAddress).toMatchObject({ guid: 'partner:two', comment: 'Вход со двора' });
   expect(apiClient).not.toHaveBeenCalled();
+});
+
+test('a scoped picker keeps coordinates only from the expected account and never enables remote editing offline', async () => {
+  jest.mocked(readOfflineDatasetMeta).mockResolvedValue({ entity: 'delivery-addresses' } as any);
+  jest.mocked(readOfflineEntityItems).mockResolvedValue([
+    { ...addresses[0], addressId: 'stable', latitude: 55.13, longitude: 73.34, canManage: true },
+  ]);
+  const found = await searchClientOrderDeliveryAddresses({ counterpartyGuid: 'c1' }, 42);
+  expect(found.items[0]).toMatchObject({ addressId: 'stable', latitude: 55.13, longitude: 73.34, canManage: false });
+  expect(readOfflineDatasetMeta).toHaveBeenCalledWith('42', 'delivery-addresses');
+  expect(readOfflineEntityItems).toHaveBeenCalledWith('42', 'delivery-addresses');
+  expect(readActiveOfflineEntityItems).not.toHaveBeenCalled();
 });
 
 test('empty data on the phone never prevents an online address request', async () => {

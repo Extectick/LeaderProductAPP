@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { getCatalogDatabase } from '@/src/features/productCatalog/data/catalogDatabase';
 import { withSQLiteWriteTransaction } from '@/src/shared/storage/sqliteWriteQueue';
+import type { ClientOrderDeliveryAddressOption } from '@/utils/clientOrdersService';
 
 export const OFFLINE_ENTITIES = [
   'organizations',
@@ -306,6 +307,40 @@ export async function applyOfflineChanges(
     await setMeta(tx, userId, { ...meta, itemCount: number(row?.count), lastSyncedAt: new Date().toISOString() });
   });
   return true;
+}
+
+export async function applyConfirmedOfflineDeliveryAddress(userId: string, change: {
+  counterpartyGuid: string;
+  previousId?: string;
+  address?: ClientOrderDeliveryAddressOption;
+}) {
+  const db = await getCatalogDatabase();
+  if (!db) return;
+  const entity = 'delivery-addresses';
+  await withSQLiteWriteTransaction(db, async tx => {
+    if (!await tx.getFirstAsync('SELECT 1 FROM offline_dataset_meta WHERE user_id = ? AND entity = ?', userId, entity)) return;
+    const rows = await tx.getAllAsync<{ item_key: string; payload_json: string }>(`
+      SELECT item_key, payload_json FROM offline_entities
+      WHERE user_id = ? AND entity = ?
+        AND COALESCE(json_extract(payload_json, '$.counterparty.guid'), json_extract(payload_json, '$.counterpartyGuid')) = ?
+        AND (
+          json_extract(payload_json, '$.guid') IN (?, ?)
+          OR json_extract(payload_json, '$.addressId') IN (?, ?)
+        )
+    `, userId, entity, change.counterpartyGuid, change.previousId ?? '', change.address?.guid ?? '',
+    change.previousId ?? '', change.address?.addressId ?? '');
+    if (change.address && rows.some(row => {
+      const stored = JSON.parse(row.payload_json) as ClientOrderDeliveryAddressOption;
+      return (stored.version ?? 0) > (change.address?.version ?? 0);
+    })) return;
+    for (const row of rows) await deleteEntityItem(tx, userId, entity, row.item_key);
+    if (change.address) {
+      await upsertEntityItem(tx, userId, entity, {
+        ...change.address, counterpartyGuid: change.counterpartyGuid, canManage: false,
+      });
+    }
+    // The normal offline feed still owns dataset revision and coverage.
+  });
 }
 
 export async function refreshOfflineDatasetMeta(userId: string, meta: OfflineDatasetMeta) {
