@@ -173,6 +173,7 @@ export function DeliveryAddressEditor({ userId, counterpartyGuid, existing, onli
             accessibilityLabel="Поиск адреса"
             clearAccessibilityLabel="Очистить поиск адреса"
             placeholder="Город, улица, дом"
+            maxLength={150}
             value={form.query}
             editable={!blocked}
             loading={searching}
@@ -269,7 +270,7 @@ export function DeliveryAddressEditor({ userId, counterpartyGuid, existing, onli
             value={form.address.comment}
             editable={!blocked}
             multiline
-            maxLength={500}
+            maxLength={1600}
             onChangeText={comment => {
               setDirty(true);
               setForm(previous => ({ ...previous, address: { ...previous.address, comment } }));

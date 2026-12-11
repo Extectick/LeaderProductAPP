@@ -59,6 +59,7 @@ export function sameDeliveryAddress(
 }
 
 export function deliveryLocationChanged(before: ClientOrderDeliveryAddressOption, after: ClientOrderDeliveryAddressOption) {
+  if (before.locationVersion != null && after.locationVersion != null && before.locationVersion !== after.locationVersion) return true;
   const normalize = (address: ClientOrderDeliveryAddressOption) => deliveryAddressLabel(address).toLocaleLowerCase('ru').replace(/\s+/g, ' ');
   if (normalize(before) !== normalize(after)) return true;
   const a = addressPoint(before);

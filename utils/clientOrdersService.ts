@@ -186,6 +186,7 @@ export type ClientOrderDeliveryAddressOption = {
   guid?: string | null;
   addressId?: string | null;
   version?: number | null;
+  locationVersion?: number | null;
   latitude?: number | null;
   longitude?: number | null;
   canManage?: boolean;

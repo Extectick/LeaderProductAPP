@@ -41,6 +41,7 @@ it('compares physical locations separately from comments and compatible IDs', ()
   expect(deliveryLocationChanged(oldAddress, updated)).toBe(false);
   expect(deliveryLocationChanged(updated, { ...updated, latitude: 55.15 })).toBe(true);
   expect(deliveryLocationChanged(updated, { ...updated, fullAddress: 'Другой дом' })).toBe(true);
+  expect(deliveryLocationChanged({ ...updated, locationVersion: 4 }, { ...updated, locationVersion: 5 })).toBe(true);
   expect(deliveryLocationChanged({ ...updated, latitude: null, longitude: null }, updated)).toBe(false);
   expect(addressPoint({ latitude: 55, longitude: 181 })).toBeNull();
 });
