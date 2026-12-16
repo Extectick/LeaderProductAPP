@@ -21,11 +21,14 @@ test('unknown values remain unknown in presentation and newly added drafts', () 
   expect(validation.itemMessages[line.key]).toContain('Цена не получена. Укажите цену в строке заказа.');
 });
 
-test('snapshot prices/stock carry a check time and never look like live confirmed values', () => {
+test('snapshot values show the number without a prefix and retain their freshness in the hint', () => {
   const snapshot: ClientOrderProduct = {...product, freshness: {...product.freshness!, stale: false,
     commercialPending: false, priceStatus: 'snapshot', stockStatus: 'snapshot', commercialCheckedAt: '2026-11-17T10:00:00Z'}};
-  expect(productMetricFreshness(snapshot, 'price', 'Цена', '100 ₽').value).toBe('≈ 100 ₽');
-  expect(productMetricFreshness(snapshot, 'stock', 'Остаток', '0 шт').value).toBe('≈ 0 шт');
+  expect(productMetricFreshness(snapshot, 'price', 'Цена', '100 ₽')).toMatchObject({
+    title: expect.stringContaining('последние известные данные на'), value: '100 ₽',
+  });
+  expect(productMetricFreshness(snapshot, 'stock', 'Остаток', '0 шт').value).toBe('0 шт');
+  expect(productMetricFreshness(snapshot, 'cost', 'Себестоимость', '80 ₽').value).toBe('80 ₽');
   expect(productFreshnessLabel(snapshot)).toContain('Данные на');
   expect(productMetricFreshness({...product, freshness: undefined}, 'price', 'Цена', '100 ₽')).toEqual({title: 'Цена', value: '100 ₽'});
 });

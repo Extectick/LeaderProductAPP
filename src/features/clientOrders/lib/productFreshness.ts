@@ -37,7 +37,7 @@ export function productMetricFreshness(product: ClientOrderProduct, kind: 'price
     : kind === 'stock' ? freshness.stockCheckedAt : freshness.receiptPriceCheckedAt);
   return {
     title: `${title}: последние известные данные${at ? ` на ${at}` : ''}${freshness.stale || status === 'stale' ? ', требуется обновление' : ''}`,
-    value: `≈ ${value}`,
+    value,
   };
 }
 
