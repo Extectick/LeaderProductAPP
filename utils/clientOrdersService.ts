@@ -1,5 +1,12 @@
+import { loadWithProductPreview } from './productSearchPreview';
+import { createProductValueCache } from './productValueCache';
+import { createProductBatchQueue } from './productBatchQueue';
+import {hydrateOfflineAgreementSuggestions, sanitizeAgreementSuggestions} from '@/src/features/clientOrders/lib/agreementSuggestions';
+import {offlineSourceDefaultsPayload, selectOfflineSourceDefaults} from '@/src/features/clientOrders/offline/offlineSourceDefaults';
 import {refreshPendingSnapshot} from './refreshPendingSnapshot';
+import {isOfflineReferenceSelectable} from '@/src/features/clientOrders/offline/offlineReferenceSelection';
 import { API_ENDPOINTS } from './apiEndpoints';
+import type { ClientOrderDeliveryFilter } from '@/src/features/clientOrders/clientOrdersShared';
 import { apiClient } from './apiClient';
 import type { OrderGeoEventInput } from './orderGeo';
 import type { OrderReconciliationInput } from '@/src/features/clientOrders/lib/deviceDraftRecovery';
@@ -10,6 +17,7 @@ import { getServerStatus } from '@/src/shared/network/serverStatus';
 import { refreshPendingProductSearch } from './clientOrdersProductSearchRefresh';
 import {
   hasActiveOfflineEntity,
+  readOfflineCustomerPage,
   readActiveOfflineEntityItems,
   readOfflineDatasetMeta,
   readOfflineEntityItems,
@@ -25,13 +33,20 @@ export type ClientOrderReadState = {
   stale: boolean;
   refreshPending: boolean;
   verificationRequired: boolean;
+  /** Committed reference coverage does not verify dynamic shipment/debt restrictions. */
+  referencesComplete?: boolean;
+  defaultsComplete?: boolean;
+  deliveryKnown?: boolean;
+  defaultsReason?: string | null;
+  defaultsCheckedAt?: string | null;
+  referenceRevision?: string | null;
 };
 
 export type PaginationMeta = {
-  refreshPaused?: boolean;
   readState?: ClientOrderReadState;
   pending?: boolean;
   incomplete?: boolean;
+  refreshPaused?: boolean;
   verificationIncomplete?: boolean;
   localTotal?: number;
   total?: number;
@@ -40,9 +55,11 @@ export type PaginationMeta = {
   offset?: number;
   hasMore?: boolean;
   nextOffset?: number;
+  nextCursor?: string;
+  paginationMode?: 'cursor';
   totalIsEstimate?: boolean;
-  accessDenied?: boolean;
   accessStatus?: 401 | 403;
+  accessDenied?: boolean;
   statusCounts?: Record<string, number>;
   liveSource?: {
     status: string;
@@ -53,9 +70,9 @@ export type PaginationMeta = {
 export type PagedResult<T> = {
   items: T[];
   meta: PaginationMeta;
-  localOffline?: true;
   canManage?: boolean;
   canAdd?: boolean;
+  localOffline?: boolean;
 };
 
 export type ClientOrdersTodaySummary = {
@@ -425,6 +442,8 @@ export type ClientOrder = {
   paymentForm?: string | null;
   deliveryMethod?: string | null;
   totalAmount?: number | null;
+  /** The API verified this price filter even if the matching line is absent from a summary. */
+  matchedPriceTypeGuid?: string;
   profit?: number | null;
   profitAvailable?: boolean;
   profitFreshness?: {source: 'order-list' | 'profit-snapshot'; status: 'snapshot' | 'stale' | 'unknown'; checkedAt: string | null; refreshPending: boolean};
@@ -612,9 +631,9 @@ function mapPagedResponse<T>(res: { ok: boolean; data?: { items?: T[]; canManage
   const data = Array.isArray(res.data) ? res.data : res.data.items;
   return {
     items: Array.isArray(data) ? data : [],
+    meta: { ...(!Array.isArray(res.data) ? {readState: (res.data as any).readState, pending: (res.data as any).pending, incomplete: (res.data as any).incomplete} : {}), ...res.meta },
     ...(!Array.isArray(res.data) && typeof res.data.canManage === 'boolean' ? { canManage: res.data.canManage } : {}),
     ...(!Array.isArray(res.data) && typeof res.data.canAdd === 'boolean' ? { canAdd: res.data.canAdd } : {}),
-    meta: { ...(!Array.isArray(res.data) ? {readState: (res.data as any).readState, pending: (res.data as any).pending, incomplete: (res.data as any).incomplete} : {}), ...res.meta },
   };
 }
 
@@ -642,13 +661,20 @@ function normalizeClientOrderPage(result: PagedResult<ClientOrder>): PagedResult
   };
 }
 
-export async function getClientOrders(params?: {
+export type ClientOrdersListParams = {
   limit?: number;
   offset?: number;
+  sortBy?: 'shipmentDate' | 'shipmentDateAsc';
+  workingPeriod?: boolean;
+  pageMode?: 'cursor';
+  cursor?: string;
+  waitForVerified?: boolean;
+  fresh?: boolean;
   status?: string;
   statuses?: string[];
   syncState?: string;
   search?: string;
+  searchMode?: 'number';
   counterpartyGuid?: string;
   organizationGuid?: string;
   warehouseGuid?: string;
@@ -657,25 +683,59 @@ export async function getClientOrders(params?: {
   amountMax?: string;
   deliveryDateFrom?: string;
   deliveryDateTo?: string;
+  deliveryMethod?: ClientOrderDeliveryFilter;
   updatedFrom?: string;
   updatedTo?: string;
   itemsMin?: string;
   itemsMax?: string;
   hasNumber1c?: string;
   onlyProblems?: boolean;
-}, options: ClientOrdersReadOptions = {}) {
+};
+
+export async function getClientOrders(params?: ClientOrdersListParams, options: ClientOrdersReadOptions & { timeoutMs?: number; networkRetryCount?: number } = {}) {
   const query = buildQuery(params || {});
   const path = query ? `${API_ENDPOINTS.CLIENT_ORDERS.LIST}?${query}` : API_ENDPOINTS.CLIENT_ORDERS.LIST;
   const load = async () => {
     assertSearchNotAborted(options.signal);
+    const startedAt = Date.now();
     const res = await apiClient<void, { items: ClientOrder[] }>(path, {
       timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
       ...options,
     });
     assertSearchNotAborted(options.signal);
+    if (!res.ok) {
+      const code = res.backendErrorCode || res.errorCode;
+      const fallback = [502, 503, 504].includes(res.status)
+        ? 'Сервер временно недоступен.' : 'Не удалось загрузить заказы клиентов.';
+      const message = res.status >= 500 && code !== 'ONEC_UNAVAILABLE'
+        ? fallback : toUserErrorMessage({ code, status: res.status, message: res.message }, fallback);
+      throw Object.assign(new Error(message), {
+        status: res.status, code,  retryAfterMs: res.retryAfterMs,
+         durationMs: Date.now() - startedAt,
+      });
+    }
     return normalizeClientOrderPage(mapPagedResponse(res, 'Не удалось загрузить заказы клиентов'));
   };
   return options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load);
+}
+
+export async function getClientOrderShipmentDays(params: ClientOrdersListParams, options: ClientOrdersReadOptions = {}) {
+  const query = buildQuery(params);
+  const path = query ? `${API_ENDPOINTS.CLIENT_ORDERS.SHIPMENT_DAYS}?${query}` : API_ENDPOINTS.CLIENT_ORDERS.SHIPMENT_DAYS;
+  assertSearchNotAborted(options.signal);
+  const result = await apiClient<void, { days: string[] }>(path, { timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS, ...options });
+  assertSearchNotAborted(options.signal);
+  if (!result.ok || !Array.isArray(result.data?.days)) {
+    throw Object.assign(new Error(result.message || 'Не удалось загрузить даты отгрузки.'), { status: result.status });
+  }
+  return { days: result.data.days, candidatesOnly: (result.meta as { candidatesOnly?: boolean } | undefined)?.candidatesOnly === true };
+}
+
+export async function getClientOrdersDiagnostic(id: string, expectedUserId: number, signal: AbortSignal) {
+  const res = await apiClient<void, { report: string }>(API_ENDPOINTS.CLIENT_ORDERS.DIAGNOSTIC(id), {
+    expectedUserId, signal, passive: true, timeoutMs: 5_000, networkRetryCount: 0,
+  });
+  return res.ok && typeof res.data?.report === 'string' ? res.data.report.slice(0, 16_000) : null;
 }
 
 export async function getClientOrdersTodaySummary(options: { force?: boolean } & ClientOrdersReadOptions = {}) {
@@ -721,26 +781,6 @@ export async function getClientOrder(guid: string, options: {baseKey?: string; e
   return options.baseKey!==undefined||options.signal||options.expectedUserId!==undefined?load():dedupeRead(`GET ${path}`,load);
 }
 
-/** Partial canonical server state, not an editable document or a new receipt. */
-export type ClientOrderState = Pick<ClientOrder, 'guid' | 'appGuid' | 'clientOrderId' | 'clientRevision'
-  | 'revision' | 'source' | 'status' | 'syncState' | 'number1c' | 'date1c' | 'isPostedIn1c'
-  | 'hasRealization' | 'deliveryDate' | 'totalAmount' | 'itemsCount' | 'lastExportError' | 'last1cError'
-  | 'cancelRequestedAt' | 'queuedAt' | 'sentTo1cAt' | 'createdAt' | 'updatedAt' | 'createdByUser' | 'acceptedClientOperation'> & {
-    reconciliationInput?: OrderReconciliationInput | null;
-  };
-
-export async function getClientOrderStates(identifiers: string[], userId: string, proofClientOrderIds: string[] = [], reconciliationClientOrderIds: string[] = []): Promise<ClientOrderState[]> {
-  const ids = [...new Set(identifiers.filter(Boolean))].slice(0, 50);
-  if (!ids.length) return [];
-  const res = await apiClient<{ identifiers: string[]; proofClientOrderIds: string[]; reconciliationClientOrderIds?: string[] }, { items: ClientOrderState[] }>('/api/client-orders/states', {
-    method: 'POST', body: { identifiers: ids, proofClientOrderIds: proofClientOrderIds.filter(id => ids.includes(id)).slice(0, 50),
-      ...(reconciliationClientOrderIds.length ? { reconciliationClientOrderIds: reconciliationClientOrderIds.filter(id => ids.includes(id)).slice(0, 50) } : {}) },
-    expectedUserId: userId, timeoutMs: 15_000,
-  });
-  if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось проверить состояние заказов', res.message));
-  return res.data.items;
-}
-
 export async function getClientOrderInvoices(guid: string, options: ClientOrdersReadOptions = {}) {
   const path = API_ENDPOINTS.CLIENT_ORDERS.INVOICES(guid);
   const res = await apiClient<void, { items?: ClientOrderInvoice[] } | ClientOrderInvoice[]>(path, options);
@@ -757,7 +797,7 @@ export type ClientOrderInvoiceStatus = {
 
 const PRODUCT_BATCH_VALUE_TTL_MS = 15_000;
 const PRODUCT_BATCH_VALUE_CACHE_MAX = 1_500;
-const productBatchValueCache = new Map<string, { item: ClientOrderProduct; cachedAt: number }>();
+const productBatchValueCache = createProductValueCache<ClientOrderProduct>(PRODUCT_BATCH_VALUE_CACHE_MAX, PRODUCT_BATCH_VALUE_TTL_MS);
 
 export async function getClientOrderInvoiceStatuses(identifiers: string[], options: ClientOrdersReadOptions = {}) {
   const uniqueIdentifiers = Array.from(new Set(
@@ -784,8 +824,14 @@ export async function requestClientOrderInvoice(guid: string) {
     body: {},
   });
   if (!res.ok || !res.data) throwApiError('Не удалось запросить счёт', res);
+  // A successful HTTP response can still mean that 1C rejected generation
+  // (for example, the order has no posted realization yet). Reject before
+  // either screen records a pending request that the worker cannot complete.
+  if (res.data.requested === false) {
+    throw new Error(res.data.message?.trim() || 'Счёт пока нельзя сформировать. Проверьте готовность реализации в 1С.');
+  }
   return {
-    requested: res.data.requested !== false,
+    requested: true,
     message: res.data.message ?? null,
     items: Array.isArray(res.data.items) ? res.data.items : [],
   };
@@ -813,47 +859,57 @@ export async function getClientOrdersReferenceData(counterpartyGuid?: string) {
   return res.data;
 }
 
+const defaultsReads = createProductBatchQueue<ClientOrderDefaults>({ allowHandoff: true });
+// A radio outage can leave all HTTP slots busy until the timeout. SQLite
+// should stay usable immediately when the app switches to offline mode.
+const localDefaultsReads = createProductBatchQueue<ClientOrderDefaults>({ allowHandoff: true });
+
 export async function getClientOrderDefaults(params: {
   organizationGuid: string;
   counterpartyGuid: string;
 }, options: ClientOrdersReadOptions = {}) {
-  const query = buildQuery(params);
+  const { organizationGuid, counterpartyGuid } = params;
+  const query = buildQuery({ organizationGuid, counterpartyGuid });
   const path = `${API_ENDPOINTS.CLIENT_ORDERS.DEFAULTS}?${query}`;
-  const load = async () => {
-    assertSearchNotAborted(options.signal);
-    const res = !getServerStatus().isReachable
+  const { isReachable, lastChangedAt } = getServerStatus();
+  const load = async (signal?: AbortSignal) => {
+    assertSearchNotAborted(signal);
+    const res = !isReachable || !getServerStatus().isReachable
       ? { ok: false, status: 0, data: null, message: 'Данные контрагента для офлайна ещё не загружены' }
-      : await apiClient<void, ClientOrderDefaults>(path, { timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS, ...options });
-    assertSearchNotAborted(options.signal);
+      : await apiClient<void, ClientOrderDefaults>(path, { timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS, expectedUserId: options.expectedUserId, signal });
+    assertSearchNotAborted(signal);
     if ([401, 403].includes(Number(res.status))) throwApiError('Нет доступа к условиям заказа', res);
     if (!res.ok || !res.data) {
       const [organizations, counterparties, agreements, contracts, warehouses, addresses, priceTypes, orderOptions] = await Promise.all([
-        readActiveOfflineEntityItems<any>('organizations'),
-        readActiveOfflineEntityItems<any>('counterparties'),
-        readActiveOfflineEntityItems<any>('agreements'),
-        readActiveOfflineEntityItems<any>('contracts'),
-        readActiveOfflineEntityItems<any>('warehouses'),
-        readActiveOfflineEntityItems<any>('delivery-addresses'),
-        readActiveOfflineEntityItems<any>('price-types'),
-        readActiveOfflineEntityItems<any>('order-options'),
+        readActiveOfflineEntityItems<any>('organizations', options.expectedUserId, {itemKey: params.organizationGuid}),
+        readActiveOfflineEntityItems<any>('counterparties', options.expectedUserId, {itemKey: params.counterpartyGuid}),
+        readActiveOfflineEntityItems<any>('agreements', options.expectedUserId, {counterpartyGuid: params.counterpartyGuid}),
+        readActiveOfflineEntityItems<any>('contracts', options.expectedUserId, {counterpartyGuid: params.counterpartyGuid}),
+        readActiveOfflineEntityItems<any>('warehouses', options.expectedUserId),
+        readActiveOfflineEntityItems<any>('delivery-addresses', options.expectedUserId, {counterpartyGuid: params.counterpartyGuid}),
+        readActiveOfflineEntityItems<any>('price-types', options.expectedUserId),
+        readActiveOfflineEntityItems<any>('order-options', options.expectedUserId),
       ]);
-      assertSearchNotAborted(options.signal);
-      const organization = organizations.find((item) => item.guid === params.organizationGuid) ?? null;
-      const counterparty = counterparties.find((item) => item.guid === params.counterpartyGuid) ?? null;
-      const agreementRaw = agreements.find((item) =>
+      assertSearchNotAborted(signal);
+      const organization = organizations.find((item) => item.guid === params.organizationGuid && isOfflineReferenceSelectable('organizations', item)) ?? null;
+      const counterparty = counterparties.find((item) => item.guid === params.counterpartyGuid && isOfflineReferenceSelectable('counterparties', item)) ?? null;
+      const agreementRaw = agreements.find((item) => isOfflineReferenceSelectable('agreements', item) &&
         (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid
         && (item.organization?.guid ?? item.organizationGuid) === params.organizationGuid
       ) ?? null;
       const contractGuid = agreementRaw?.contract?.guid ?? agreementRaw?.contractGuid;
-      const contractRaw = contracts.find((item) => item.guid === contractGuid)
-        ?? contracts.find((item) =>
+      const permittedContracts = contracts.filter(item => isOfflineReferenceSelectable('contracts', item)
+        && (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid
+        && (item.organization?.guid ?? item.organizationGuid) === params.organizationGuid);
+      const contractRaw = permittedContracts.find((item) => item.guid === contractGuid)
+        ?? permittedContracts.find((item) =>
           (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid
           && (item.organization?.guid ?? item.organizationGuid) === params.organizationGuid
         ) ?? null;
       const warehouseGuid = agreementRaw?.warehouse?.guid ?? agreementRaw?.warehouseGuid;
       const priceTypeGuid = agreementRaw?.priceType?.guid ?? agreementRaw?.priceTypeGuid;
-      const warehouse = warehouses.find((item) => item.guid === warehouseGuid) ?? null;
-      const priceType = priceTypes.find((item) => item.guid === priceTypeGuid) ?? null;
+      const warehouse = warehouses.find((item) => item.guid === warehouseGuid && isOfflineReferenceSelectable('warehouses', item)) ?? null;
+      const priceType = priceTypes.find((item) => item.guid === priceTypeGuid && isOfflineReferenceSelectable('price-types', item)) ?? null;
       const deliveryAddress = addresses.find((item) =>
         (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid && item.isDefault
       ) ?? addresses.find((item) => (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid) ?? null;
@@ -863,11 +919,16 @@ export async function getClientOrderDefaults(params: {
       const deliveryMethods = orderOptions
         .filter((item) => item.kind === 'delivery-method')
         .map((item) => ({ code: item.code, name: item.name || item.code }));
-      if (counterparty) {
+      if (counterparty && organization) {
+        if (counterparty.sourceDefaults !== undefined) {
+          const selected = selectOfflineSourceDefaults(counterparty, params.organizationGuid, { agreements, contracts, warehouses, priceTypes, addresses });
+          return { ...selected, organization, counterparty: { ...counterparty, hasDebt: null, shipmentProhibited: null, debtReason: null, restrictionsKnown: false },
+            paymentForms, deliveryMethods, invoiceRequested: false, hasDebt: null, shipmentProhibited: null, debtReason: null, restrictionsKnown: false } as ClientOrderDefaults;
+        }
         const agreement = agreementRaw ? {
           ...agreementRaw,
-          counterpartyGuid: agreementRaw.counterparty?.guid ?? null,
-          organizationGuid: agreementRaw.organization?.guid ?? null,
+          counterpartyGuid: agreementRaw.counterparty?.guid ?? agreementRaw.counterpartyGuid ?? null,
+          organizationGuid: agreementRaw.organization?.guid ?? agreementRaw.organizationGuid ?? null,
           contractGuid: contractGuid ?? null,
           warehouseGuid: warehouseGuid ?? null,
           priceTypeGuid: priceTypeGuid ?? null,
@@ -904,7 +965,12 @@ export async function getClientOrderDefaults(params: {
     }
     return res.data;
   };
-  return options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load);
+  // Unknown accounts must never share reads. Separate local, online and
+  // reconnected sessions. A completed request never acts as a cache.
+  if (!Number.isSafeInteger(options.expectedUserId) || Number(options.expectedUserId) <= 0) return load(options.signal);
+  const key = JSON.stringify([options.expectedUserId, lastChangedAt, path]);
+  const read = isReachable ? defaultsReads : localDefaultsReads;
+  return read(key, load, options.signal);
 }
 
 export async function getClientOrderSettings(options?: { offlineOnly?: boolean } & ClientOrdersReadOptions): Promise<ClientOrderSettings> {
@@ -953,11 +1019,16 @@ export async function getClientOrderReferenceDetails(kind: ClientOrderReferenceK
   return res.data;
 }
 
+// A picker may have several observers (filters, document, background verification).
+// Share only identical in-flight reads in one account, never a settled snapshot.
+const selectorReads = createProductBatchQueue<PagedResult<unknown>>();
 async function getPagedSelector<T>(
   endpoint: string,
   params: Record<string, string | number | boolean | undefined | null>,
   fallbackMessage: string,
-  options: ClientOrdersReadOptions & { fresh?: boolean } = {}
+  options: ClientOrdersReadOptions = {},
+  fresh = false,
+  background = false,
 ) {
   const query = buildQuery(params);
   const path = query ? `${endpoint}?${query}` : endpoint;
@@ -967,25 +1038,29 @@ async function getPagedSelector<T>(
     const refreshPaused = state.source !== 'verified-snapshot' && !!(page.meta.pending || page.meta.incomplete);
     return { ...page, meta: { ...page.meta, pending: false, refreshPaused } };
   }
-  const load = async () => {
-    const res = await apiClient<void, { items: T[] }>(path, {
+  const transport = async (signal?: AbortSignal) => {
+    const res = await apiClient<void, { items: T[]; canManage?: boolean; canAdd?: boolean }>(path, {
       timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
-      ...(options.signal ? { signal: options.signal } : {}),
+      ...(signal ? { signal } : {}),
       ...(options.expectedUserId === undefined ? {} : {expectedUserId: options.expectedUserId}),
     });
     if (!res.ok || !res.data) throwApiError(fallbackMessage, res);
-    return pricePageAfterRefresh(mapPagedResponse(res, fallbackMessage));
+    return pricePageAfterRefresh(mapPagedResponse<T>(res, fallbackMessage));
   };
-  // A caller-owned cancellation must not cancel another picker's shared read.
-  const result = await (options.fresh || options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load));
-  if (result.meta.readState?.refreshPending && options.signal && options.onRefresh) {
+  const key = !fresh && (!options.signal || background || endpoint === API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS) && Number.isSafeInteger(options.expectedUserId) && Number(options.expectedUserId) > 0
+    ? JSON.stringify([options.expectedUserId, path]) : null;
+  const load = (lowPriority = background) => key
+    ? selectorReads(key, transport, options.signal, lowPriority) as Promise<PagedResult<T>>
+    : transport(options.signal);
+  const result = await (fresh || options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load));
+  if (endpoint !== API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS && result.meta.readState?.refreshPending && options.signal && options.onRefresh) {
     void refreshPendingSnapshot(result, value => !!value.meta.readState?.refreshPending,
       value => pricePageAfterRefresh({...value, meta: {...value.meta, readState: value.meta.readState ? {...value.meta.readState, refreshPending: false} : undefined}}),
-      async (): Promise<PagedResult<T>> => {
-        try {return await load();}
+      async () => {
+        try {return await load(true);}
         catch (error) {
-          const status = (error as {status?: number} | null)?.status;
-          if (status === 401 || status === 403) return {items: [], meta: {accessDenied: true, accessStatus: status}};
+          const status = (error as {status?: number})?.status;
+          if (status === 401 || status === 403) return {items: [], meta: {accessDenied: true, accessStatus: status}} satisfies PagedResult<T>;
           throw error;
         }
       }, options.onRefresh, options.signal);
@@ -1000,19 +1075,23 @@ function assertSearchNotAborted(signal?: AbortSignal) {
 async function getReferenceSelector<T>(
   loadOnline: () => Promise<PagedResult<T>>,
   loadOffline: () => Promise<PagedResult<T> | null>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  preferLocal = false,
 ): Promise<PagedResult<T>> {
   assertSearchNotAborted(signal);
+  let attemptedOffline = false;
   const readOffline = async () => {
     assertSearchNotAborted(signal);
+    if (attemptedOffline) return null;
+    attemptedOffline = true;
     try {
       const result = await loadOffline();
       assertSearchNotAborted(signal);
       return result;
     }
-    catch { assertSearchNotAborted(signal); return null; } // SQLite is a fallback, never a prerequisite for an API read.
+    catch { assertSearchNotAborted(signal); return null; }
   };
-  if (!getServerStatus().isReachable) {
+  if (preferLocal || !getServerStatus().isReachable) {
     const local = await readOffline();
     if (local) return local;
     // An earlier network failure is not proof that the device is still offline.
@@ -1040,21 +1119,34 @@ async function getOfflineSelector<T>(
   entity: OfflineEntity,
   params: { search?: string; limit?: number; offset?: number; organizationGuid?: string; counterpartyGuid?: string },
   mapper: (item: any) => T,
-  userId?: number,
+  expectedUserId?: number
 ) {
-  if (userId === undefined ? !await hasActiveOfflineEntity(entity) : !await readOfflineDatasetMeta(String(userId), entity)) return null;
-  const stored = userId === undefined
-    ? await readActiveOfflineEntityItems<any>(entity)
-    : await readOfflineEntityItems<any>(String(userId), entity);
-  if (!stored.length && userId === undefined) return null;
+  const scopedDelivery = entity === 'delivery-addresses' && expectedUserId !== undefined;
+  if (scopedDelivery) {
+    if (!await readOfflineDatasetMeta(String(expectedUserId), entity)) return null;
+  } else if (!(await (expectedUserId === undefined ? hasActiveOfflineEntity(entity) : hasActiveOfflineEntity(entity, expectedUserId)))) return null;
+  const scoped = params.counterpartyGuid && (entity === 'agreements' || entity === 'contracts' || entity === 'delivery-addresses');
+  const stored = await (scopedDelivery ? readOfflineEntityItems<any>(String(expectedUserId), entity)
+    : expectedUserId === undefined ? readActiveOfflineEntityItems<any>(entity)
+    : scoped ? readActiveOfflineEntityItems<any>(entity, expectedUserId, {counterpartyGuid: params.counterpartyGuid!})
+    : readActiveOfflineEntityItems<any>(entity, expectedUserId));
+  const customerReference = entity === 'agreements' || entity === 'contracts';
+  // A confirmed empty customer reference set can result from closure/revocation.
+  // Preserve the existing reconnection probe for other empty legacy datasets.
+  if (!stored.length && !customerReference && !scopedDelivery) return null;
+  const sourceCustomer = entity === 'agreements' && params.organizationGuid && params.counterpartyGuid
+    ? (await readActiveOfflineEntityItems<any>('counterparties', expectedUserId, {itemKey: params.counterpartyGuid})).find(row => row.guid === params.counterpartyGuid && row.isActive !== false) : null;
+  const mappedAgreement = sourceCustomer ? offlineSourceDefaultsPayload(sourceCustomer, params.organizationGuid!)?.agreementGuid : null;
   const search = (params.search || '').trim().toLocaleLowerCase('ru');
   const all = stored.filter((item) => {
+    if (!isOfflineReferenceSelectable(entity, item) || (customerReference && !params.counterpartyGuid)) return false;
     const counterpartyGuid = item.counterpartyGuid ?? item.counterparty?.guid;
     const organizationGuid = item.organizationGuid ?? item.organization?.guid;
-    if (params.counterpartyGuid && counterpartyGuid !== params.counterpartyGuid) return false;
-    if (params.organizationGuid && organizationGuid && organizationGuid !== params.organizationGuid) return false;
+    if (params.counterpartyGuid && counterpartyGuid !== params.counterpartyGuid
+      && !(entity === 'agreements' && !counterpartyGuid && item.guid === mappedAgreement)) return false;
+    if (params.organizationGuid && (customerReference || organizationGuid) && organizationGuid !== params.organizationGuid) return false;
     if (!search) return true;
-    return [item.guid, item.name, item.fullName, item.number, item.inn, item.code, item.fullAddress]
+    return [item.guid, item.name, item.fullName, item.number, item.inn, item.kpp, item.code, item.fullAddress]
       .some((value) => String(value || '').toLocaleLowerCase('ru').includes(search));
   });
   const offset = Math.max(0, params.offset || 0);
@@ -1076,18 +1168,44 @@ export async function searchClientOrderCounterparties(params?: {
   managerOnly?: boolean;
   organizationGuid?: string;
   debtStatus?: ClientOrderDebtStatus;
+  preferLocal?: boolean;
 }, options: ClientOrdersReadOptions = {}) {
-  const input = params || {};
+  const { preferLocal, ...input } = params || {};
+  const { expectedUserId } = options;
+  const search = input.search?.trim() || '';
+  const coordinateSearch = /^[+-]?\d{1,2}[.,]\d+\s*[,;\s]\s*[+-]?\d{1,3}[.,]\d+$/.test(search);
+  // The offline catalog contains only the current manager's counterparties.
+  const localFirst = preferLocal === true && input.managerOnly === true
+    && expectedUserId !== undefined && Number.isSafeInteger(expectedUserId) && expectedUserId > 0
+    && !input.includeInactive && (!input.debtStatus || input.debtStatus === 'all') && !coordinateSearch;
+  const offlineCustomer = (item: ClientOrderCounterpartyOption) => ({
+    ...item, hasDebt: null, shipmentProhibited: null, debtReason: null, restrictionsKnown: false,
+  });
   return getReferenceSelector(
     () => getPagedSelector<ClientOrderCounterpartyOption>(
       API_ENDPOINTS.CLIENT_ORDERS.COUNTERPARTIES,
       { ...input, debtStatus: input.debtStatus ?? 'all' },
       'Не удалось загрузить контрагентов', options
     ),
-    () => input.searchMode === 'addresses' || (input.debtStatus && input.debtStatus !== 'all') ? Promise.resolve(null)
-      : getOfflineSelector<ClientOrderCounterpartyOption>('counterparties', input, (item) => ({
-        ...item, hasDebt: null, shipmentProhibited: null, debtReason: null, restrictionsKnown: false,
-      })), options.signal
+    async () => {
+      if (input.debtStatus && input.debtStatus !== 'all') return null;
+      if (expectedUserId && expectedUserId > 0) {
+        if (localFirst && input.searchMode === 'addresses'
+          && !await hasActiveOfflineEntity('delivery-addresses', expectedUserId)) return null;
+        const offset = Math.max(0, input.offset || 0);
+        const limit = Math.max(1, input.limit || 25);
+        const page = await readOfflineCustomerPage<ClientOrderCounterpartyOption>(
+          expectedUserId, search, limit, offset, options.signal, input.organizationGuid,
+          ...(input.searchMode ? [input.searchMode] as const : [] as const));
+        if (!page || (localFirst && page.total === 0 && getServerStatus().isReachable)) return null;
+        const items = page.items.map(offlineCustomer);
+        return {items, localOffline: true, meta: {
+          total: page.total, count: items.length, limit, offset, hasMore: offset + items.length < page.total,
+        }};
+      }
+      if (input.searchMode === 'addresses') return null;
+      return getOfflineSelector<ClientOrderCounterpartyOption>('counterparties', input, offlineCustomer, options.expectedUserId);
+    }, options.signal, localFirst
   );
 }
 
@@ -1101,17 +1219,29 @@ export async function searchClientOrderAgreements(params?: {
 }, options: ClientOrdersReadOptions = {}) {
   const input = params || {};
   return getReferenceSelector(
-    () => getPagedSelector<ClientOrderAgreementOption>(
-      API_ENDPOINTS.CLIENT_ORDERS.AGREEMENTS, input, 'Не удалось загрузить соглашения', options
-    ),
-    () => getOfflineSelector<ClientOrderAgreementOption>('agreements', input, (item) => ({
-      ...item,
-      counterpartyGuid: item.counterparty?.guid ?? item.counterpartyGuid ?? null,
-      organizationGuid: item.organization?.guid ?? item.organizationGuid ?? null,
-      contractGuid: item.contract?.guid ?? item.contractGuid ?? null,
-      warehouseGuid: item.warehouse?.guid ?? item.warehouseGuid ?? null,
-      priceTypeGuid: item.priceType?.guid ?? item.priceTypeGuid ?? null,
-    })), options.signal
+    async () => {
+      const page = await getPagedSelector<ClientOrderAgreementOption>(
+        API_ENDPOINTS.CLIENT_ORDERS.AGREEMENTS, input, 'Не удалось загрузить соглашения', options
+      );
+      return {...page, items: page.items.map(sanitizeAgreementSuggestions)};
+    },
+    async () => {
+      const [warehouses, priceTypes] = await Promise.all([
+        readActiveOfflineEntityItems<any>('warehouses', options.expectedUserId),
+        readActiveOfflineEntityItems<any>('price-types', options.expectedUserId),
+      ]);
+      return getOfflineSelector<ClientOrderAgreementOption>('agreements', input, (raw) => {
+        const item = hydrateOfflineAgreementSuggestions(raw, warehouses, priceTypes);
+        return {
+          ...item,
+          counterpartyGuid: item.counterparty?.guid ?? item.counterpartyGuid ?? null,
+          organizationGuid: item.organization?.guid ?? item.organizationGuid ?? null,
+          contractGuid: item.contract?.guid ?? item.contractGuid ?? null,
+          warehouseGuid: item.warehouse?.guid ?? item.warehouseGuid ?? null,
+          priceTypeGuid: item.priceType?.guid ?? item.priceTypeGuid ?? null,
+        };
+      }, options.expectedUserId);
+    }, options.signal
   );
 }
 
@@ -1132,7 +1262,7 @@ export async function searchClientOrderContracts(params?: {
       ...item,
       counterpartyGuid: item.counterparty?.guid ?? item.counterpartyGuid ?? null,
       organizationGuid: item.organization?.guid ?? item.organizationGuid ?? null,
-    })), options.signal
+    }), options.expectedUserId), options.signal
   );
 }
 
@@ -1149,7 +1279,7 @@ export async function searchClientOrderWarehouses(params?: {
     () => getPagedSelector<ClientOrderWarehouseOption>(
       API_ENDPOINTS.CLIENT_ORDERS.WAREHOUSES, input, 'Не удалось загрузить склады', options
     ),
-    () => getOfflineSelector<ClientOrderWarehouseOption>('warehouses', input, (item) => item), options.signal
+    () => getOfflineSelector<ClientOrderWarehouseOption>('warehouses', input, (item) => item, options.expectedUserId), options.signal
   );
 }
 
@@ -1164,7 +1294,7 @@ export async function searchClientOrderPriceTypes(params?: {
     () => getPagedSelector<ClientOrderPriceTypeOption>(
       API_ENDPOINTS.CLIENT_ORDERS.PRICE_TYPES, input, 'Не удалось загрузить виды цен', options
     ),
-    () => getOfflineSelector<ClientOrderPriceTypeOption>('price-types', input, (item) => item), options.signal
+    () => getOfflineSelector<ClientOrderPriceTypeOption>('price-types', input, (item) => item, options.expectedUserId), options.signal
   );
 }
 
@@ -1175,16 +1305,16 @@ export async function searchClientOrderDeliveryAddresses(params?: {
   limit?: number;
   offset?: number;
   includeInactive?: boolean;
-}, options: ClientOrdersReadOptions & { fresh?: boolean } = {}) {
+}, options: ClientOrdersReadOptions = {}, fresh = false) {
   const input = params || {};
   return getReferenceSelector(
     () => getPagedSelector<ClientOrderDeliveryAddressOption>(
-      API_ENDPOINTS.CLIENT_ORDERS.DELIVERY_ADDRESSES, input, 'Не удалось загрузить адреса доставки', options
+      API_ENDPOINTS.CLIENT_ORDERS.DELIVERY_ADDRESSES, input, 'Не удалось загрузить адреса доставки', options, fresh
     ),
     () => getOfflineSelector<ClientOrderDeliveryAddressOption>('delivery-addresses', input, (item) => ({
       ...item,
       counterpartyGuid: item.counterparty?.guid ?? item.counterpartyGuid ?? null,
-      ...(options.expectedUserId === undefined ? {} : {canManage: false}),
+      ...(options.expectedUserId === undefined ? {} : { canManage: false }),
     }), options.expectedUserId), options.signal
   );
 }
@@ -1202,61 +1332,104 @@ export async function searchClientOrderProducts(params: {
   inStockOnly?: boolean;
   limit?: number;
   offset?: number;
-}, options: { signal?: AbortSignal; onRefresh?: (result: PagedResult<ClientOrderProduct>) => void } = {}): Promise<PagedResult<ClientOrderProduct> & { localCatalog?: true }> {
+}, options: {
+  signal?: AbortSignal;
+  onRefresh?: (result: PagedResult<ClientOrderProduct>) => void;
+  onPreview?: (items: ClientOrderProduct[]) => void;
+  pageSource?: 'local' | 'api';
+  visibleRefresh?: boolean;
+  expectedUserId?: number;
+} = {}): Promise<PagedResult<ClientOrderProduct> & { localCatalog?: true }> {
   assertSearchNotAborted(options.signal);
-  scheduleProductCatalogSync();
+  if (!params.offset) scheduleProductCatalogSync();
   const { historyUserId: _localUser, historyFetchedAt: _localSnapshot, ...query } = params;
-  // A ready local dataset is not evidence that its stock/catalog is current.
-  // Share the same online-first, transient-error fallback policy as references.
-  const result = await getReferenceSelector(
-    () => getPagedSelector<ClientOrderProduct>(API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS, query, 'Не удалось загрузить номенклатуру', options),
-    async () => {
-      const local = await searchCatalogProducts(params.search || '', params.limit || 50, params.offset || 0, {
-        priceTypeGuid: params.priceTypeGuid,
-        warehouseGuid: params.warehouseGuid,
-        organizationGuid: params.organizationGuid,
-        inStockOnly: params.inStockOnly,
-        purchasedOnly: params.purchasedOnly,
-        historyUserId: params.historyUserId,
-        historyFetchedAt: params.historyFetchedAt,
-        counterpartyGuid: params.counterpartyGuid?.toLowerCase(),
-      });
-      if (local) {
-        return {
-          items: local.items,
-          meta: {
-            total: local.total,
-            count: local.items.length,
-            limit: params.limit || 50,
-            offset: params.offset || 0,
-            hasMore: local.hasMore,
-          },
-          localCatalog: true as const,
-        };
-      }
-      return null;
-    },
-    options.signal
+  const readLocal = async () => {
+    const local = await searchCatalogProducts(params.search || '', params.limit || 50, params.offset || 0, {
+      priceTypeGuid: params.priceTypeGuid,
+      warehouseGuid: params.warehouseGuid,
+      organizationGuid: params.organizationGuid,
+      inStockOnly: params.inStockOnly,
+      purchasedOnly: params.purchasedOnly,
+      historyUserId: options.expectedUserId?.toString() ?? params.historyUserId,
+      historyFetchedAt: params.historyFetchedAt,
+      counterpartyGuid: params.counterpartyGuid?.toLowerCase(),
+      signal: options.signal,
+    });
+    if (local) {
+      return {
+        items: local.items,
+        meta: {
+          total: local.total,
+          count: local.items.length,
+          limit: params.limit || 50,
+          offset: params.offset || 0,
+          hasMore: local.hasMore,
+        },
+        localCatalog: true as const,
+      };
+    }
+    return null;
+  };
+  // SQLite and the server have different rankings. Never splice their offsets together.
+  if (options.pageSource === 'local') {
+    const page = await readLocal();
+    assertSearchNotAborted(options.signal);
+    if (!page) throw new Error('Локальный каталог недоступен');
+    return page;
+  }
+  const online = (signal = options.signal) => getPagedSelector<ClientOrderProduct>(
+    API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS, query, 'Не удалось загрузить номенклатуру', {...options, signal});
+  let localRead: ReturnType<typeof readLocal> | undefined;
+  const local = () => localRead ??= readLocal();
+  const {signal, onPreview, expectedUserId} = options;
+  const result = options.pageSource === 'api' ? await online() : await getReferenceSelector(
+    () => signal && onPreview && !params.offset && Number(expectedUserId) > 0 && getServerStatus().isReachable
+      ? loadWithProductPreview(signal, online, local, onPreview) : online(),
+    local, signal,
   );
-  if (options.signal && options.onRefresh) {
-    void refreshPendingProductSearch(result, () => searchClientOrderProducts(params, {signal: options.signal}), options.onRefresh, options.signal);
+  // The mobile picker can update individual products. A pending page still
+  // needs a full read because its membership and order can change.
+  const viewportOwnsRefresh = options.visibleRefresh && !result.meta.readState?.refreshPending
+    && result.items.length > 0 && result.items.every(item => item.freshness?.source === 'local-read-model');
+  if (!viewportOwnsRefresh && options.signal && options.onRefresh) {
+    void refreshPendingProductSearch(result, () => getPagedSelector<ClientOrderProduct>(API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS, query, 'Не удалось загрузить номенклатуру', {signal: options.signal, expectedUserId: options.expectedUserId}, false, true), options.onRefresh, options.signal);
   }
   return result;
 }
 
+const productBatchQueue = createProductBatchQueue<ClientOrderProduct[]>();
+// A stalled transport must never block a local read after connectivity drops.
+const localProductBatchQueue = createProductBatchQueue<ClientOrderProduct[]>();
+const PRODUCT_BATCH_LIMIT = 200;
 export async function getClientOrderProductsBatch(payload: {
   productGuids: string[];
+  pickerVisible?: true;
   organizationGuid?: string;
   counterpartyGuid?: string;
   agreementGuid?: string;
   warehouseGuid?: string;
   priceTypeGuid?: string;
   receiptPriceAt?: string;
-}, options: { onlineOnly?: boolean; expectedUserId?: number } = {}) {
+}, options: { onlineOnly?: boolean; expectedUserId?: number; signal?: AbortSignal; priority?: 'visible' | 'background' } = {}): Promise<ClientOrderProduct[]> {
+  assertSearchNotAborted(options.signal);
   const session = ownProfileFence();
   const productGuids = [...new Set(payload.productGuids)].sort();
+  // Keep a large document bounded even before the global queue, including SQLite binds.
+  const limit = payload.pickerVisible ? 25 : PRODUCT_BATCH_LIMIT;
+  if (productGuids.length > limit) {
+    const products: ClientOrderProduct[] = [];
+    for (let start = 0; start < productGuids.length; start += limit) {
+      products.push(...await getClientOrderProductsBatch({
+        ...payload, productGuids: productGuids.slice(start, start + limit),
+      }, options));
+    }
+    return products;
+  }
+  const scoped = !options.onlineOnly && (options.expectedUserId === undefined || (Number.isSafeInteger(options.expectedUserId) && options.expectedUserId > 0));
   const contextKey = JSON.stringify({
+    userId: options.expectedUserId,
     session: session.session,
+    pickerVisible: payload.pickerVisible,
     organizationGuid: payload.organizationGuid || '',
     counterpartyGuid: payload.counterpartyGuid || '',
     agreementGuid: payload.agreementGuid || '',
@@ -1268,9 +1441,9 @@ export async function getClientOrderProductsBatch(payload: {
   const cachedByGuid = new Map<string, ClientOrderProduct>();
   const missingGuids: string[] = [];
   for (const guid of productGuids) {
-    const cached = productBatchValueCache.get(`${contextKey}|${guid}`);
-    if (!options.onlineOnly && cached && now - cached.cachedAt <= PRODUCT_BATCH_VALUE_TTL_MS) {
-      cachedByGuid.set(guid, cached.item);
+    const cached = scoped ? productBatchValueCache.get(`${contextKey}|${guid}`, now) : undefined;
+    if (cached) {
+      cachedByGuid.set(guid, cached);
     } else {
       missingGuids.push(guid);
     }
@@ -1278,55 +1451,63 @@ export async function getClientOrderProductsBatch(payload: {
   if (!missingGuids.length) return productGuids.map((guid) => cachedByGuid.get(guid)!).filter(Boolean);
 
   const requestPayload = { ...payload, productGuids: missingGuids };
-  const key = `POST ${API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH} ${session.session} ${JSON.stringify(requestPayload)}`;
-  let freshItems: ClientOrderProduct[];
-  if (!getServerStatus().isReachable) {
-    if (options.onlineOnly) throw new Error('Для уточнения цены требуется подключение');
-    freshItems = await getCatalogProductsByGuids(missingGuids, {
-      priceTypeGuid: payload.priceTypeGuid,
-      warehouseGuid: payload.warehouseGuid,
-      organizationGuid: payload.organizationGuid,
-    });
-  } else {
-  try {
-    const loadBatch = async () => {
-      const res = await apiClient<typeof requestPayload, { items: ClientOrderProduct[] }>(
-        API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH,
-        { method: 'POST', body: requestPayload, timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS, expectedUserId: options.expectedUserId }
-      );
-      if (!res.ok || !res.data) {
-        const error = new Error(getErrorMessage('Не удалось обновить цены и остатки товаров', res.message)) as Error & { status?: number };
-        error.status = res.status;
-        throw error;
+  const key = scoped ? JSON.stringify([contextKey, missingGuids]) : null;
+  const background = options.priority === 'background';
+  const local = (signal?: AbortSignal) => localProductBatchQueue(key, () => getCatalogProductsByGuids(missingGuids, {
+    priceTypeGuid: payload.priceTypeGuid,
+    warehouseGuid: payload.warehouseGuid,
+    organizationGuid: payload.organizationGuid,
+    historyUserId: options.expectedUserId?.toString(),
+  }), signal, background);
+  const offline = !getServerStatus().isReachable;
+  if (offline && (options.onlineOnly || payload.pickerVisible)) throw new Error('Для уточнения цены требуется подключение');
+  const freshItems = offline ? await local(options.signal) : await productBatchQueue(key, async signal => {
+    const res = await apiClient<typeof requestPayload, { items: ClientOrderProduct[] }>(
+      API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH,
+      { method: 'POST', body: requestPayload, timeoutMs: payload.pickerVisible ? 4000 : CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
+        ...(options.signal ? { signal } : {}),
+        ...(options.expectedUserId === undefined ? {} : { expectedUserId: options.expectedUserId }) }
+    );
+    assertSearchNotAborted(signal);
+    if (!res.ok || !res.data) {
+      if (!options.onlineOnly && !payload.pickerVisible && [0, 408, 503, 504].includes(res.status)) return local(signal);
+      throw Object.assign(new Error(getErrorMessage('Не удалось обновить цены и остатки товаров', res.message)), {status: res.status});
+    }
+    const items = Array.isArray(res.data.items) ? res.data.items : [];
+    // Never mix offline fallback values with a later online read.
+    if (scoped && ownProfileSessionMatches(session)) {
+      const receivedAt = Date.now();
+      for (const item of items) {
+        if (item.freshness?.commercialPending || item.freshness?.receiptPricePending) continue;
+        productBatchValueCache.set(`${contextKey}|${item.guid}`, item, receivedAt);
       }
-      return Array.isArray(res.data.items) ? res.data.items : [];
-    };
-    // Automatic fill has its own user/context fence and must not join an old user's read.
-    freshItems = options.onlineOnly ? await loadBatch() : await dedupeRead(key, loadBatch);
-  } catch (error) {
-    if (options.onlineOnly) throw error;
-    const status = (error as { status?: number })?.status;
-    if (status !== 0 && status !== 408 && status !== 503 && status !== 504) throw error;
-    freshItems = await getCatalogProductsByGuids(missingGuids, {
-      priceTypeGuid: payload.priceTypeGuid,
-      warehouseGuid: payload.warehouseGuid,
-      organizationGuid: payload.organizationGuid,
-    });
-  }
-  }
+    }
+    return items;
+  }, options.signal, background);
+  assertSearchNotAborted(options.signal);
   if (!ownProfileSessionMatches(session)) {
-    throw Object.assign(new Error('Сеанс изменился во время загрузки данных товаров.'), {name: 'AbortError'});
+    throw Object.assign(new Error('Сеанс изменился во время загрузки данных товаров.'), { name: 'AbortError' });
   }
-  for (const item of freshItems) {
-    cachedByGuid.set(item.guid, item);
-    if (!options.onlineOnly) productBatchValueCache.set(`${contextKey}|${item.guid}`, { item, cachedAt: Date.now() });
-  }
-  while (productBatchValueCache.size > PRODUCT_BATCH_VALUE_CACHE_MAX) {
-    const oldest = productBatchValueCache.keys().next().value;
-    if (!oldest) break;
-    productBatchValueCache.delete(oldest);
-  }
+  for (const item of freshItems) cachedByGuid.set(item.guid, item);
   return productGuids.map((guid) => cachedByGuid.get(guid)).filter((item): item is ClientOrderProduct => !!item);
+}
+
+export type PickerImage = Pick<ClientOrderProduct, 'guid' | 'images' | 'imageThumbUrl' | 'imagePreviewUrl' | 'imageHash'>;
+
+const pickerImageQueue = createProductBatchQueue<PickerImage[]>();
+
+// This route may return only image metadata. Never cache it as a price/stock batch.
+export async function getPickerImages(payload: Parameters<typeof getClientOrderProductsBatch>[0],
+  expectedUserId: number, signal: AbortSignal): Promise<PickerImage[]> {
+  if (!getServerStatus().isReachable || !payload.productGuids.length || signal.aborted) return [];
+  const body = {...payload, productGuids: [...new Set(payload.productGuids)].sort(), imagesOnly: true};
+  const key = JSON.stringify([expectedUserId, body]);
+  return pickerImageQueue(key, async transport => {
+    const res = await apiClient<typeof body, {items: PickerImage[]}>(API_ENDPOINTS.CLIENT_ORDERS.PRODUCTS_BATCH,
+      {method: 'POST', body, expectedUserId, signal: transport, timeoutMs: 8000});
+    if (!res.ok || !res.data) throwApiError('Не удалось загрузить фотографии', res);
+    return res.data.items;
+  }, signal, true);
 }
 
 export async function createClientOrder(payload: any) {
@@ -1370,9 +1551,10 @@ export async function previewClientOrderAmendment(clientOrderId: string, payload
   return res.data;
 }
 
-export async function getClientOrderByClientId(clientOrderId: string) {
+export async function getClientOrderByClientId(clientOrderId: string, options: Pick<ClientOrdersReadOptions, 'expectedUserId' | 'signal'> = {}) {
   const res = await apiClient<void, ClientOrder>(API_ENDPOINTS.CLIENT_ORDERS.BY_CLIENT_ID(clientOrderId), {
     timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
+    ...options,
   });
   if (!res.ok || !res.data) throwApiError('Не удалось сверить заказ клиента', res);
   return normalizeClientOrder(res.data);
@@ -1404,9 +1586,10 @@ export async function updateClientOrder(guid: string, payload: any) {
   return normalizeClientOrder(res.data);
 }
 
-export async function deleteClientOrder(guid: string) {
+export async function deleteClientOrder(guid: string, options: Pick<ClientOrdersReadOptions, 'expectedUserId'> = {}) {
   const res = await apiClient<void, { deleted: boolean; guid: string }>(API_ENDPOINTS.CLIENT_ORDERS.DELETE(guid), {
     method: 'DELETE',
+    ...options,
   });
   if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось удалить черновик заказа клиента', res.message));
   return res.data;
@@ -1440,13 +1623,15 @@ export async function restoreClientOrder(guid: string, revision: number) {
   return normalizeClientOrder(res.data);
 }
 
-export async function copyClientOrder(guid: string, revision?: number) {
+export async function copyClientOrder(guid: string, revision?: number, expectedUserId?: number) {
   const res = await apiClient<{ revision?: number }, ClientOrder>(API_ENDPOINTS.CLIENT_ORDERS.COPY(guid), {
     method: 'POST',
     body: revision ? { revision } : {},
     timeoutMs: CLIENT_ORDERS_REQUEST_TIMEOUT_MS,
+    networkRetryCount: 0,
+    ...(expectedUserId === undefined ? {} : { expectedUserId }),
   });
-  if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось скопировать заказ клиента', res.message));
+  if (!res.ok || !res.data) throwApiError('Не удалось скопировать заказ клиента', res);
   return normalizeClientOrder(res.data);
 }
 
@@ -1457,4 +1642,24 @@ export async function cancelClientOrder(guid: string, revision: number, reason?:
   });
   if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось отменить заказ клиента', res.message));
   return normalizeClientOrder(res.data);
+}
+
+/** Partial canonical server state, not an editable document or a new receipt. */
+export type ClientOrderState = Pick<ClientOrder, 'guid' | 'appGuid' | 'clientOrderId' | 'clientRevision'
+  | 'revision' | 'source' | 'status' | 'syncState' | 'number1c' | 'date1c' | 'isPostedIn1c'
+  | 'hasRealization' | 'deliveryDate' | 'totalAmount' | 'itemsCount' | 'lastExportError' | 'last1cError'
+  | 'cancelRequestedAt' | 'queuedAt' | 'sentTo1cAt' | 'createdAt' | 'updatedAt' | 'createdByUser' | 'acceptedClientOperation'> & {
+    reconciliationInput?: OrderReconciliationInput | null;
+  };
+
+export async function getClientOrderStates(identifiers: string[], userId: string, proofClientOrderIds: string[] = [], reconciliationClientOrderIds: string[] = []): Promise<ClientOrderState[]> {
+  const ids = [...new Set(identifiers.filter(Boolean))].slice(0, 50);
+  if (!ids.length) return [];
+  const res = await apiClient<{ identifiers: string[]; proofClientOrderIds: string[]; reconciliationClientOrderIds?: string[] }, { items: ClientOrderState[] }>('/api/client-orders/states', {
+    method: 'POST', body: { identifiers: ids, proofClientOrderIds: proofClientOrderIds.filter(id => ids.includes(id)).slice(0, 50),
+      ...(reconciliationClientOrderIds.length ? { reconciliationClientOrderIds: reconciliationClientOrderIds.filter(id => ids.includes(id)).slice(0, 50) } : {}) },
+    expectedUserId: userId, timeoutMs: 15_000,
+  });
+  if (!res.ok || !res.data) throw new Error(getErrorMessage('Не удалось проверить состояние заказов', res.message));
+  return res.data.items;
 }

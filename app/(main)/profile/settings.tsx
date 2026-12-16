@@ -15,6 +15,7 @@ import { getAppVersionInfo } from '@/utils/appVersion';
 import { API_BASE_URL } from '@/utils/config';
 import { ProfileFact as Fact } from '@/src/features/profile/ui/ProfileSettingsPrimitives';
 import { ProfileOnecConnections } from '@/src/features/profile/ui/ProfileOnecConnections';
+import { LastOrderErrorDetails } from '@/src/features/clientOrders/screen/LastOrderErrorDetails';
 import { ProfileConnections } from '@/src/features/profile/ui/ProfileConnections';
 import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
 import { httpRequest } from '@/src/shared/api/httpClient';
@@ -71,6 +72,7 @@ export default function ProfileSettingsScreen() {
         </>}
         {section === 'about' && <>
           <Fact title="Лидер-Продукт" value={`Версия ${version.fullVersionLabel}`} icon="cellphone" />
+          {Platform.OS === 'android' && <LastOrderErrorDetails />}
           <Fact title="Номер сборки" value={version.nativeBuild} icon="package-variant-closed" />
           <Fact title="Обновление приложения" value={version.otaLabel || 'Встроенная версия'} icon="update" />
           <Fact title="Адрес API" value={API_BASE_URL || 'Не настроен'} icon="server-network-outline" />

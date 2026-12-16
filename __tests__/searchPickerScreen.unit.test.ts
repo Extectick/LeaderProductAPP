@@ -1,6 +1,7 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
+import { APP_TOOLBAR_LAYOUT as toolbar } from '../components/ui/appToolbarLayout';
 import { SearchPickerScreen } from '../src/features/clientOrders/screen/mobile/SearchPickerScreen';
 
 jest.mock('react-native', () => {
@@ -12,33 +13,34 @@ jest.mock('react-native', () => {
   );
   return {
     FlatList: host('FlatList'),
-    Keyboard: { dismiss: jest.fn() },
+    ActivityIndicator: host('ActivityIndicator'),
+    Keyboard: { dismiss: jest.fn(), addListener: () => ({ remove: jest.fn() }) },
     Platform: { OS: 'android' },
     Pressable: host('Pressable'),
-    ScrollView: host('ScrollView'),
     StyleSheet: {
-      absoluteFillObject: {},
+      absoluteFill: {},
+      hairlineWidth: 1,
       create: (styles: any) => styles,
+      flatten: (style: any) => Array.isArray(style) ? Object.assign({}, ...style.filter(Boolean)) : style,
     },
-    useWindowDimensions: () => ({ width: 400, height: 800, scale: 2, fontScale: 1 }),
+    Text: host('Text'),
+    TextInput: host('TextInput'),
     View: host('View'),
   };
 });
 
-jest.mock('react-native-paper', () => {
-  const React = require('react');
-  const host = (name: string) => ({ children, ...props }: any) => React.createElement(name, props, children);
-  return {
-    Searchbar: host('Searchbar'),
-    Surface: host('Surface'),
-    Text: host('Text'),
-  };
-});
+jest.mock('../context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light' }) }));
+jest.mock('../components/ui/AppSearchGlyph', () => ({ AppSearchGlyph: 'AppSearchGlyph' }));
+jest.mock('../components/ui/AppScreenBlur', () => ({ AppBlurActivityContext: require('react').createContext(true), AppEdgeBlur: 'AppEdgeBlur' }));
+jest.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
+jest.mock('../components/ui/AppWebScrollbar', () => ({ AppWebScrollbar: 'AppWebScrollbar' }));
+jest.mock('expo-blur', () => ({ BlurTargetView: 'BlurTargetView' }));
 
 jest.mock('@expo/vector-icons', () => {
   const React = require('react');
   return {
     MaterialCommunityIcons: (props: any) => React.createElement('MaterialCommunityIcons', props),
+    Ionicons: 'Ionicons',
   };
 });
 
@@ -58,27 +60,53 @@ describe('SearchPickerScreen', () => {
     jest.useRealTimers();
   });
 
-  function renderSearch(search: string, pickerKey = 'product', searchInputProps = {}) {
+  function renderSearch(search: string, pickerKey = 'product', searchInputProps = {}, sidePane = false) {
     const onSearchChange = jest.fn();
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
       renderer = TestRenderer.create(React.createElement(SearchPickerScreen, {
         visible: true, pickerKey, topInset: 0, title: 'Подбор товаров', titleIcon: 'cube-outline',
-        onClose: jest.fn(), search, onSearchChange, searchInputProps,
+        onClose: jest.fn(), search, onSearchChange, searchInputProps, sidePane, autoFocus: true,
         data: [], renderItem: () => null, keyExtractor: () => '',
       }));
     });
-    return { renderer, onSearchChange, input: () => renderer.root.findByType('Searchbar' as any) };
+    return { renderer, onSearchChange, input: () => renderer.root.findByType('TextInput' as any) };
   }
 
-  it.each([
-    ['android', 'product', 'FlatList'],
-    ['android', 'counterparty', 'FlashList'],
-    ['ios', 'product', 'FlashList'],
-  ])('uses the expected virtualized list on %s for %s', (platform, key, list) => {
-    require('react-native').Platform.OS = platform;
-    const { renderer } = renderSearch('молоко', key);
-    expect(renderer.root.findByType(list as any)).toBeDefined();
+  it.each([false, true])('places the close button and sets autofocus for sidePane=%s', (sidePane) => {
+    const {renderer, input} = renderSearch('', 'counterparty', {}, sidePane);
+    const header = renderer.root.findByProps({ testID: 'app-list-panel-header' });
+    const nodes = header.findAll(() => true);
+    const close = header.findAllByType('Pressable' as any)
+      .find(node => node.props.accessibilityLabel === 'Закрыть подбор товаров')!;
+    expect(nodes.indexOf(close) > nodes.indexOf(input())).toBe(sidePane);
+    expect(input().props.autoFocus).toBe(!sidePane);
+    act(() => renderer.unmount());
+  });
+
+  it('shares one Android product list blur target between both edges', () => {
+    const {renderer} = renderSearch('');
+    expect(renderer.root.findAllByType('BlurTargetView' as any)).toHaveLength(1);
+    const edges = renderer.root.findAllByType('AppEdgeBlur' as any);
+    expect(edges).toHaveLength(2);
+    expect(edges[0].props.target).toBe(edges[1].props.target);
+    act(() => renderer.unmount());
+  });
+
+  it('places the compact title before the search controls within the original toolbar height', () => {
+    const { renderer, input } = renderSearch('', 'organization');
+    const views = renderer.root.findAllByType('View' as any);
+    const header = views.find(node => node.props.style?.paddingHorizontal === toolbar.inset
+      && node.props.style?.paddingTop === toolbar.top)!;
+    const [caption, controls] = header.children as TestRenderer.ReactTestInstance[];
+
+    expect(caption.findByType('Text' as any).props).toMatchObject({
+      accessibilityRole: 'header', children: 'Подбор товаров',
+    });
+    expect(controls.findByType('TextInput' as any)).toBe(input());
+    expect(caption.props.style.height).toBe(toolbar.bottom);
+    expect(controls.findAllByType('View' as any).some(node => node.props.style?.height === toolbar.actionSize)).toBe(true);
+    expect(header.props.style.paddingBottom).toBe(0);
     act(() => renderer.unmount());
   });
 
@@ -118,7 +146,9 @@ describe('SearchPickerScreen', () => {
     expect(input().props.selection).toBeUndefined();
     expect(onBlur).toHaveBeenCalledTimes(1);
     act(() => input().props.onPressOut({}));
-    act(() => input().props.onClearIconPress());
+    const clearControl = renderer.root.findAllByType('Pressable' as any)
+      .find(node => node.props.accessibilityLabel === 'Очистить поиск')!;
+    act(() => clearControl.props.onPress());
     expect(input().props.selection).toBeUndefined();
     expect(input().props.value).toBe('');
     expect(onSearchChange).toHaveBeenCalledWith('');
@@ -168,19 +198,11 @@ describe('SearchPickerScreen', () => {
       }));
     });
 
-    const searchbar = renderer!.root.findByType('Searchbar' as any);
-    expect(searchbar.props.style).toMatchObject({ height: 42, minHeight: 42, maxHeight: 42 });
-    expect(searchbar.props.inputStyle).toMatchObject({
-      height: 40,
-      minHeight: 0,
-      paddingVertical: 0,
-      marginVertical: 0,
-      fontSize: 17,
-      includeFontPadding: false,
-    });
+    const searchbar = renderer!.root.findByType('TextInput' as any);
+    expect(searchbar.props.style).toMatchObject({ height: 44, minWidth: 0, padding: 0, fontSize: 16, includeFontPadding: false });
     act(() => searchbar.props.onChangeText('сыр'));
 
-    expect(renderer!.root.findByType('Searchbar' as any).props.value).toBe('сыр');
+    expect(renderer!.root.findByType('TextInput' as any).props.value).toBe('сыр');
     expect(onSearchChange).not.toHaveBeenCalled();
 
     act(() => jest.advanceTimersByTime(279));
@@ -193,7 +215,7 @@ describe('SearchPickerScreen', () => {
     act(() => renderer!.unmount());
   });
 
-  it('renders compact filters inside a horizontal scroll container', () => {
+  it('places the client filter beside the title above the search without adding a row', () => {
     let renderer: TestRenderer.ReactTestRenderer;
     act(() => {
       renderer = TestRenderer.create(React.createElement(SearchPickerScreen<{ guid: string }>, {
@@ -217,11 +239,51 @@ describe('SearchPickerScreen', () => {
       }));
     });
 
-    const scroll = renderer!.root.findByType('ScrollView' as any);
-    expect(scroll.props.horizontal).toBe(true);
-    expect(renderer!.root.findAllByType('Text' as any).some((node) => node.props.children === 'Мои клиенты')).toBe(true);
+    const header = renderer!.root.findByProps({ testID: 'app-list-panel-header' });
+    const input = header.findByType('TextInput' as any);
+    const filterRow = header.findByProps({ testID: 'search-picker-filters' });
+    const headerNodes = header.findAll(() => true);
+    expect(headerNodes.indexOf(filterRow)).toBeLessThan(headerNodes.indexOf(input));
+    expect(filterRow.props.style).toMatchObject({ justifyContent: 'flex-end', marginLeft: 'auto' });
+    expect(filterRow.findByType('Text' as any).props.children).toBe('Мои клиенты');
+    expect(filterRow.findByType('MaterialCommunityIcons' as any).props.name).toBe('account-star');
+    expect(renderer!.root.findByType('FlashList' as any).props).toMatchObject({
+      contentContainerStyle: {paddingTop: 78},
+      removeClippedSubviews: false,
+      maintainVisibleContentPosition: {disabled: true},
+    });
+    const backdrop = header.findByProps({ testID: 'app-list-panel-header-backdrop' });
+    expect(require('react-native').StyleSheet.flatten(backdrop.props.style).bottom).toBe(-18);
+    expect(backdrop.findByType('AppEdgeBlur' as any).props).toMatchObject({ edge: 'bottom', featherSize: 24, surfaceOpacity: 0.84 });
 
     act(() => renderer!.unmount());
+  });
+
+  it('uses the shared blur and list insets while forwarding paging and scroll events', () => {
+    const onEndReached = jest.fn(), onScroll = jest.fn();
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(React.createElement(SearchPickerScreen, {
+        visible: true, pickerKey: 'agreement', topInset: 24, bottomInset: 12,
+        title: 'Соглашение', titleIcon: 'file-document-outline', onClose: jest.fn(), search: '', onSearchChange: jest.fn(),
+        data: [], renderItem: () => null, keyExtractor: () => '', onEndReached, onScroll,
+        footer: React.createElement('TestFooter'),
+      }));
+    });
+    const list = () => renderer.root.findByType('FlashList' as any);
+    expect(renderer.root.findAllByType('AppEdgeBlur' as any).map(node => node.props.edge)).toEqual(['bottom', 'top']);
+    expect(list().props.contentContainerStyle).toMatchObject({ paddingTop: 102, paddingBottom: 84 });
+    const backdrop = renderer.root.findByProps({ testID: 'app-list-panel-header-backdrop' });
+    expect(backdrop.findByType('AppEdgeBlur' as any).props).toMatchObject({ edge: 'bottom', featherSize: 24 });
+    act(() => renderer.root.findByProps({ testID: 'app-list-panel-header' }).props.onLayout({ nativeEvent: { layout: { height: 104 } } }));
+    expect(list().props.contentContainerStyle.paddingTop).toBe(114);
+    act(() => renderer.root.findByProps({ testID: 'app-list-panel-footer' }).props.onLayout({ nativeEvent: { layout: { height: 96 } } }));
+    expect(list().props.contentContainerStyle.paddingBottom).toBe(104);
+    act(() => list().props.onEndReached());
+    act(() => list().props.onScroll({ nativeEvent: {} }));
+    expect(onEndReached).toHaveBeenCalledTimes(1);
+    expect(onScroll).toHaveBeenCalledTimes(1);
+    act(() => renderer.unmount());
   });
 
   it('dismisses the keyboard when the picker closes', () => {
@@ -256,7 +318,7 @@ describe('SearchPickerScreen', () => {
     act(() => renderer!.unmount());
   });
 
-  it('keeps both product filters icon-only and the same size as the close button', () => {
+  it('renders both product filters with a compact icon and label without losing selection or disabled states', () => {
     let renderer: TestRenderer.ReactTestRenderer;
     const toggle = jest.fn();
     act(() => {
@@ -264,21 +326,29 @@ describe('SearchPickerScreen', () => {
         visible: true, pickerKey: 'product', topInset: 0, title: 'Подбор товаров', titleIcon: 'cube-outline',
         onClose: jest.fn(), search: '', onSearchChange: jest.fn(), data: [], renderItem: () => null,
         keyExtractor: () => '', filters: [
-          { key: 'stock', label: 'С остатками', selected: true, iconOnly: true, onPress: toggle },
-          { key: 'history', label: 'Клиент уже брал', selected: false, iconOnly: true, onPress: toggle, icon: 'history' },
+          { key: 'stock', label: 'С остатками', selected: true, selectedIcon: 'warehouse', tone: 'success', onPress: toggle },
+          { key: 'history', label: 'Клиент уже брал', selected: false, disabled: true, onPress: toggle, icon: 'history' },
         ],
       }));
     });
-    const buttons = renderer!.root.findAllByType('Pressable' as any);
-    const filters = buttons.filter(node => node.props.accessibilityRole === 'checkbox');
+    const filterRow = renderer!.root.findByProps({ testID: 'search-picker-filters' });
+    const filters = filterRow.findAllByType('Pressable' as any);
     expect(filters).toHaveLength(2);
     const flatten = (style: any[]) => Object.assign({}, ...style.filter(Boolean));
     for (const filter of filters) {
-      expect(flatten(filter.props.style({ pressed: false }))).toMatchObject({ width: 40, height: 40 });
-      expect(filter.findByType('MaterialCommunityIcons' as any).props.size).toBe(22);
-      expect(filter.findAllByType('Text' as any)).toHaveLength(0);
+      const buttonStyle = flatten(filter.props.style({ pressed: false }));
+      expect(buttonStyle.borderWidth).toBeUndefined();
+      expect(buttonStyle.borderBottomWidth).toBe(1);
+      expect(buttonStyle.backgroundColor).toBeUndefined();
+      expect(filter.findByType('MaterialCommunityIcons' as any).props.size).toBe(12);
     }
-    act(() => filters[1].props.onPress());
+    expect(filters.map(filter => filter.findByType('Text' as any).props.children)).toEqual(['С остатками', 'Клиент уже брал']);
+    expect(filters[0].props.accessibilityState).toEqual({ checked: true, disabled: false });
+    expect(filters[1].props.accessibilityState).toEqual({ checked: false, disabled: true });
+    expect(flatten(filters[0].props.style({ pressed: false })).borderBottomColor).toBe('#21864E');
+    expect(flatten(filters[1].props.style({ pressed: false })).borderBottomColor).toBe('#DCE3EC');
+    expect(flatten(filters[0].findByType('Text' as any).props.style)).toMatchObject({ color: '#21864E', fontSize: 10, fontWeight: '700' });
+    act(() => filters[0].props.onPress());
     expect(toggle).toHaveBeenCalledTimes(1);
     act(() => renderer!.unmount());
   });

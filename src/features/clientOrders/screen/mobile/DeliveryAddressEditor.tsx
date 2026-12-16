@@ -1,5 +1,5 @@
 import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
-import { HelpIcon } from '@/src/features/help/components/HelpPrimitives';
+import { HelpDock, HelpIcon } from '@/src/features/help/components/HelpPrimitives';
 import { useHelpKeyboardInset } from '@/src/features/help/useHelpKeyboardInset';
 import type { ClientOrderDeliveryAddressOption } from '@/utils/clientOrdersService';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -270,7 +270,7 @@ export function DeliveryAddressEditor({
     }
   };
   const fields = (
-    <View pointerEvents="box-none" style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: (keyboardInset ? 0 : insets.bottom) + 8 }}>
+    <HelpDock variant="plain">
       {panel && selectedAddressMatches ? (
         <View style={styles.addressSummary}>
           <MaterialCommunityIcons name="map-marker-outline" size={20} color={theme.accentText} />
@@ -426,7 +426,7 @@ export function DeliveryAddressEditor({
           />
         )}
       </View>
-    </View>
+    </HelpDock>
   );
   if (pickingPoint) {
     return (

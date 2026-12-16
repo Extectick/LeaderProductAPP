@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 
+import { subscribeServerStatus } from '@/src/shared/network/serverStatus';
+import { resumeAuthRefresh } from '@/utils/tokenService';
 import { pingPresence } from '@/utils/presenceService';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -47,8 +49,20 @@ export function usePresenceHeartbeat(enabled: boolean) {
       }
     };
 
+    const unsubscribe = subscribeServerStatus(({isReachable}) => {
+      if (!isReachable || cancelled || AppState.currentState !== 'active') return;
+      if (resumeAuthRefresh() && !sending) {
+        stop();
+        void sendPing();
+      }
+    });
+    let active = AppState.currentState === 'active';
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
+      const nextActive = state === 'active';
+      if (active === nextActive) return;
+      active = nextActive;
+      if (active) {
+        resumeAuthRefresh();
         failureCount = 0;
         stop();
         void sendPing();
@@ -62,6 +76,7 @@ export function usePresenceHeartbeat(enabled: boolean) {
     return () => {
       cancelled = true;
       stop();
+      unsubscribe();
       sub.remove();
     };
   }, [enabled]);

@@ -6,6 +6,7 @@ type ClientOrderSavePayload = ReturnType<typeof buildCopyPayload>;
 type Operation = {
   guid: string; revision: number; userId: number; intent: 'SAVE' | 'SUBMIT';
   payload: ClientOrderSavePayload;
+  allowMatchingContentRevision?: boolean;
 };
 type Dependencies = {
   read: (guid: string) => Promise<ClientOrder>;
@@ -88,7 +89,10 @@ export async function runLegacyOrderOperation(operation: Operation, deps: Depend
   validate(saved);
   current();
   if (!legacyOrderMatches(operation, saved)) {
-    if (saved.revision !== operation.revision) throw conflict(operation, saved);
+    const sameBaseContent = operation.intent === 'SAVE' && operation.allowMatchingContentRevision
+      && !!saved.contentToken && saved.contentToken === operation.payload.integrity?.baseContentToken
+      && !saved.readOnly && !saved.hasRealization && !saved.readConflict && !saved.readState?.verificationRequired;
+    if (saved.revision !== operation.revision && !sameBaseContent) throw conflict(operation, saved);
     try { saved = await deps.update(operation.guid, { ...operation.payload, revision: saved.revision }); }
     catch (error) {
       if (!isRecoverableLegacySaveError(error)) throw error;

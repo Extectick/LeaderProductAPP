@@ -16,6 +16,7 @@ jest.mock('expo-router', () => ({
   useFocusEffect: (callback: () => void) => require('react').useEffect(() => mockFocused ? callback() : undefined, [callback, mockFocused]),
 }));
 jest.mock('../components/AppHeader', () => ({ AppHeader: (props: any) => require('react').createElement('AppHeader', props, props.titleSlot, props.rightSlot) }));
+jest.mock('../components/ui/AppPickerListRow', () => ({ AppPickerListRow: 'PickerRow' }));
 jest.mock('../context/ThemeContext',()=>({useTheme:()=>({theme:'light'})}));
 jest.mock('../components/Navigation/TabBarVisibilityContext', () => ({ useOptionalTabBarVisibility: () => null }));
 jest.mock('../src/features/navigation/LastServiceRouteContext', () => ({ useOptionalLastServiceRoute: () => ({ clearLastServiceRoute: mockClearLastService }) }));
@@ -25,7 +26,7 @@ jest.mock('../app/(main)/services/tracking/TrackingMap', () => (props: any) => r
 jest.mock('../utils/trackingService', () => ({ fetchTrackingUsers: jest.fn(), fetchTrackingDay: jest.fn(), fetchTrackingDayEvents: jest.fn(), fetchTrackingLive: jest.fn(), requestLiveLocation: jest.fn(), fetchLocationRequest: jest.fn() }));
 jest.mock('../utils/tokenService', () => ({ getAuthDevicePayload: async () => ({ installId: 'this-phone' }) }));
 jest.mock('../utils/trackingV2Service', () => ({ requestTrackingPosition: jest.fn() }));
-jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Icon' }));
+jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Icon', MaterialCommunityIcons: 'Icon' }));
 jest.mock('@react-native-community/datetimepicker', () => ({ __esModule: true, default: 'DateTimePicker', DateTimePickerAndroid: { open: jest.fn() } }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 24, left: 0, right: 0 }) }));
 jest.mock('react-native-paper', () => {
@@ -113,9 +114,9 @@ it('does not switch employees on search or let a delayed old response replace th
   await press(() => host('SearchPicker').props.onSearchChange('Продажи Менеджер'));
   expect(fetchTrackingUsers).toHaveBeenLastCalledWith('Продажи Менеджер', { offset: 0 });
   expect(fetchTrackingDay).toHaveBeenLastCalledWith(2, today);
-  const employee = screen.root.findAllByType('ListItem' as any).find((node) => node.props.title === 'Алексей')!;
-  expect(employee.props.description).toBe('Продажи · Менеджер');
-  expect(employee.props.left().props.children.props.source.uri).toBe(users[0].avatarUrl);
+  const employee = screen.root.findAllByType('PickerRow' as any).find((node) => node.props.title === 'Алексей')!;
+  expect(employee.props.detail).toBe('Продажи · Менеджер');
+  expect(employee.props.leading.props.source.uri).toBe(users[0].avatarUrl);
   await press(() => employee.props.onPress());
   expect(host('TrackingMap').props.data.summary.pointsCount).toBe(20);
   await act(async () => { resolveOld(dayData('2026-09-16', 99)); });
@@ -157,7 +158,7 @@ it('desktop employee picker keeps its own list scroll, paginates, cancels withou
   expect(screen.root.findAllByType('SearchPicker' as any)).toHaveLength(0);expect(fetchTrackingDay).toHaveBeenLastCalledWith(2,today);
   (fetchTrackingUsers as jest.Mock).mockResolvedValue(users);
   await press(()=>ripple('Выбрать сотрудника').props.onPress());
-  await press(()=>screen.root.findAllByType('ListItem' as any).find(node=>node.props.title==='Алексей')!.props.onPress());
+  await press(()=>screen.root.findAllByType('PickerRow' as any).find(node=>node.props.title==='Алексей')!.props.onPress());
   expect(fetchTrackingDay).toHaveBeenLastCalledWith(1,today);expect(screen.root.findAllByType('SearchPicker' as any)).toHaveLength(0);
 });
 

@@ -12,6 +12,12 @@ jest.mock('react-native', () => ({
   BackHandler: {addEventListener: () => ({remove: jest.fn()})},
 }));
 jest.mock('expo-router', () => ({useRouter: () => mockRouter, useNavigation: () => ({addListener: () => () => {}}), useLocalSearchParams: () => mockParams}));
+jest.mock('expo-router/react-navigation', () => ({useIsFocused: () => true, useFocusEffect: (effect: any) => require('react').useEffect(effect, [effect])}));
+jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+jest.mock('expo-clipboard', () => ({}));
+jest.mock('expo-updates', () => ({}));
+jest.mock('react-native-safe-area-context', () => ({SafeAreaInsetsContext: require('react').createContext(null)}));
+jest.mock('@/utils/appVersion', () => ({getAppVersionInfo: jest.fn()}));
 jest.mock('../context/AuthContext', () => ({AuthContext: require('react').createContext(null)}));
 jest.mock('../components/Navigation/useHeaderContentTopInset', () => ({useHeaderContentTopInset: () => 80}));
 jest.mock('../context/NotificationViewportContext', () => ({useNotificationViewport: () => ({headerBottomOffset: 0})}));

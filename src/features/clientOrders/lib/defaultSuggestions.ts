@@ -8,8 +8,22 @@ export type DefaultSelections = {organization: ClientOrderOrganization | null; c
   warehouse: ClientOrderWarehouseOption | null; deliveryAddress: ClientOrderDeliveryAddressOption | null};
 export const DEFAULT_SUGGESTION_FIELDS = ['agreementGuid', 'contractGuid', 'warehouseGuid', 'deliveryAddressGuid',
   'priceTypeGuid', 'priceTypeName', 'deliveryDate', 'paymentForm', 'deliveryMethod', 'invoiceRequested', 'currency'] as const;
-export const defaultsNeedRefresh = (value: ClientOrderDefaults) => Boolean(value.pending || value.incomplete
-  || value.readState?.refreshPending || value.readState?.stale);
+export const defaultsNeedRefresh = (value: ClientOrderDefaults) => value.readState?.referencesComplete === true
+  ? Boolean(value.pending || value.readState?.refreshPending)
+  : Boolean(value.pending || value.incomplete || value.readState?.refreshPending || value.readState?.stale);
+
+/** Reference freshness and dynamic credit/shipment checks have separate authority. */
+export function mergeDefaultCounterparty(current: ClientOrderCounterpartyOption | null,
+  defaults: ClientOrderDefaults, counterpartyGuid: string): ClientOrderCounterpartyOption | null {
+  if (defaults.counterparty?.guid !== counterpartyGuid) return current;
+  const restrictionsKnown = defaults.restrictionsKnown === true || (defaults.restrictionsKnown == null
+    && !defaultsNeedRefresh(defaults) && defaults.readState?.verificationRequired !== true);
+  return {...current, ...defaults.counterparty, restrictionsKnown,
+    hasDebt: restrictionsKnown ? defaults.counterparty.hasDebt ?? defaults.hasDebt ?? null : current?.hasDebt ?? null,
+    shipmentProhibited: restrictionsKnown ? defaults.counterparty.shipmentProhibited ?? defaults.shipmentProhibited ?? null : current?.shipmentProhibited ?? null,
+    debtReason: restrictionsKnown ? defaults.counterparty.debtReason ?? defaults.debtReason ?? null : current?.debtReason ?? null,
+  };
+}
 
 /** Reference suggestions never authorize a write. A manually touched field, including an
  * explicit clear or same-value choice, is fenced until the customer/org context changes. */
@@ -37,6 +51,7 @@ export function mergeDefaultSuggestions(draft: DraftOrder, selections: DefaultSe
   if (!touched.has('priceTypeGuid') && !touched.has('priceTypeName') && !draft.priceTypeGuid && priceType?.guid) {
     next.priceTypeGuid = priceType.guid; next.priceTypeName = priceType.name;
   }
+  // The customer default is not an explicit delivery or pickup choice.
   for (const field of ['deliveryDate', 'paymentForm'] as const) {
     if (!touched.has(field) && !draft[field] && defaults[field] != null) next[field] = defaults[field];
   }
@@ -48,14 +63,14 @@ export function mergeDefaultSuggestions(draft: DraftOrder, selections: DefaultSe
       ? item
       : {...item, priceTypeGuid: next.priceTypeGuid, priceTypeName: next.priceTypeName});
   }
-  const restrictionsKnown = defaults.restrictionsKnown === true || (defaults.restrictionsKnown == null
-    && !defaultsNeedRefresh(defaults) && defaults.readState?.verificationRequired !== true);
-  if (defaults.counterparty?.guid === context.counterpartyGuid) refs.counterparty = {
-    ...selections.counterparty, ...defaults.counterparty,
-    hasDebt: restrictionsKnown ? defaults.counterparty.hasDebt ?? defaults.hasDebt ?? null : selections.counterparty?.hasDebt ?? null,
-    shipmentProhibited: restrictionsKnown ? defaults.counterparty.shipmentProhibited ?? defaults.shipmentProhibited ?? null : selections.counterparty?.shipmentProhibited ?? null,
-    debtReason: restrictionsKnown ? defaults.counterparty.debtReason ?? defaults.debtReason ?? null : selections.counterparty?.debtReason ?? null,
-  };
+  refs.counterparty = mergeDefaultCounterparty(selections.counterparty, defaults, context.counterpartyGuid);
   const changed = Object.keys(next).some(key => next[key as keyof DraftOrder] !== draft[key as keyof DraftOrder]);
   return {draft: changed ? next : draft, selections: refs};
+}
+
+/** Coverage readiness is separate from whether the exact 1C choices are usable. */
+export function defaultsUnavailableMessage(state?: ClientOrderDefaults['readState'] | null) {
+  return state?.defaultsReason === 'source-defaults-reference-unavailable'
+    ? 'Некоторые настройки клиента из 1С недоступны для выбора. Проверьте соглашение, договор, склад и вид цены; выберите доступные значения. Уже выбранные значения сохранены.'
+    : null;
 }

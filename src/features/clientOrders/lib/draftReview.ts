@@ -1,10 +1,25 @@
-import type { ClientOrder } from '@/utils/clientOrdersService';
 import { formatMoney, getPackageMultiplier, hasManualPrice, normalizeQuantityForPayload, type DraftOrder } from '../clientOrdersShared';
+import type { ClientOrder } from '@/utils/clientOrdersService';
+
+export function isOrderVersionConflict(code: unknown): code is 'ORDER_CONTENT_CONFLICT' | 'LEGACY_DRAFT_CONFLICT' {
+  return code === 'ORDER_CONTENT_CONFLICT' || code === 'LEGACY_DRAFT_CONFLICT';
+}
+
+export function isDeviceDraftVersionConflict(order: Pick<ClientOrder, 'draftReview' | 'lastExportError'>) {
+  return isOrderVersionConflict(order.draftReview?.code)
+    // Older device drafts only persisted the server message.
+    || !!order.lastExportError?.startsWith('Заказ уже изменился. Откройте актуальную версию');
+}
 
 export function reviewFromError(error: unknown, warehouseGuid?: string | null): ClientOrder['draftReview'] {
   const value = error as { backendErrorCode?: string; message?: string; errorDetails?: any };
-  if (!['STOCK_SHORTAGE', 'REFERENCE_STALE', 'PRICE_REVIEW_REQUIRED', 'ORDER_CHANGE_REVIEW_REQUIRED', 'ORDER_CONTENT_CONFLICT', 'LEGACY_DRAFT_CONFLICT'].includes(value?.backendErrorCode || '')) return null;
-  return { code: value.backendErrorCode!, message: value.message || 'Заказ требует проверки',
+  const kind: unknown = value?.errorDetails?.kind;
+  const code = isOrderVersionConflict(kind) ? kind : value?.backendErrorCode;
+  if (isOrderVersionConflict(code)) {
+    return { code, message: 'Версия заказа изменилась', warehouseGuid, checkedAt: new Date().toISOString() };
+  }
+  if (!code || !['STOCK_SHORTAGE', 'REFERENCE_STALE', 'PRICE_REVIEW_REQUIRED', 'ORDER_CHANGE_REVIEW_REQUIRED', 'ORDER_CONTENT_CONFLICT', 'LEGACY_DRAFT_CONFLICT'].includes(code)) return null;
+  return { code, message: value.message || 'Заказ требует проверки',
     warehouseGuid, checkedAt: new Date().toISOString(), details: value.errorDetails };
 }
 

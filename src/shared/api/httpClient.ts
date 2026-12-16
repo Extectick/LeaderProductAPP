@@ -10,7 +10,7 @@ import {
   refreshToken as refreshTokens,
 } from '@/utils/tokenService';
 import { mapHttpStatusToErrorCode, type AppErrorCode } from '@/src/shared/errors/appError';
-import { SERVER_CONNECTION_UNAVAILABLE_MESSAGE } from '@/src/shared/errors/userErrorMessage';
+import { isHtmlErrorBody, SERVER_CONNECTION_UNAVAILABLE_MESSAGE } from '@/src/shared/errors/userErrorMessage';
 import { setServerReachable, setServerUnavailable } from '@/src/shared/network/serverStatus';
 import { addMonitoringBreadcrumb } from '@/src/shared/monitoring';
 import { withDeadline } from '@/src/shared/network/withDeadline';
@@ -18,6 +18,9 @@ import { withDeadline } from '@/src/shared/network/withDeadline';
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
 type BodyLike = any; // JSON | FormData | string | Blob | ArrayBuffer
+// A transport from the previous network may fail after a later request succeeded.
+let requestSequence = 0;
+let lastReachableRequest = 0;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const AUTH_WAIT_TIMEOUT_MS = 15_000;
 const DEFAULT_GET_NETWORK_RETRY_DELAYS_MS = [350, 1_000] as const;
@@ -31,6 +34,9 @@ export interface HttpResponse<T> {
   errorCode?: AppErrorCode;
   backendErrorCode?: string;
   errorDetails?: any;
+  diagnosticId?: string;
+  requestId?: string;
+  gatewayResponse?: boolean;
   retryAfterMs?: number;
 }
 
@@ -71,8 +77,11 @@ function buildHeaders(base: Record<string, string>, token: string | null, isForm
 
 async function parseResponse<Res>(
   response: Response
-): Promise<{ data: Res | undefined; meta?: any; message?: string; backendErrorCode?: string; errorDetails?: any }> {
+): Promise<Pick<HttpResponse<Res>, 'data' | 'meta' | 'message' | 'backendErrorCode' | 'errorDetails' | 'diagnosticId' | 'gatewayResponse'>> {
   const ct = response.headers.get('content-type') || '';
+  if (!response.ok && /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(ct)) {
+    return { gatewayResponse: true };
+  }
   const contentDisposition = response.headers.get('content-disposition') || '';
   const isBinaryAttachment =
     contentDisposition.toLowerCase().includes('attachment') ||
@@ -92,10 +101,13 @@ async function parseResponse<Res>(
     const message = (json && (json.message || (typeof json.error === 'string' ? json.error : undefined))) as string | undefined;
     const backendErrorCode = json && typeof json.error === 'object' ? json.error?.code : undefined;
     const errorDetails = json && typeof json.error === 'object' ? json.error?.details : undefined;
-    return { data, meta, message, backendErrorCode, errorDetails };
+    const diagnosticId = typeof json?.diagnosticId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(json.diagnosticId)
+      ? json.diagnosticId : undefined;
+    return { data, meta, message, backendErrorCode, errorDetails, diagnosticId };
   } catch (error: any) {
     if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error;
     const text = await response.text();
+    if (!response.ok && isHtmlErrorBody(text)) return { gatewayResponse: true };
     return { data: undefined, message: text || undefined };
   }
 }
@@ -108,6 +120,12 @@ export async function httpRequest<Req = undefined, Res = any>(
   const effectiveTimeoutMs = timeoutMs === undefined ? DEFAULT_REQUEST_TIMEOUT_MS : timeoutMs;
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
 
+  let attemptId = 0;
+  const markReachable = () => {
+    if (options.passive) return;
+    lastReachableRequest = Math.max(lastReachableRequest, attemptId);
+    setServerReachable();
+  };
   let token: string | null = null;
   const isForm = isFormData(body);
   const isGetLike = method === 'GET';
@@ -126,6 +144,7 @@ export async function httpRequest<Req = undefined, Res = any>(
       } catch { /* fail closed */ }
       if (!matches) throw new Error('ACCOUNT_CHANGED');
     }
+    attemptId = ++requestSequence;
     const h = buildHeaders(headers, tk, isForm);
     let reqBody: BodyInit | undefined;
     if (!isGetLike) {
@@ -205,7 +224,7 @@ export async function httpRequest<Req = undefined, Res = any>(
         addMonitoringBreadcrumb('http_401_refresh_failed', { path });
         const failure = getLastRefreshFailure();
         if (hasAuthSessionExpired() || failure?.kind === 'invalid') {
-          setServerReachable();
+          markReachable();
           return {
             ok: false,
             status: 401,
@@ -215,7 +234,7 @@ export async function httpRequest<Req = undefined, Res = any>(
         }
 
         if (failure?.kind === 'network') {
-          setServerUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
+          if (attemptId >= lastReachableRequest) setServerUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
           return {
             ok: false,
             status: 0,
@@ -255,21 +274,30 @@ export async function httpRequest<Req = undefined, Res = any>(
         }
 
         await logout();
-        setServerReachable();
+        markReachable();
         return { ok: false, status: 401, message: 'Сессия истекла. Войдите заново.', errorCode: 'UNAUTHORIZED' };
       }
       token = newToken;
       result = await doFetchWithNetworkRetry(token);
     }
 
-    if (!options.passive) setServerReachable();
     const { response, parsed } = result;
+    // A gateway error or captive portal must not restart online sync.
+    if (path === '/health' && options.skipAuth) {
+      if (response.ok && (parsed.data as {ok?: boolean} | undefined)?.ok !== true) {
+        return {ok: false, status: 503, message: SERVER_CONNECTION_UNAVAILABLE_MESSAGE, errorCode: 'SERVER_ERROR'};
+      }
+      if (response.ok) markReachable();
+    } else {
+      markReachable();
+    }
     const status = response.status;
     const { data, meta, message, backendErrorCode, errorDetails } = parsed;
 
     if (!response.ok) {
       addMonitoringBreadcrumb('http_error_response', { path, status });
       const retryAfter = status === 429 || status === 503 ? response.headers.get('retry-after') : null;
+      const requestId = response.headers.get('x-request-id');
       return {
         ok: false,
         status,
@@ -278,6 +306,9 @@ export async function httpRequest<Req = undefined, Res = any>(
         errorCode: mapHttpStatusToErrorCode(status),
         backendErrorCode,
         errorDetails,
+        ...(parsed.diagnosticId ? { diagnosticId: parsed.diagnosticId } : {}),
+        ...(requestId && /^[a-z0-9_-]{1,96}$/i.test(requestId) ? { requestId } : {}),
+        ...(parsed.gatewayResponse ? { gatewayResponse: true } : {}),
       };
     }
 
@@ -306,7 +337,7 @@ export async function httpRequest<Req = undefined, Res = any>(
       ? 'Request timeout'
       : error?.message || 'Network error';
     addMonitoringBreadcrumb('http_network_error', { path, message: technicalMessage });
-    if (!options.passive) {
+    if (!options.passive && attemptId >= lastReachableRequest) {
       setServerUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
       await handleBackendUnavailable(SERVER_CONNECTION_UNAVAILABLE_MESSAGE);
     }

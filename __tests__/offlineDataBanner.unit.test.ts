@@ -1,136 +1,230 @@
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { Animated, StyleSheet } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { OfflineDataBanner, OfflineProductDataNote } from '../src/features/clientOrders/screen/mobile/OfflineDataBanner';
+import { APP_TOOLBAR_LAYOUT } from '../components/ui/appToolbarLayout';
+import { OfflineProductDataNote } from '../src/features/clientOrders/screen/mobile/OfflineDataBanner';
+import { OrdersListError, OrdersListHeader } from '../src/features/clientOrders/screen/mobile/OrdersListHeader';
+import { describeOrderListFailure } from '../src/features/clientOrders/lib/orderListDiagnostics';
+import { getClientOrdersDiagnostic } from '../utils/clientOrdersService';
+import type { OfflineSyncTransfer } from '../src/features/clientOrders/offline/offlineOrdersSync';
+
 jest.mock('react-native-paper', () => {
   const React = require('react');
-  const host = (name: string) => (props: any) => React.createElement(name, props, props.children);
-  return { Icon: host('Icon'), ProgressBar: host('ProgressBar'), Text: host('PaperText'), TouchableRipple: host('TouchableRipple') };
+  return { Text: (props: any) => React.createElement('PaperText', props, props.children) };
 });
-let screen: ReactTestRenderer;
-const render = async (component: React.ReactElement) => { await act(async () => { screen = create(component); }); };
-afterEach(async () => { await act(async () => { screen?.unmount(); }); });
-const props = { ready: false, syncedAt: null, loading: false, progress: null, error: null, onRefresh: jest.fn() };
+jest.mock('../src/features/help/components/HelpPrimitives', () => ({ HelpIcon: 'HelpIcon' }));
+jest.mock('../utils/clientOrdersService', () => ({ getClientOrdersDiagnostic: jest.fn() }));
+jest.mock('../utils/appVersion', () => ({ getAppVersionInfo: () => ({ fullVersionLabel: '0.1.49.9', nativeBuild: '48' }) }));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn().mockResolvedValue(true) }));
 
-it('offers initial preparation as a compact full-width button', async () => {
-  await render(React.createElement(OfflineDataBanner, props));
-  const button = screen.root.findByType('TouchableRipple' as any);
-  expect(button.props.accessibilityLabel).toBe('Загрузить данные для офлайна');
-  expect(StyleSheet.flatten(button.props.style)).toMatchObject({ alignSelf: 'stretch', borderRadius: 0 });
-  button.props.onPress();
-  expect(props.onRefresh).toHaveBeenCalled();
-});
-it('shows actual progress with no second spinner and disables repeated taps', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, loading: true, progress: 0.45,
-    transfer: { entity: 'selling-prices', updating: false, completed: 11, total: 12, itemsLoaded: 7000, itemsTotal: 7879 } }));
-  expect(screen.root.findByType('TouchableRipple' as any).props.disabled).toBe(true);
-  expect(screen.root.findByType('ProgressBar' as any).props).toMatchObject({ progress: 0.45, indeterminate: false });
-  const texts = screen.root.findAllByType('PaperText' as any);
-  expect(texts.map((text) => text.props.children.replace(/\s/g, ' '))).toEqual(['Загружаем цены', '7 000/7 879']);
-  expect(screen.root.findByType('TouchableRipple' as any).props.accessibilityLabel).toContain('элементы:');
-  expect(texts.every((text) => text.props.numberOfLines === 1)).toBe(true);
-  expect(screen.root.findByType('ProgressBar' as any).props.style.height).toBe(40);
-});
-it('shows an indeterminate strip while obtaining the manifest', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, loading: true }));
-  expect(screen.root.findByType('ProgressBar' as any).props.indeterminate).toBe(true);
-  expect(screen.root.findAllByType('PaperText' as any).map((text) => text.props.children)).toEqual(['Проверяем изменения']);
-});
-it('shows an unknown delta size honestly and keeps both texts in one line', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, loading: true, progress: 0.6,
-    transfer: { entity: 'selling-prices', updating: true, completed: 10, total: 12, itemsLoaded: 1000, itemsTotal: null } }));
-  const texts = screen.root.findAllByType('PaperText' as any);
-  expect(texts.map((text) => text.props.children.replace(/\s/g, ' '))).toEqual(['Обновляем цены', '1 000/…']);
-  expect(texts.every((text) => text.props.numberOfLines === 1)).toBe(true);
-  expect(texts[1].props.style.flexShrink).toBe(0);
-});
-it('shows zero rows for an empty directory and no misleading directory counter while committing', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, loading: true, progress: 0.99,
-    transfer: { entity: 'manager-stock', updating: true, completed: 11, total: 12, itemsLoaded: 0, itemsTotal: 0 } }));
-  expect(screen.root.findAllByType('PaperText' as any)[1].props.children).toBe('0/0');
-  await act(async () => { screen.update(React.createElement(OfflineDataBanner, { ...props, loading: true, progress: 0.99,
-    transfer: { entity: null, updating: false, completed: 12, total: 12 } })); });
-  expect(screen.root.findAllByType('PaperText' as any).map((text) => text.props.children)).toEqual(['Проверка завершена']);
-});
-it('keeps the date and refresh action after completion or a failed refresh', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, ready: true, syncedAt: '2026-09-10T10:00:00Z' }));
-  expect(screen.root.findByType('TouchableRipple' as any).props.accessibilityLabel).toContain('10.09.');
-  expect(screen.root.findByType('TouchableRipple' as any).props.disabled).toBe(false);
-  await act(async () => { screen.update(React.createElement(OfflineDataBanner, { ...props, ready: true, syncedAt: '2026-09-10T10:00:00Z', error: 'Нет сети' })); });
-  expect(screen.root.findByType('TouchableRipple' as any).props.accessibilityLabel).toBe('Не удалось загрузить данные');
-  expect(screen.root.findByType('TouchableRipple' as any).props.accessibilityHint).toContain('10.09.');
-  expect(screen.root.findByType('PaperText' as any).props.children).toBe('Не удалось загрузить данные');
-  expect(screen.root.findByType('PaperText' as any).props.numberOfLines).toBe(1);
-});
-it.each([
-  ['catalog', 'номенклатуру'], ['organizations', 'организации'], ['warehouses', 'склады'],
-  ['counterparties', 'клиентов'], ['agreements', 'соглашения'], ['contracts', 'договоры'],
-  ['delivery-addresses', 'адреса'], ['price-types', 'виды цен'], ['order-options', 'настройки заказов'],
-  ['selling-prices', 'цены'], ['stock', 'остатки'], ['manager-stock', 'резервы'],
-])('labels every directory with a one-line update message: %s', async (entity, name) => {
-  await render(React.createElement(OfflineDataBanner, { ...props, loading: true, progress: 0.5,
-    transfer: { entity: entity as any, updating: true, completed: 6, total: 12 } }));
-  const text = screen.root.findAllByType('PaperText' as any)[0];
-  expect(text.props.children).toBe(`Обновляем ${name}`);
-  expect(text.props).toMatchObject({ numberOfLines: 1, ellipsizeMode: 'tail', maxFontSizeMultiplier: 1.2 });
-  expect(StyleSheet.flatten(text.props.style)).toMatchObject({ flex: 1, minWidth: 0 });
-  expect(StyleSheet.flatten(screen.root.findByType('TouchableRipple' as any).props.style).overflow).toBe('hidden');
-});
-it('hides product freshness online and restores the compact note offline', async () => {
-  await render(React.createElement(OfflineProductDataNote, { online: true, syncedAt: '2026-09-10T10:00:00Z' }));
-  expect(screen.toJSON()).toBeNull();
-  await act(async () => { screen.update(React.createElement(OfflineProductDataNote, { online: false, syncedAt: '2026-09-10T10:00:00Z' })); });
-  const note = screen.root.findByType('PaperText' as any);
-  expect(note.props.children).toContain('Цены и остатки обновлены');
-  expect(note.props.style).toMatchObject({ fontSize: 11, paddingVertical: 3 });
-});
-it('does not invent a date when offline data has never been prepared', async () => {
-  await render(React.createElement(OfflineProductDataNote, { online: false, syncedAt: null }));
-  expect(screen.root.findByType('PaperText' as any).props.children).toContain('ещё не загружены');
+let screen: ReactTestRenderer | undefined;
+const render = async (component: React.ReactElement) => {
+  await act(async () => {
+    if (screen) screen.update(component);
+    else screen = create(component);
+  });
+  return screen!;
+};
+afterEach(async () => {
+  await act(async () => { screen?.unmount(); });
+  screen = undefined;
 });
 
-it('shows offline and the last sync date in the same compact strip', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, online: false, ready: true, syncedAt: '2026-09-10T10:00:00Z' }));
-  const button = screen.root.findByType('TouchableRipple' as any);
-  expect(button.props.accessibilityLabel).toContain('Офлайн · Данные:');
-  expect(button.props.accessibilityLabel).toContain('10.09.');
-  expect(button.props.disabled).toBe(true);
-  expect(button.props.accessibilityState.busy).toBe(false);
-  expect(screen.root.findByType('Icon' as any).props.source).toBe('cloud-off-outline');
-  expect(StyleSheet.flatten(screen.root.findByProps({ testID: 'orders-sync-strip' }).props.style)).toMatchObject({ borderRadius: 0, backgroundColor: '#F1F5F9' });
+const mockWorkspace = () => ({
+  filters: { search: '' },
+  setFilters: jest.fn(),
+  online: true,
+  offlineDataReady: false,
+  offlineDataLoadedAt: null as string | null,
+  syncingOfflineData: false,
+  offlineDataProgress: null as number | null,
+  offlineDataTransfer: null as OfflineSyncTransfer | null,
+  offlineDataError: null as string | null,
+  refreshOfflineData: jest.fn(),
+  queuedDeviceDraftsCount: 0,
+  syncingDeviceDrafts: false,
+  syncDeviceDrafts: jest.fn(),
+});
+const header = (workspace: ReturnType<typeof mockWorkspace>, overrides?: Partial<React.ComponentProps<typeof OrdersListHeader>>) => React.createElement(OrdersListHeader, {
+  workspace: workspace as unknown as React.ComponentProps<typeof OrdersListHeader>['workspace'],
+  activeFilters: 0, onBack: jest.fn(), onOpenFilters: jest.fn(), ...overrides,
+});
+const stamp = (result: ReactTestRenderer) => result.root.findAllByProps({ testID: 'orders-offline-data-stamp' })
+  .find(node => typeof node.props.onPress === 'function')!;
+
+it('shows a short notification, fetches authorized diagnostics only on tap, and keeps dismissal separate', async () => {
+  const diagnosticId = 'b94562e1-647f-44db-9690-48dd4e94d731';
+  const error = '<html><title>502 Bad Gateway</title><body>nginx/1.30.6</body></html>';
+  const diagnostic = describeOrderListFailure({ status: 502, diagnosticId, requestId: 'edge-abc123' }, 'list');
+  const onClose = jest.fn();
+  jest.mocked(getClientOrdersDiagnostic).mockClear().mockResolvedValue('Сбой чтения 1С. Кадр orders:168.');
+  jest.mocked(Clipboard.setStringAsync).mockClear();
+  const result = await render(React.createElement(OrdersListError, { error, diagnostic, userId: 121, onClose }));
+  const copy = () => result.root.findAllByProps({ testID: 'orders-list-error-copy' })
+    .find(node => typeof node.props.onPress === 'function')!;
+  expect(copy().props.accessibilityLabel).toBe('Не удалось загрузить заказы клиентов.');
+  expect(JSON.stringify(result.toJSON())).not.toContain('nginx');
+  expect(getClientOrdersDiagnostic).not.toHaveBeenCalled();
+  await act(async () => copy().props.onPress());
+  expect(getClientOrdersDiagnostic).toHaveBeenCalledWith(diagnosticId, 121, expect.any(AbortSignal));
+  const report = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0];
+  expect(report).toContain('Пользователь: ID 121');
+  expect(report).toContain('HTTP: 502');
+  expect(report).toContain('ID запроса: edge-abc123');
+  expect(report).toContain('0.1.49.9');
+  expect(report).toContain('Сбой чтения 1С. Кадр orders:168.');
+  expect(report).not.toContain('nginx');
+  await act(async () => result.root.findByProps({ label: 'Закрыть сообщение об ошибке' }).props.onPress());
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(getClientOrdersDiagnostic).toHaveBeenCalledTimes(1);
 });
 
-it('does not show a network error or an endless loader in known offline mode', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, online: false, loading: true, error: 'Нет связи с сервером' }));
-  const button = screen.root.findByType('TouchableRipple' as any);
-  expect(button.props.accessibilityLabel).toBe('Офлайн · Данные не загружены');
-  expect(button.props.accessibilityHint).not.toContain('Сохранённые данные доступны');
-  expect(button.props.accessibilityState).toEqual({ disabled: true, busy: false });
-  expect(screen.root.findAllByType('ProgressBar' as any)).toHaveLength(0);
+it('copies HTTP diagnostics locally when a gateway error has no server report', async () => {
+  jest.mocked(getClientOrdersDiagnostic).mockClear();
+  jest.mocked(Clipboard.setStringAsync).mockClear();
+  const diagnostic = describeOrderListFailure({ status: 502, gatewayResponse: true }, 'list');
+  const result = await render(React.createElement(OrdersListError, {
+    error: 'Сервер временно недоступен.', diagnostic, userId: 121, onClose: jest.fn(),
+  }));
+  const copy = result.root.findAllByProps({ testID: 'orders-list-error-copy' })
+    .find(node => typeof node.props.onPress === 'function')!;
+  await act(async () => copy.props.onPress());
+  expect(getClientOrdersDiagnostic).not.toHaveBeenCalled();
+  const report = jest.mocked(Clipboard.setStringAsync).mock.calls[0][0];
+  expect(report).toContain('HTTP: 502');
+  expect(report).toContain('Получена страница ошибки шлюза.');
 });
 
-it('restores the update action after reconnection', async () => {
-  await render(React.createElement(OfflineDataBanner, { ...props, online: false }));
-  await act(async () => { screen.update(React.createElement(OfflineDataBanner, { ...props, online: true })); });
-  const button = screen.root.findByType('TouchableRipple' as any);
-  expect(button.props.disabled).toBe(false);
-  expect(button.props.accessibilityLabel).toBe('Загрузить данные для офлайна');
-  expect(screen.root.findAllByType('Icon' as any).map(icon => icon.props.source)).toEqual(['database-sync-outline', 'download']);
+it('puts the title and status above search within the existing toolbar height', async () => {
+  const workspace = mockWorkspace();
+  const result = await render(header(workspace));
+  const toolbar = result.root.findByProps({ testID: 'orders-list-toolbar' });
+  const metadata = toolbar.findByProps({ testID: 'orders-list-toolbar-meta' });
+  const search = toolbar.findByProps({ testID: 'orders-list-search-surface' });
+  expect(StyleSheet.flatten(toolbar.props.style)).toMatchObject({
+    paddingTop: APP_TOOLBAR_LAYOUT.top, paddingBottom: 0,
+  });
+  expect(toolbar.findAll(node => node === metadata || node === search)).toEqual([metadata, search]);
+  expect(StyleSheet.flatten(search.props.style).height).toBe(APP_TOOLBAR_LAYOUT.actionSize);
+  const metadataStyle = StyleSheet.flatten(metadata.props.style);
+  expect(metadataStyle).toMatchObject({
+    height: APP_TOOLBAR_LAYOUT.bottom,
+  });
+  expect(metadataStyle.position).toBeUndefined();
+  expect(metadataStyle.backgroundColor).toBeUndefined();
+  expect(metadata.findAllByProps({ accessibilityRole: 'header' }).some(node => node.props.children === 'Заказы клиентов')).toBe(true);
+  expect(stamp(result).props.accessibilityLabel).toBe('Онлайн');
+  expect(StyleSheet.flatten(stamp(result).props.style({ pressed: false }))).toMatchObject({
+    width: APP_TOOLBAR_LAYOUT.actionSize, justifyContent: 'center',
+  });
+  expect(StyleSheet.flatten(stamp(result).findAllByProps({ children: 'Онлайн' })[0].props.style)).toMatchObject({ borderBottomWidth: 1 });
+  stamp(result).props.onPress();
+  expect(workspace.refreshOfflineData).toHaveBeenCalledWith(true);
 });
 
-it('keeps sending outside the refresh touch target and the progress spans both actions', async () => {
-  const send = jest.fn();
-  const { TouchableRipple } = require('react-native-paper');
-  await render(React.createElement(OfflineDataBanner, { ...props, loading: true,
-    trailingAction: React.createElement(TouchableRipple, { testID: 'send', onPress: send }) }));
-  const actions = screen.root.findAllByType('TouchableRipple' as any);
-  expect(actions).toHaveLength(2);
-  expect(actions[0].props.disabled).toBe(true);
-  expect(actions[0].findAllByProps({ testID: 'send' })).toHaveLength(0);
-  props.onRefresh.mockClear();
-  actions[1].props.onPress();
-  expect(send).toHaveBeenCalledTimes(1);
-  expect(props.onRefresh).not.toHaveBeenCalled();
-  expect(actions[0].findAllByType('ProgressBar' as any)).toHaveLength(0);
-  expect(screen.root.findAllByType('ProgressBar' as any)).toHaveLength(1);
+it('shows record counts above a thin progress line and offers retry after a failure', async () => {
+  const workspace = {
+    ...mockWorkspace(),
+    offlineDataReady: true,
+    offlineDataLoadedAt: new Date(2020, 11, 11, 23, 4).toISOString(),
+    syncingOfflineData: true,
+    offlineDataProgress: 0.45,
+    offlineDataTransfer: { entity: 'catalog', updating: false, completed: 1, total: 12, itemsLoaded: 1200, itemsTotal: 3000 } as const,
+  };
+  const result = await render(header(workspace));
+  expect(stamp(result).props.accessibilityLabel).toContain('Товары. 1200 из 3000 записей');
+  expect(stamp(result).props.accessibilityState).toEqual({ disabled: true, busy: true });
+  expect(stamp(result).props.accessibilityValue).toEqual({ min: 0, max: 100, now: 45 });
+  expect(StyleSheet.flatten(result.root.findByProps({ testID: 'orders-offline-progress' }).props.style)).toMatchObject({
+    position: 'absolute', left: 0, right: 0, bottom: 0, height: 2,
+  });
+  expect(StyleSheet.flatten(result.root.findByProps({ testID: 'orders-offline-progress-fill' }).props.style).width).toBe('45%');
+  await render(header({ ...workspace, offlineDataTransfer: { entity: 'contracts', updating: true, completed: 3, total: 12, itemsLoaded: 1200, itemsTotal: null } }));
+  expect(stamp(result).props.accessibilityLabel).toContain('Договоры. 3 из 12 этапов');
+  await render(header({ ...workspace, syncingOfflineData: false, offlineDataError: 'Ошибка загрузки' }));
+  expect(stamp(result).props.accessibilityLabel).toBe('Онлайн. Не удалось загрузить данные');
+  expect(stamp(result).props.accessibilityHint).toContain('повторить');
+  expect(stamp(result).props.disabled).toBe(false);
+  expect(result.root.findAllByProps({ testID: 'orders-offline-progress' })).toHaveLength(0);
+});
+
+it('keeps the last date offline and re-enables refresh on reconnection', async () => {
+  const workspace = {
+    ...mockWorkspace(),
+    offlineDataReady: true,
+    offlineDataLoadedAt: new Date(2020, 11, 11, 23, 4).toISOString(),
+    online: false,
+    syncingOfflineData: true,
+    offlineDataError: 'Нет связи с сервером',
+  };
+  const result = await render(header(workspace));
+  expect(stamp(result).props.accessibilityLabel).toBe('оффлайн 11.12.2020');
+  expect(stamp(result).props.accessibilityState).toEqual({ disabled: true, busy: false });
+  expect(result.root.findAllByProps({ testID: 'orders-offline-progress' })).toHaveLength(0);
+  await render(header({ ...workspace, online: true, syncingOfflineData: false }));
+  expect(stamp(result).props.disabled).toBe(false);
+});
+
+it('uses the assistant menu for filters, offline download, the design test and queued orders', async () => {
+  const workspace = { ...mockWorkspace(), queuedDeviceDraftsCount: 2 };
+  const onOpenFilters = jest.fn();
+  const onOpenCatalog = jest.fn();
+  const result = await render(header(workspace, { activeFilters: 1, onOpenFilters, onOpenCatalog }));
+  const menuButton = () => result.root.findAllByProps({ testID: 'orders-menu-button' }).find(node => node.props.accessibilityRole === 'button')!;
+  const invoke = async (label: string) => {
+    await act(async () => menuButton().props.onPress());
+    expect(menuButton().props.accessibilityState.expanded).toBe(true);
+    const action = result.root.findAllByProps({ accessibilityLabel: label }).find(node => typeof node.props.onPress === 'function');
+    expect(action).toBeDefined();
+    await act(async () => action!.props.onPress());
+    expect(menuButton().props.accessibilityState.expanded).toBe(false);
+  };
+  await invoke('Фильтры (1)');
+  expect(onOpenFilters).toHaveBeenCalledTimes(1);
+  await invoke('Загрузить оффлайн');
+  expect(workspace.refreshOfflineData).toHaveBeenCalledWith(true);
+  await invoke('Отправить заказы (2)');
+  expect(workspace.syncDeviceDrafts).toHaveBeenCalledWith({ force: true });
+  await invoke('Тест дизайна');
+  expect(onOpenCatalog).toHaveBeenCalledTimes(1);
+
+  await render(header(workspace));
+  await act(async () => menuButton().props.onPress());
+  expect(result.root.findAllByProps({ accessibilityLabel: 'Тест дизайна' })).toHaveLength(0);
+  expect(result.root.findAllByProps({ accessibilityLabel: 'Обновить список' })).toHaveLength(0);
+});
+
+it('animates the same orders menu button in both directions on opening and dismissing', async () => {
+  const timing = jest.spyOn(Animated, 'timing').mockReturnValue({ start: jest.fn(), stop: jest.fn(), reset: jest.fn() });
+  try {
+    const result = await render(header(mockWorkspace()));
+    const button = () => result.root.findAllByProps({ testID: 'orders-menu-button' }).find(node => node.props.accessibilityRole === 'button')!;
+    const mounted = button();
+    await act(async () => mounted.props.onPress());
+    expect(button()).toBe(mounted);
+    expect(button().props.accessibilityLabel).toBe('Закрыть меню заказов');
+    expect(timing).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, duration: 180, useNativeDriver: true }));
+
+    const dismiss = result.root.findAllByProps({ testID: 'orders-list-menu-dismiss' }).find(node => typeof node.props.onPress === 'function')!;
+    await act(async () => dismiss.props.onPress());
+    expect(button()).toBe(mounted);
+    expect(button().props.accessibilityLabel).toBe('Меню заказов');
+    expect(timing).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ toValue: 0, duration: 180, useNativeDriver: true }));
+  } finally {
+    timing.mockRestore();
+  }
+});
+
+it('shows product freshness in the picker only offline', async () => {
+  const props = { syncedAt: '2026-09-10T10:00:00Z' };
+  const result = await render(React.createElement(OfflineProductDataNote, { ...props, online: true }));
+  expect(result.toJSON()).toBeNull();
+  await render(React.createElement(OfflineProductDataNote, { ...props, online: false }));
+  expect(result.root.findByType('PaperText' as any).props.children).toContain('Цены и остатки обновлены');
+});
+
+it('does not show a product freshness date before the first sync', async () => {
+  const result = await render(React.createElement(OfflineProductDataNote, { online: false, syncedAt: null }));
+  expect(result.root.findByType('PaperText' as any).props.children).toContain('ещё не загружены');
 });

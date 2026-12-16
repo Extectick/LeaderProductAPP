@@ -8,8 +8,32 @@ import { assertSQLiteAvailable, manageSQLiteConnection, withSQLiteActivity } fro
 import type { ClientOrderProduct } from '@/utils/clientOrdersService';
 import type { CatalogChange, CatalogProduct, CatalogSearchResult } from '../model/catalog.types';
 
+import { offlineSearchIndexes, directoryIndexes } from './offlineSearchSql';
+
 const DATABASE_NAME = 'leader-product-catalog.db';
-const DATABASE_VERSION = 6;
+const DATABASE_VERSION = 9;
+
+// Rebuild from the canonical rows, including on upgrade from the old FTS.
+// Scanning GUID UNINDEXED for each changed product was quadratic. Snapshot
+// imports now build only once and a delta visits the old index once per batch.
+const indexProducts = `
+  INSERT INTO catalog_products_fts(guid, name, code, article, sku, barcodes)
+  SELECT p.guid, p.name, coalesce(p.code,''), coalesce(p.article,''), coalesce(p.sku,''),
+    coalesce((SELECT group_concat(CASE WHEN type = 'object' THEN json_extract(value,'$.barcode') END, ' ')
+      FROM json_each(CASE WHEN json_valid(p.packages_json) THEN p.packages_json ELSE '[]' END)), '')
+  FROM catalog_products p`;
+
+// Project the list card once per saved revision, including writes from older
+// app versions. Never rebuild the editor from this lossy projection.
+const draftCardSelect = `
+  SELECT user_id, id,
+    json_set(json_remove(order_json, '$.items', '$.events', '$.localDraft', '$.geoEvents'),
+      '$.itemsCount', coalesce(json_extract(order_json, '$.itemsCount'),
+        (SELECT count(*) FROM json_each(order_json, '$.items') WHERE NOT coalesce(CASE WHEN type = 'object' THEN json_extract(value, '$.isCancelled') END, 0))),
+      '$.linePriceTypeGuids', (SELECT json_group_array(DISTINCT json_extract(value, '$.priceType.guid'))
+        FROM json_each(order_json, '$.items') WHERE type = 'object' AND json_extract(value, '$.priceType.guid') IS NOT NULL))
+  FROM offline_drafts
+  WHERE intent = 'SAVE' AND status = 'ON_DEVICE' AND json_valid(order_json) AND json_valid(payload_json)`;
 
 type CatalogMeta = {
   epoch: string | null;
@@ -92,15 +116,18 @@ async function migrate(db: SQLite.SQLiteDatabase) {
     CREATE INDEX IF NOT EXISTS catalog_products_code_idx ON catalog_products(code COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS catalog_products_article_idx ON catalog_products(article COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS catalog_products_sku_idx ON catalog_products(sku COLLATE NOCASE);
-    CREATE VIRTUAL TABLE IF NOT EXISTS catalog_products_fts USING fts5(
+    DROP TABLE IF EXISTS catalog_products_fts;
+    CREATE VIRTUAL TABLE catalog_products_fts USING fts5(
       guid UNINDEXED,
       name,
       code,
       article,
       sku,
       barcodes,
+      prefix='2 3',
       tokenize='unicode61 remove_diacritics 2'
     );
+    ${indexProducts};
     CREATE TABLE IF NOT EXISTS offline_dataset_meta (
       user_id TEXT NOT NULL,
       entity TEXT NOT NULL,
@@ -212,6 +239,26 @@ async function migrate(db: SQLite.SQLiteDatabase) {
       order_json TEXT NOT NULL, payload_json TEXT NOT NULL, archived_at TEXT NOT NULL,
       PRIMARY KEY(api_scope, user_id, order_guid, client_order_id, client_revision, payload_hash)
     );
+    CREATE TABLE IF NOT EXISTS offline_draft_summaries (
+      user_id TEXT NOT NULL, draft_id TEXT NOT NULL, summary_json TEXT NOT NULL,
+      PRIMARY KEY(user_id, draft_id),
+      FOREIGN KEY(user_id, draft_id) REFERENCES offline_drafts(user_id, id) ON DELETE CASCADE
+    );
+    ${Number(current?.user_version ?? 0) < 9 ? `INSERT OR REPLACE INTO offline_draft_summaries ${draftCardSelect};` : ''}
+    -- Expo exclusive transactions may use a connection without foreign_keys.
+    CREATE TRIGGER IF NOT EXISTS draft_card_delete AFTER DELETE ON offline_drafts BEGIN
+      DELETE FROM offline_draft_lines WHERE user_id = OLD.user_id AND draft_id = OLD.id;
+      DELETE FROM offline_draft_summaries WHERE user_id = OLD.user_id AND draft_id = OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS draft_card_insert AFTER INSERT ON offline_drafts BEGIN
+      INSERT INTO offline_draft_summaries ${draftCardSelect} AND user_id = NEW.user_id AND id = NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS draft_card_update AFTER UPDATE ON offline_drafts BEGIN
+      DELETE FROM offline_draft_summaries WHERE user_id = OLD.user_id AND draft_id = OLD.id;
+      INSERT INTO offline_draft_summaries ${draftCardSelect} AND user_id = NEW.user_id AND id = NEW.id;
+    END;
+    ${offlineSearchIndexes}
+    ${directoryIndexes}
     PRAGMA user_version = ${DATABASE_VERSION};
       `);
       await tx.runAsync(`INSERT INTO catalog_meta(key,value) VALUES ('offlineDraftLegacyApiScope',?) ON CONFLICT(key) DO NOTHING`, API_BASE_URL);
@@ -533,6 +580,7 @@ function buildFtsQuery(search: string) {
 }
 
 export type CatalogCommercialContext = {
+  signal?: AbortSignal;
   historyUserId?: string;
   historyFetchedAt?: string;
   counterpartyGuid?: string;
@@ -568,14 +616,22 @@ function offlineStockScope(userId: string, context: CatalogCommercialContext) {
 
 function availableStockQuery(userId: string, context: CatalogCommercialContext) {
   const scope = offlineStockScope(userId, context);
-  const total = (table: string, column: string) => `COALESCE((
-    SELECT SUM(${column}) FROM ${table}
-    WHERE ${scope.where} AND product_guid = p.guid
-    GROUP BY ${scope.group} ORDER BY ${scope.order} LIMIT 1
-  ), 0)`;
+  // Each register independently prefers the exact organization, even if its
+  // balance is zero. No GROUP BY or temporary sort inside the product scan.
+  const sum = (column: string) => context.organizationGuid
+    ? `COALESCE(SUM(CASE WHEN organization_guid IS NOT NULL THEN ${column} END), SUM(${column}))`
+    : `SUM(${column})`;
+  const reserve = `SELECT ${sum('reserved')} FROM offline_manager_stock
+    WHERE ${scope.where} AND product_guid = p.guid`;
+  // min(quantity, free + max(ownReserve, 0)) > 0. CASE skips the reserve
+  // lookup whenever the physical/free balance already determines the result.
   return {
-    sql: `MAX(MIN(${total('offline_stock', 'quantity')}, ${total('offline_stock', 'free_available')} + MAX(${total('offline_manager_stock', 'reserved')}, 0)), 0)`,
-    args: [...scope.args, ...scope.orderArgs, ...scope.args, ...scope.orderArgs, ...scope.args, ...scope.orderArgs],
+    sql: `(SELECT CASE
+        WHEN COALESCE(${sum('quantity')}, 0) <= 0 THEN 0
+        WHEN ${sum('free_available')} > 0 THEN 1
+        ELSE ${sum('free_available')} + COALESCE((${reserve}), 0) > 0 END
+      FROM offline_stock WHERE ${scope.where} AND product_guid = p.guid)`,
+    args: [...scope.args, ...scope.args],
   };
 }
 
@@ -598,6 +654,7 @@ async function loadOfflineStockByProduct(
     GROUP BY ${scope.group}
     ORDER BY product_guid, ${scope.order}
   `, ...stockArgs);
+  if (context.signal?.aborted) return new Map<string, any>();
   const reserves = await db.getAllAsync<any>(`
     SELECT product_guid, organization_guid, SUM(reserved) AS own_reserve
     FROM offline_manager_stock
@@ -630,17 +687,41 @@ async function loadOfflineStockByProduct(
   return stockByProduct;
 }
 
+// An offset remains the public contract. For sequential browsing keep just
+// the last row key per connection, never a second copy of products or prices.
+type BrowseCursor = { key: string; offset: number; name: string; guid: string; bucket: number };
+const nextBrowsePage = new WeakMap<SQLite.SQLiteDatabase, BrowseCursor>();
+
+// data_version changes on commits by other connections (including Expo's
+// exclusive transactions); total_changes() covers writes by this handle.
+async function readSearchScope(db: SQLite.SQLiteDatabase) {
+  return db.getFirstAsync<{ userId: string | null; version: string }>(`
+    SELECT (SELECT value FROM catalog_meta WHERE key = 'offlineActiveUserId') AS userId,
+           data_version || ':' || total_changes() AS version
+    FROM pragma_data_version
+    WHERE (SELECT value FROM catalog_meta WHERE key = 'epoch') <> ''
+      AND CAST((SELECT value FROM catalog_meta WHERE key = 'productCount') AS INTEGER) > 0
+  `);
+}
+
 export async function searchCatalogProducts(
   search: string,
   limit: number,
   offset: number,
   context: CatalogCommercialContext = {}
 ): Promise<CatalogSearchResult | null> {
+  return searchPage(search, limit, offset, context, true);
+}
+
+async function searchPage(
+  search: string, limit: number, offset: number, context: CatalogCommercialContext, allowSeek: boolean
+): Promise<CatalogSearchResult | null> {
+  if (context.signal?.aborted) return null;
   const db = await getCatalogDatabase();
-  if (!db) return null;
-  const meta = await readCatalogMeta();
-  if (!meta.epoch || meta.productCount <= 0) return null;
-  const activeUserId = await readMetaValue(db, 'offlineActiveUserId');
+  if (!db || context.signal?.aborted) return null;
+  const scope = await readSearchScope(db);
+  if (!scope || context.signal?.aborted) return null;
+  const activeUserId = scope.userId;
   const filterStock = !!context.inStockOnly && !!context.warehouseGuid;
   // Do not combine the new user's history with the previous user's prices or
   // personal reserves while the account's offline datasets are switching.
@@ -667,45 +748,112 @@ export async function searchCatalogProducts(
     // online result with missing prices or an apparently empty warehouse.
     if (ready.length !== requiredDatasets.length) return null;
   }
+  if (context.signal?.aborted) return null;
   const pageSize = Math.max(1, Math.min(100, limit));
   const fetchSize = pageSize + 1;
   const fts = buildFtsQuery(search);
   const args: (string | number)[] = [];
-  let pricePriority = '1';
+  let pricePriority = '';
   if (activeUserId && context.priceTypeGuid) {
     pricePriority = `CASE WHEN (
       SELECT price FROM offline_selling_prices
       WHERE user_id = ? AND product_guid = p.guid AND price_type_guid = ?
       ORDER BY ${OFFLINE_PRICE_ORDER} LIMIT 1
     ) > 0 THEN 0 ELSE 1 END`;
-    args.push(activeUserId, context.priceTypeGuid);
   }
   const conditions = ['p.is_active = 1'];
   if (context.purchasedOnly) {
-    conditions.push(`EXISTS (SELECT 1 FROM customer_purchases h WHERE h.user_id = ?
-      AND h.organization_guid = ? AND h.counterparty_guid = ? AND h.product_guid = p.guid)`);
+    conditions.push(`p.guid IN (SELECT product_guid FROM customer_purchases WHERE user_id = ?
+      AND organization_guid = ? AND counterparty_guid = ?)`);
     args.push(...historyScope);
-  }
-  if (fts) {
-    conditions.push('catalog_products_fts MATCH ?');
-    args.push(fts);
   }
   if (filterStock && activeUserId) {
     const stock = availableStockQuery(activeUserId, context);
     conditions.push(`(${stock.sql}) > 0`);
     args.push(...stock.args);
   }
-  // Filter and rank the entire matching set BEFORE LIMIT/OFFSET. Filtering or
-  // sorting only a hydrated page skips products and can stop infinite scrolling.
-  const rows = await db.getAllAsync<ProductRow>(`
-    SELECT p.guid, p.name, p.code, p.article, p.sku, p.is_weight,
-           p.base_unit_json, p.packages_json, p.image_hash,
-           ${pricePriority} AS price_priority
-    FROM ${fts ? 'catalog_products_fts f JOIN catalog_products p ON p.guid = f.guid' : 'catalog_products p'}
-    WHERE ${conditions.join(' AND ')}
-    ORDER BY ${fts ? 'bm25(catalog_products_fts), ' : ''}price_priority, p.name COLLATE NOCASE, p.guid
-    LIMIT ? OFFSET ?
-  `, ...args, fetchSize, Math.max(0, offset));
+  const commercialFilters = conditions.join(' AND ');
+  const where = fts ? commercialFilters + ' AND catalog_products_fts MATCH ?' : commercialFilters;
+  const priceArgs = activeUserId && context.priceTypeGuid ? [activeUserId, context.priceTypeGuid] : [];
+  const skip = Math.max(0, offset);
+  const columns = `p.guid, p.name, p.code, p.article, p.sku, p.is_weight,
+    p.base_unit_json, p.packages_json, p.image_hash`;
+  const alphabetical = 'p.name COLLATE NOCASE, p.guid';
+  let rows: ProductRow[];
+  let usedCursor = false;
+  if (pricePriority && !fts && !context.purchasedOnly) {
+    // Read priced rows in index order, stopping as soon as the page is full.
+    // Only scan the unpriced partition if the requested page needs it. Keep
+    // both partitions in a single SQLite snapshot; hydrate JSON after paging.
+    const key = JSON.stringify([scope.version, activeUserId, context.organizationGuid, context.counterpartyGuid,
+      context.warehouseGuid, context.priceTypeGuid, filterStock]);
+    const last = nextBrowsePage.get(db);
+    const cursor = allowSeek && last?.key === key && last.offset === skip ? last : null;
+    usedCursor = !!cursor;
+    // The explicit name bound lets SQLite seek catalog_products_name_idx;
+    // the tuple alone scans the index. GUID disambiguates equal names.
+    const seek = 'AND p.name COLLATE NOCASE >= ? AND (p.name COLLATE NOCASE, p.guid) > (?, ?)';
+    const seekArgs = cursor ? [cursor.name, cursor.name, cursor.guid] : [];
+    const start = cursor ? 0 : skip;
+    const end = start + fetchSize;
+    const pageRows = await db.getAllAsync<ProductRow & {bucket: number}>(`
+      WITH priced AS (
+        SELECT p.guid, p.name FROM catalog_products p
+        WHERE ${pricePriority} = 0 AND ${where} ${cursor?.bucket === 0 ? seek : ''}
+        ORDER BY ${alphabetical} LIMIT ?
+      ), unpriced AS (
+        SELECT p.guid, p.name FROM catalog_products p
+        WHERE ${pricePriority} = 1 AND ${where} ${cursor?.bucket === 1 ? seek : ''}
+        ORDER BY ${alphabetical} LIMIT ? - (SELECT COUNT(*) FROM priced)
+      ), page AS (
+        SELECT guid, name, 0 AS bucket FROM priced
+        UNION ALL SELECT guid, name, 1 FROM unpriced
+        ORDER BY bucket, name COLLATE NOCASE, guid LIMIT ? OFFSET ?
+      )
+      SELECT ${columns}, page.bucket FROM page JOIN catalog_products p ON p.guid = page.guid
+      ORDER BY page.bucket, ${alphabetical}
+    `, ...priceArgs, ...args, ...(cursor?.bucket === 0 ? seekArgs : []), cursor?.bucket === 1 ? 0 : end,
+      ...priceArgs, ...args, ...(cursor?.bucket === 1 ? seekArgs : []), end, fetchSize, start);
+    rows = pageRows;
+    if (pageRows.length > pageSize && !context.signal?.aborted) {
+      const { name, guid, bucket } = pageRows[pageSize - 1];
+      nextBrowsePage.set(db, { key, offset: skip + pageSize, name, guid, bucket });
+    }
+  } else {
+    const fullPage = () => db.getAllAsync<ProductRow>(`
+      SELECT ${columns}
+      FROM ${fts ? 'catalog_products_fts f JOIN catalog_products p ON p.guid = f.guid' : 'catalog_products p'}
+      WHERE ${where}
+      ORDER BY ${fts ? 'bm25(catalog_products_fts), ' : ''}${pricePriority ? pricePriority + ', ' : ''}${alphabetical}
+      LIMIT ? OFFSET ?
+    `, ...args, ...(fts ? [fts] : []), ...priceArgs, fetchSize, skip);
+    if (fts && filterStock && !context.purchasedOnly && skip + fetchSize <= 500) {
+      // Rank on compact FTS fields. Only check warehouse and personal reserves
+      // for the leading candidates. An incomplete page from a saturated window
+      // must fall back to the exact full query, even when no candidate survived.
+      const bound = 4 * (skip + fetchSize);
+      const ranked = await db.getAllAsync<ProductRow & { hits: number }>(`
+        WITH candidates AS MATERIALIZED (
+          SELECT p.guid, p.name, bm25(catalog_products_fts) score, ${pricePriority || '0'} bucket
+          FROM catalog_products_fts p WHERE catalog_products_fts MATCH ?
+          ORDER BY score, bucket, ${alphabetical} LIMIT ?
+        ), page AS (
+          SELECT c.guid, c.score, c.bucket FROM candidates c
+          JOIN catalog_products p ON p.guid = c.guid
+          WHERE ${commercialFilters} ORDER BY c.score, c.bucket, ${alphabetical} LIMIT ? OFFSET ?
+        )
+        SELECT ${columns}, summary.hits FROM (SELECT count(*) hits FROM candidates) summary
+        LEFT JOIN page ON 1 LEFT JOIN catalog_products p ON p.guid = page.guid
+        ORDER BY page.score, page.bucket, ${alphabetical}
+      `, ...priceArgs, fts, bound, ...args, fetchSize, skip);
+      if (context.signal?.aborted) return null;
+      if (ranked.length < fetchSize && ranked[0]?.hits === bound) rows = await fullPage();
+      else rows = ranked[0]?.guid == null ? [] : ranked;
+    } else {
+      rows = await fullPage();
+    }
+  }
+  if (context.signal?.aborted) return null;
   const hasMore = rows.length > pageSize;
   const page = hasMore ? rows.slice(0, pageSize) : rows;
   const commercialByProduct = new Map<string, {
@@ -726,9 +874,11 @@ export async function searchCatalogProducts(
           ORDER BY ${OFFLINE_PRICE_ORDER}
         `, activeUserId, context.priceTypeGuid, ...guids)
       : [];
+    if (context.signal?.aborted) return null;
     const priceByProduct = new Map<string, any>();
     prices.forEach((item) => { if (!priceByProduct.has(item.product_guid)) priceByProduct.set(item.product_guid, item); });
     const stockByProduct = await loadOfflineStockByProduct(db, activeUserId, guids, context);
+    if (context.signal?.aborted) return null;
     let priceTypeName = context.priceTypeGuid || '';
     if (context.priceTypeGuid) {
       const row = await db.getFirstAsync<{ payload_json: string }>(
@@ -755,6 +905,14 @@ export async function searchCatalogProducts(
       });
     });
   }
+  if (context.signal?.aborted) return null;
+  const current = await readSearchScope(db);
+  if (context.signal?.aborted || !current || current.userId !== activeUserId) return null;
+  // A concurrent sync can commit after the cursor check. Re-read that page
+  // once by offset instead of skipping or duplicating a moved product.
+  if (usedCursor && current.version !== scope.version) {
+    return searchPage(search, limit, offset, context, false);
+  }
   return {
     items: page.map((row) => ({ ...rowToProduct(row), ...(commercialByProduct.get(row.guid) ?? {}) })),
     total: Math.max(0, offset) + page.length + (hasMore ? 1 : 0),
@@ -767,7 +925,7 @@ export async function getCatalogProductsByGuids(
   context: CatalogCommercialContext = {}
 ): Promise<ClientOrderProduct[]> {
   const db = await getCatalogDatabase();
-  if (!db || !productGuids.length) return [];
+  if (!db || !productGuids.length || context.signal?.aborted) return [];
   const guids = [...new Set(productGuids)];
   const placeholders = guids.map(() => '?').join(',');
   const rows = await db.getAllAsync<ProductRow>(`
@@ -775,8 +933,9 @@ export async function getCatalogProductsByGuids(
     FROM catalog_products
     WHERE is_active = 1 AND guid IN (${placeholders})
   `, ...guids);
+  if (context.signal?.aborted) return [];
   const activeUserId = await readMetaValue(db, 'offlineActiveUserId');
-  if (!activeUserId) return rows.map(rowToProduct);
+  if (!activeUserId || (context.historyUserId && context.historyUserId !== activeUserId)) return rows.map(rowToProduct);
   const prices = context.priceTypeGuid
     ? await db.getAllAsync<any>(`
         SELECT product_guid, price, currency, price_type_guid
@@ -785,9 +944,11 @@ export async function getCatalogProductsByGuids(
         ORDER BY ${OFFLINE_PRICE_ORDER}
       `, activeUserId, context.priceTypeGuid, ...guids)
     : [];
+  if (context.signal?.aborted) return [];
   const priceByProduct = new Map<string, any>();
   prices.forEach((item) => { if (!priceByProduct.has(item.product_guid)) priceByProduct.set(item.product_guid, item); });
   const stockByProduct = await loadOfflineStockByProduct(db, activeUserId, guids, context);
+  if (context.signal?.aborted || await readMetaValue(db, 'offlineActiveUserId') !== activeUserId) return [];
   const byGuid = new Map(rows.map((row) => [row.guid, row]));
   return guids.flatMap((guid) => {
     const row = byGuid.get(guid);

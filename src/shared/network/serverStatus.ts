@@ -10,13 +10,13 @@ type Listener = (snapshot: ServerStatusSnapshot) => void;
 
 const listeners = new Set<Listener>();
 
-const state: ServerStatusSnapshot = {
+let state: ServerStatusSnapshot = Object.freeze({
   isReachable: true,
   lastChangedAt: Date.now(),
   lastReason: null,
   lastReachableAt: Date.now(),
   lastUnavailableAt: null,
-};
+});
 
 function emit() {
   const snapshot = getServerStatus();
@@ -30,25 +30,21 @@ function emit() {
 }
 
 export function getServerStatus(): ServerStatusSnapshot {
-  return { ...state };
+  return state;
 }
 
 export function setServerReachable() {
   if (state.isReachable) return;
-  state.isReachable = true;
-  state.lastChangedAt = Date.now();
-  state.lastReason = null;
-  state.lastReachableAt = state.lastChangedAt;
+  const now = Date.now();
+  state = Object.freeze({...state, isReachable: true, lastChangedAt: now, lastReason: null, lastReachableAt: now});
   emit();
 }
 
 export function setServerUnavailable(reason?: string) {
   const nextReason = (reason || '').trim() || null;
   if (!state.isReachable && state.lastReason === nextReason) return;
-  state.isReachable = false;
-  state.lastChangedAt = Date.now();
-  state.lastReason = nextReason;
-  state.lastUnavailableAt = state.lastChangedAt;
+  const now = Date.now();
+  state = Object.freeze({...state, isReachable: false, lastChangedAt: now, lastReason: nextReason, lastUnavailableAt: now});
   emit();
 }
 

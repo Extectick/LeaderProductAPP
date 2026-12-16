@@ -56,7 +56,11 @@ function beginAuthSessionChange() {
 
 const REFRESH_TIMEOUT_MS = 10_000;
 const AUTH_STORAGE_READ_TIMEOUT_MS = 5_000;
-const REFRESH_LOCK_TTL_MS = 15_000;
+// A consumer may stop waiting after 15s while the same session still needs
+// the rotated credentials. Give that flight a bounded grace period and keep
+// the cross-runtime lease longer than the transport watchdog.
+const REFRESH_WATCHDOG_MS = 2 * REFRESH_TIMEOUT_MS;
+const REFRESH_LOCK_TTL_MS = REFRESH_WATCHDOG_MS + 10_000;
 const ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 90;
 const REFRESH_RETRY_BASE_MS = 5_000;
 const REFRESH_RETRY_MAX_MS = 2 * 60_000;
@@ -505,14 +509,20 @@ async function postRefreshToken(storedRefreshToken: string,generation:number) {
   const profileFence = ownProfileFence();
   const device=await getAuthDevicePayload();
   if(generation!==authGeneration)return null;
-  const res = await axios.post(
+  // Guard against a missing native timeout callback after suspension.
+  // Bound the shared request itself. A late transport must never reach commitTokens.
+  const controller = new AbortController();
+  const request = axios.post(
     `${API_BASE_URL}/auth/token`,
-    {
-      refreshToken: storedRefreshToken,
-      ...device,
-    },
-    { timeout: REFRESH_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' } }
+    { refreshToken: storedRefreshToken, ...device },
+    { timeout: REFRESH_TIMEOUT_MS, signal: controller.signal, headers: { 'Content-Type': 'application/json' } }
   );
+  const res = await withDeadline(request, REFRESH_WATCHDOG_MS).catch(error => {
+    if (error?.name !== 'TimeoutError') throw error;
+    controller.abort();
+    // A transport timeout follows network backoff, unlike a credential-store timeout.
+    throw new Error('Session refresh request timed out');
+  });
   const payload = res.data?.data ?? res.data;
   const accessToken: string | undefined = payload?.accessToken;
   const newRefreshToken: string | undefined = payload?.refreshToken;

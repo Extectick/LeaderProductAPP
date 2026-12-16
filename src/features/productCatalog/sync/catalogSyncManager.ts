@@ -168,6 +168,13 @@ export function syncProductCatalog(options: { force?: boolean; silent?: boolean;
   });
 }
 
+let nextBackgroundCheck = 0;
 export function scheduleProductCatalogSync() {
-  void syncProductCatalog({ silent: true });
+  const now = Date.now();
+  if (pendingSync || now < nextBackgroundCheck) return;
+  // Typing and paging must not re-open SQLite or probe a failing manifest on every key.
+  nextBackgroundCheck = now + 15_000;
+  void syncProductCatalog({ silent: true }).then(ready => {
+    if (ready) nextBackgroundCheck = lastManifestCheckAt + MANIFEST_THROTTLE_MS;
+  });
 }

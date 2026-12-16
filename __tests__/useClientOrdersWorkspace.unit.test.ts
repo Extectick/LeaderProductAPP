@@ -30,13 +30,20 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 
 jest.mock('react-native', () => ({
   Alert: { alert: jest.fn() },
-  StyleSheet: {create: (styles: unknown) => styles}, View: 'View', Text: 'Text', Pressable: 'Pressable',
+  StyleSheet: {create: (styles: unknown) => styles}, View: 'View', Text: 'Text', Pressable: 'Pressable', ScrollView: 'ScrollView',
   AppState: { currentState: 'active' },
-  Platform: { OS: 'ios' },
+  Platform: { OS: 'ios', Version: '18.0' },
 }));
 
 jest.mock('expo-file-system/legacy', () => ({}));
 jest.mock('expo-sharing', () => ({}));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(async () => true) }));
+jest.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+jest.mock('react-native-safe-area-context', () => ({ SafeAreaInsetsContext: require('react').createContext(null) }));
+jest.mock('expo-updates', () => ({ updateId: null, channel: 'dev' }));
+jest.mock('@/utils/appVersion', () => ({ getAppVersionInfo: () => ({
+  fullVersionLabel: '0.1.50.3', nativeBuild: '49', runtimeVersion: '0.1.50', updateId: 'fixture-ota',
+}) }));
 jest.mock('@/utils/androidFileDownload', () => ({
   enqueueAuthenticatedAndroidDownload: jest.fn(),
 }));
@@ -224,7 +231,7 @@ describe('useClientOrdersWorkspace', () => {
       await act(async () => { await enrich('untouched'); });
       expect(batch).toHaveBeenCalledWith(expect.objectContaining({
         warehouseGuid: 'new-warehouse', productGuids: ['other-product'],
-      }));
+      }), expect.objectContaining({expectedUserId: 1, signal: expect.any(Object)}));
     } finally {
       await act(async () => harness.renderer.unmount());
     }
@@ -245,7 +252,7 @@ describe('useClientOrdersWorkspace', () => {
       });
       await act(async () => { await jest.advanceTimersByTimeAsync(250); });
       expect(getClientOrderProductsBatch).toHaveBeenCalledWith(
-        expect.objectContaining({productGuids: products.map(product => product.guid)}), {onlineOnly: true},
+        expect.objectContaining({productGuids: products.map(product => product.guid)}), expect.objectContaining({onlineOnly: true, expectedUserId: 1}),
       );
       await act(async () => {
         for (const product of products) harness.current.changePickerQuantity(product, {delta: 1});
@@ -326,7 +333,7 @@ describe('useClientOrdersWorkspace', () => {
         ],
       })));
       await act(async () => { await jest.advanceTimersByTimeAsync(200); });
-      expect(batch).toHaveBeenCalledWith(expect.objectContaining({priceTypeGuid: 'special', organizationGuid: 'org-guid', counterpartyGuid: 'counterparty-guid', warehouseGuid: 'new-warehouse'}));
+      expect(batch).toHaveBeenCalledWith(expect.objectContaining({priceTypeGuid: 'special', organizationGuid: 'org-guid', counterpartyGuid: 'counterparty-guid', warehouseGuid: 'new-warehouse'}), expect.objectContaining({expectedUserId: 1, signal: expect.any(Object)}));
       const expected = [{priceTypeGuid: 'regular', basePrice: 100}, {priceTypeGuid: 'special', basePrice: 225}];
       expect(harness.current.draft.items).toMatchObject(expected);
       await act(async () => { await harness.current.saveDraft({reason: 'manual', localOnly: true}); });
@@ -1034,12 +1041,11 @@ describe('useClientOrdersWorkspace', () => {
       expect(records.get(entry.clientOrderId).order.localDraft.items[0].productGuid).toBe('product-guid');
       expect(records.get(entry.clientOrderId).intent).toBe('SAVE');
       expect(records.get(entry.clientOrderId).clientRevision).toBe(2);
-      const buttons = renderer.root.findAll(node => String(node.type) === 'Pressable');
-      const diagnostics = buttons.find(node => node.props.accessibilityState?.expanded === false);
-      await act(async () => { diagnostics!.props.onPress(); });
-      expect(renderer.root.findAll(node => node.props.selectable && typeof node.props.children === 'string')
-        .some(node => node.props.children.includes('Editor') && !node.props.children.includes(__dirname))).toBe(true);
-      const retry = buttons[0];
+      const copy = renderer.root.findByProps({testID: 'orders-error-copy'});
+      await act(async () => { await copy.props.onPress(); });
+      expect(require('expo-clipboard').setStringAsync).toHaveBeenCalledWith(expect.stringContaining('Editor'));
+      expect(require('expo-clipboard').setStringAsync).not.toHaveBeenCalledWith(expect.stringContaining(__dirname));
+      const retry = renderer.root.findByProps({testID: 'orders-error-retry'});
       await act(async () => { retry.props.onPress(); });
       await act(async () => { await current.selectOrder(entry.order.guid); });
       expect(current.draft.items[0].productGuid).toBe('product-guid');
@@ -2207,7 +2213,7 @@ describe('useClientOrdersWorkspace', () => {
       jest.mocked(getClientOrders).mockResolvedValue(page(kind === 'missing' ? [other] : [pending, other]) as any);
       jest.mocked(getClientOrder).mockResolvedValue({ ...pending, number1c: 'НОУТ-109710', status: 'CONFIRMED', syncState: 'SYNCED', queuePosition: null } as any);
       await act(async () => { await jest.advanceTimersByTimeAsync(15_000); });
-      expect(getClientOrder).toHaveBeenCalledWith('order-guid');
+      expect(getClientOrder).toHaveBeenCalledWith('order-guid', expect.objectContaining({expectedUserId: 1}));
       expect(harness.current.orders.find(order => order.guid === 'order-guid')).toMatchObject({ number1c: 'НОУТ-109710', status: 'CONFIRMED', syncState: 'SYNCED' });
       const writes = jest.mocked(AsyncStorage.setItem).mock.calls.filter(([key]) => key === 'client_orders_list_cache_v1:1');
       expect(JSON.parse(writes[writes.length - 1][1]).orders.find((order: any) => order.guid === 'order-guid'))
@@ -3193,11 +3199,11 @@ describe('useClientOrdersWorkspace', () => {
     await flush();
 
     expect(workspace!.draft.paymentForm).toBeNull();
-    expect(workspace!.draft.deliveryMethod).toBe('ДоКлиента');
+    expect(workspace!.draft.deliveryMethod).toBe('СиламиПеревозчика');
     expect(getClientOrderProductsBatch).toHaveBeenCalledWith(expect.objectContaining({
       productGuids: ['product-guid'],
       receiptPriceAt: '2026-06-15T12:30:00',
-    }));
+    }), expect.objectContaining({expectedUserId: 1}));
     expect(workspace!.draft.items[0].receiptPrice).toBe(80);
     expect(workspace!.shipmentProhibited).toBe(false);
     expect(workspace!.debtReason).toBeNull();

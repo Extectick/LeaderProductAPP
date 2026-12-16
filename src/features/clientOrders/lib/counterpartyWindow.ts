@@ -180,7 +180,7 @@ export function createCounterpartyWindow(
 
     try {
       const result = await search(
-        { ...filters, searchMode: mode, offset, limit },
+        { ...filters, searchMode: mode, offset, limit, preferLocal: true },
         {
           signal: controller.signal,
           expectedUserId: userId,

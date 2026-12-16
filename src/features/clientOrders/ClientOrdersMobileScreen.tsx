@@ -1,21 +1,26 @@
+import { useOrderListBackdrop } from './hooks/useOrderListBackdrop';
+import { countActiveOrderFilters, OrdersFiltersFullscreen } from './OrdersFiltersFullscreen';
 import { useOrderLoopStage } from './screen/orderLoopStage';
 import { withPendingLineInput, type PendingLineInputReader } from './lib/pendingLineInput';
-import { Skeleton } from 'moti/skeleton';
-import { ReadSnapshotLabel } from './components/ReadSnapshotLabel';
-import { orderProfitFreshnessHint, summaryFreshnessHint } from './lib/orderReadFreshness';
-import { productPickerReadError, type ProductPickerReadError } from './lib/productPickerReadError';
-import { mergeHydratedPickerProducts, mergeRefreshedProductPage, pausePendingPickerProducts } from './lib/productFreshness';
+import {defaultsUnavailableMessage} from './lib/defaultSuggestions';
+import { PRODUCT_PICKER_PAGE_SIZE, ProductPickerWindow, productPageNearEdge, samplePickerScroll, productPickerAnchor } from './lib/productPickerWindow';
+import { pausePendingProducts, patchPickerProducts } from './lib/productFreshness';
 ﻿import TabBarSpacer from '@/components/Navigation/TabBarSpacer';
-import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
-import { InvoiceRequestField } from './screen/mobile/InvoiceRequestField';
 import { useOptionalTabBarVisibility } from '@/components/Navigation/TabBarVisibilityContext';
 import { useNotificationViewport } from '@/context/NotificationViewportContext';
 import DateTimeInput from '@/components/ui/DateTimeInput';
-import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { OrderShareSheet } from './components/OrderShareSheet';
-import { hasPriceReview } from './lib/priceReview';
-import { recordPickerAction, type PickerAction } from '@/src/shared/monitoring/pickerActions';
 import { CoveredOrderEditor } from './screen/mobile/CoveredOrderEditor';
+import { hasPriceReview } from './lib/priceReview';
+import { persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
+import { isLegacyDraftConflict } from './lib/orderAmendmentReview';
+import { getClientOrderItems } from './lib/orderItems';
+import { DraftProductSelection, draftSelectionKey, remainingSelection } from './lib/draftProductSelection';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { API_BASE_URL } from '@/utils/config';
+import { OrderProfitBadge } from './components/OrderProfitBadge';
+import { useOrderShareActions } from './hooks/useOrderShareActions';
+import { useOrderDocumentNavigation } from './hooks/useOrderDocumentNavigation';
 import { useOrderAction } from './hooks/useOrderAction';
 import { useDeliveryAddressOperation } from './hooks/useDeliveryAddressOperation';
 import { DeliveryAddressEditor } from './screen/mobile/DeliveryAddressEditor';
@@ -24,73 +29,33 @@ import {
   deliveryAddressIdentity, deliveryAddressLabel, deliveryLocationChanged, sameDeliveryAddress,
   type DeliveryAddressCommand, type DeliveryAddressPoint, type DeliveryAddressReceipt,
 } from './lib/deliveryAddressEditor';
-
-import { amendmentStatusLabel, persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
-import { isLegacyDraftConflict } from './lib/orderAmendmentReview';
 import ContextMenuTrigger from '@/components/ui/ContextMenuTrigger';
 import type { ContextMenuItem } from '@/components/ui/ContextMenu';
-import { LiquidGlassSurface } from '@/components/ui/LiquidGlassSurface';
-import { useThemeColor } from '@/hooks/useThemeColor';
-import { MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT, MOBILE_ORDER_DOCUMENT_TABS_HEIGHT, MobileOrderDocumentHeader } from './components/MobileOrderDocumentHeader';
-import { ORDER_DOCUMENT_SEGMENT_INSET, OrderDocumentSegmentedTrack } from './components/OrderDocumentSegmentedTrack';
-import { OrderProfitBadge } from './components/OrderProfitBadge';
-import { formatOrderProfitFigure } from './lib/orderPresentation';
-import { CounterpartyPicker } from './screen/mobile/CounterpartyPicker';
-import { SearchPickerScreen as OrderDirectoryPickerScreen } from './screen/mobile/OrderDirectoryPickerScreen';
-import { guidedOrderLayout, orderReferencePane, useNewOrderPicker } from './screen/mobile/orderReferencePane';
-import { AppListPanelActionButton } from '@/components/ui/AppListPanel';
+import { AppConversationListRow } from '@/components/ui/AppConversationListRow';
 import { AppPickerListRow } from '@/components/ui/AppPickerListRow';
-import { APP_TOOLBAR_LAYOUT } from '@/components/ui/appToolbarLayout';
+import { AppListPanel, AppListPanelActionButton } from '@/components/ui/AppListPanel';
+import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
 import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
-import { BlurTargetView } from 'expo-blur';
-import { useHelpReducedMotion } from '@/src/features/help/helpTheme';
-import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
+import { LiquidGlassSurface } from '@/components/ui/LiquidGlassSurface';
+import { useIsAdmin } from '@/hooks/useIsAdmin';
 import {
-  canComputeLineProfit,
-  computeLineProfit,
-  computeLineMarkupPercent,
-  getOrderMarkupPercent,
-  computeLineTotal,
-  formatDateTime,
-  formatMoney,
-  getClientOrderItemsCount,
-  getClientOrderDisplayNumber,
-  getClientOrderDeliveryType,
-  getDisplayedUnitPriceValue,
-  getEffectiveBasePrice,
-  MISSING_SELLING_PRICE_MESSAGE,
-  getClientOrdersResponsiveMetrics,
-  getOrderDisplayStatus,
-  getOrderDisplayStatusLabelWithQueue,
-  getDraftItemCancelReason,
-  getPackageMultiplier,
-  hasManualPrice,
-  buildNewItem,
-  isCancelledDraftItem,
-  isValidManualPriceValue,
-  isValidQuantityValue,
-  isWeightDraftItem,
-  displayedUnitPriceToBasePriceInput,
-  normalizePriceInput,
-  normalizeQuantityInput,
-  resolveClientOrdersDocumentBottomBarLayout,
-  resolveClientOrdersEditorTier,
-  resolveClientOrdersLayoutTier,
-  type ClientOrdersDocumentBottomBarLayout,
-  type DraftItem,
-  DEFAULT_ORDER_CURRENCY,
-} from './lib/clientOrdersShared';
+  MobileOrderDocumentHeader,
+  MOBILE_ORDER_DOCUMENT_ACTION_SIZE,
+  MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT,
+  MOBILE_ORDER_DOCUMENT_TABS_HEIGHT,
+} from './components/MobileOrderDocumentHeader';
+import { MobileOrderStatus } from './components/MobileOrderStatus';
+import { ORDER_DOCUMENT_SEGMENT_INSET, OrderDocumentSegmentedTrack } from './components/OrderDocumentSegmentedTrack';
+import { getClientOrderDeliveryType, canComputeLineProfit, computeLineProfit, computeLineMarkupPercent, computeLineTotal, formatDateTime, formatMoney, getClientOrderDisplayNumber, getDisplayedUnitPriceValue, getEffectiveBasePrice, MISSING_SELLING_PRICE_MESSAGE, getClientOrdersResponsiveMetrics, getOrderDisplayStatusLabelWithQueue, getDraftItemCancelReason, getPackageMultiplier, hasManualPrice, buildNewItem, isCancelledDraftItem, isValidManualPriceValue, isValidQuantityValue, isWeightDraftItem, displayedUnitPriceToBasePriceInput, normalizePriceInput, normalizeQuantityInput, resolveClientOrdersDocumentBottomBarLayout, resolveClientOrdersEditorTier, resolveClientOrdersLayoutTier, type ClientOrdersDocumentBottomBarLayout, type DraftItem, DEFAULT_ORDER_CURRENCY } from './lib/clientOrdersShared';
 import {
   formatDateOnly,
-  formatProductTransferLabel,
   formatStockQuantity,
   formatStockInlineLabel,
   buildWarehousePickerRows,
-  getPackageDisplayText,
   getPickerItemMeta,
   getPickerItemTitle,
   getSelectedPickerGuid,
-  isProductAlreadyInOrder,
+  orderReferenceRows,
   packageLabel,
   pickerNeedsOrderContext,
   isWarehousePickerGroupRow,
@@ -102,61 +67,53 @@ import {
 } from './lib/clientOrdersUi';
 import { hasMorePage } from './lib/clientOrdersPaging';
 import {clientOrderReadOnlyDraft} from './lib/clientOrderReadOnlyDraft';
-import { resolveStoredBooleanDefaultTrue, serializeStoredBoolean } from './lib/clientOrdersPrefs';
-import { getClientOrdersSearchTextInputProps } from './lib/clientOrdersSearchInput';
+import { CounterpartyPicker } from './screen/mobile/CounterpartyPicker';
+import { useOrderPickerPreference } from './hooks/useOrderPickerPreference';
 import {
   getClientOrderInvoiceActionLabel,
   getClientOrderInvoiceIdentifier,
+  getClientOrderInvoicePresentation,
   hasClientOrderInvoiceDocument,
   isClientOrderInvoiceRequestForOrder,
-  getClientOrderInvoicePresentation,
   getDownloadableClientOrderInvoices,
   saveClientOrderInvoicePdf,
   shareClientOrderInvoicePdf,
 } from './lib/clientOrderInvoices';
 import { useClientOrdersWorkspace } from './hooks/useClientOrdersWorkspace';
 import { useCustomerPurchaseHistory } from './hooks/useCustomerPurchaseHistory';
-import { getClientOrderItems } from './lib/orderItems';
-import { DraftProductSelection, draftSelectionKey, remainingSelection } from './lib/draftProductSelection';
-import { API_BASE_URL } from '@/utils/config';
 import { ProductPickerSnapshot } from './lib/productPickerSnapshot';
-import { hasProductImage, useProductImageRefreshCandidates } from './lib/useProductImageRefreshCandidates';
-import { indexPickerBaseQuantities, type ProductQuantityChange } from './lib/productPickerQuantity';
-import { ProductPickerRow, ProductPickerMetrics } from './screen/mobile/ProductPickerRow';
+import { ProductPickerFullscreenPanel } from './screen/mobile/ProductPickerFullscreenPanel';
 import { getClientOrderInvoices, getClientOrderProductsBatch, getClientOrderReferenceDetails, requestClientOrderInvoice } from '@/utils/clientOrdersService';
-import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderDeliveryAddressOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrdersTodaySummary, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
+import type { PickerImage, ClientOrder, ClientOrderCounterpartyOption, ClientOrderDeliveryAddressOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
-import { toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
+import { orderTitle, normalizeClientOrderUserErrorMessage, formatOrderProfitFigure, withColorOpacity } from './lib/orderPresentation';
+import { OrdersListPageStatus } from './screen/mobile/OrdersListPageStatus';
+import { ORDERS_LIST_CARD_MIN_HEIGHT, OrderListCard, OrderListSeparator, type OrderListContextAction } from './screen/mobile/OrderListCard';
 import { setAutomaticUpdateChecksPaused } from '@/src/shared/appUpdate/automaticUpdateChecks';
 import { getCatalogProductsByGuids, scheduleProductCatalogSync } from '@/src/features/productCatalog';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { Image as ExpoImage } from 'expo-image';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { BlurTargetView } from 'expo-blur';
+import { ProductThumb } from './screen/mobile/ProductThumb';
+import { useOrderScreenActivity } from './hooks/useOrderScreenActivity';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import React from 'react';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import PagerView, {
   type ClientOrdersPagerRef,
   type PagerViewOnPageSelectedEvent,
 } from './ClientOrdersPager';
-import { Alert, Animated, BackHandler, Dimensions, findNodeHandle, FlatList, Keyboard, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, UIManager, useWindowDimensions, View } from 'react-native';
-import type { FlatListProps, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ScrollViewProps } from 'react-native';
+import { Alert, Animated, Dimensions, findNodeHandle, FlatList, Keyboard, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text as NativeText, TextInput, UIManager, useWindowDimensions, View } from 'react-native';
+import type { FlatListProps, GestureResponderEvent, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ScrollViewProps, StyleProp, ViewStyle } from 'react-native';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
+import { AppEdgeBlur } from '@/components/ui/AppScreenBlur';
+import { PANEL_BLUR, PANEL_BLUR_EXTENSION } from '@/components/ui/appBlurTokens';
+import { guidedOrderLayout, orderReferencePane, useNewOrderPicker } from './screen/mobile/orderReferencePane';
+import { APP_LAYOUT } from '@/src/shared/layout/appLayout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
-  ActivityIndicator,
-  Button as PaperButton,
-  List,
-  Menu,
-  Portal,
-  Searchbar,
-  Surface,
-  Text,
-  TextInput as PaperTextInput,
-} from 'react-native-paper';
+import { ActivityIndicator, Button as PaperButton, Menu, Surface, Text } from 'react-native-paper';
 import {
   ConfirmDialog,
   InfoText,
-  Pill,
   PickerBottomSheet,
   PickerBottomSheetScrollView,
   PickerBottomSheetTextInput,
@@ -164,22 +121,43 @@ import {
 } from './screen/mobile/ClientOrdersMobileUi';
 import {
   SearchPickerScreen,
-  type SearchPickerFilter,
+
 } from './screen/mobile/SearchPickerScreen';
-import { FilterLookupPickerPanel } from './screen/mobile/FilterLookupPickerPanel';
+
+
 import { ProductImageGalleryModal, getProductGalleryImages, type ProductGalleryImage } from './screen/mobile/ProductImageGalleryModal';
-import { loadedProductImageUris, failedProductImageUris } from './lib/productImageCache';
-import OneCCompanyLogo from './assets/onec-company-logo.svg';
-import { OfflineDataBanner, OfflineProductDataNote } from './screen/mobile/OfflineDataBanner';
-import { SendDeviceOrdersButton } from './screen/SendDeviceOrdersButton';
+import { productThumbnailUri, productWithCachedPhoto } from './lib/productImageCache';
+import { ORDERS_LIST_ERROR_MIN_HEIGHT, OrdersListError, OrdersListHeader } from './screen/mobile/OrdersListHeader';
+import { ORDERS_SHIPMENT_STRIP_HEIGHT, OrdersShipmentDateStrip } from './screen/mobile/OrdersShipmentDateStrip';
+import { OrdersShipmentDateHeading } from './screen/mobile/OrdersShipmentDateHeading';
+import { OrdersShipmentViewport } from './screen/mobile/OrdersShipmentViewport';
+import { useOrdersShipmentNavigation } from './screen/mobile/useOrdersShipmentNavigation';
+import { useOrdersShipmentDays } from './screen/mobile/useOrdersShipmentDays';
+import { formatShipmentDay, getShipmentDay, groupOrdersByShipmentDay } from './lib/orderShipmentDates';
+import { getAnchoredOrdersBottomPadding, isNearOrdersPageEdge, type OrdersPageDirection } from './lib/orderListPagination';
+import { OrdersListCatalog } from './screen/mobile/OrdersListCatalog';
+import { getOrdersDockContentMinHeight, getOrdersListBackdropProps, OrdersListDock, useOrdersMetricsExpanded } from './screen/mobile/OrdersListDock';
+import { APP_TOOLBAR_LAYOUT } from '@/components/ui/appToolbarLayout';
+import { useHelpReducedMotion } from '@/src/features/help/helpTheme';
+import { HelpIcon } from '@/src/features/help/components/HelpPrimitives';
 
 type ScreenMode = 'orders' | 'editor';
+type ShipmentOrderRow = ReturnType<typeof groupOrdersByShipmentDay<ClientOrder>>[number];
+const shipmentOrderRowKey = ({ order }: ShipmentOrderRow) => order.guid;
+const shipmentOrderRowType = ({ heading }: ShipmentOrderRow) => heading ? 'date-start' : 'order';
+
+function ShipmentOrderSeparator({ trailingItem }: { trailingItem?: ShipmentOrderRow }) {
+  return trailingItem?.heading ? null : <OrderListSeparator />;
+}
 type EditorSection = 'header' | 'items';
-type DocumentOpeningState = 'new' | 'existing' | null;
+// Keep the animated picker button inside its parent's Android touch bounds.
+const DOCUMENT_PICKER_HEIGHT = APP_TOOLBAR_LAYOUT.actionSize + 2;
+type DocumentOpeningState = 'existing' | 'copy' | null;
 type PickerKind = ClientOrdersPickerKind;
 type InvoiceFileAction = 'download' | 'share';
-type OrderListContextAction = 'submit' | 'unqueue' | 'copy' | 'order-share' | 'invoice-request' | 'invoice-download' | 'invoice-share';
 type ClientOrdersMobileScreenProps = {
+  onExit: () => void;
+  routeLeaving: boolean;
   registerBackOverlayHandler?: (handler: (() => boolean) | null) => void;
 };
 type ConfirmDialogState = {
@@ -233,17 +211,13 @@ function scheduleIdleTask(callback: () => void, timeout = 250): ScheduledIdleTas
 }
 
 const PAGE_SIZE = 25;
-const PRODUCT_PICKER_PAGE_SIZE = 50;
-const PRODUCT_PICKER_PREFETCH_DISTANCE = 1100;
-const ITEMS_SEARCH_PAGE_SIZE = 10;
-const ORDERS_PREFETCH_DISTANCE = 640;
-const DOCUMENT_PICKER_HEIGHT = 50;
 const IN_STOCK_KEY = 'clientOrders.productPicker.inStockOnly';
 const COUNTERPARTY_MANAGER_ONLY_KEY = 'clientOrders.counterpartyPicker.managerOnly';
 const SheetScrollView = (PickerBottomSheetScrollView || ScrollView) as any;
 const SheetTextInput = (PickerBottomSheetTextInput || TextInput) as any;
-const SEARCH_TEXT_INPUT_PROPS = getClientOrdersSearchTextInputProps(Platform.OS);
 const NativeAnimatedPagerView = Animated.createAnimatedComponent(PagerView);
+// Keep the recycler and its scroll offset while the editor owns the screen.
+const OrdersListPanel = React.memo(AppListPanel, (previous, next) => !previous.active && !next.active);
 const PAYMENT_FORM_CHOICES: SegmentedChoice[] = [
   { value: null, label: 'Любая' },
   { value: 'Наличная', label: 'Наличная' },
@@ -262,42 +236,11 @@ function unsupportedChoiceValue(choices: SegmentedChoice[], value?: string | nul
   return choices.some((choice) => choice.value === value) ? null : value;
 }
 
-function assignComposedRef<T>(targetRef: React.Ref<T> | undefined, value: T | null) {
-  if (!targetRef) return;
-  if (typeof targetRef === 'function') {
-    targetRef(value as T);
-    return;
-  }
-  try {
-    (targetRef as React.MutableRefObject<T | null>).current = value;
-  } catch {
-    // Some refs are read-only wrappers; ignoring keeps the input usable.
-  }
-}
 const LINE_ITEM_SCROLL_ESTIMATE = 116;
 const CLIENT_ORDER_UPDATE_CHECK_BLOCKER = 'client-order-document';
 const EMPTY_LINE_MESSAGES: string[] = [];
 let lastClientOrdersListScrollY = 0;
-type FilterKeyboardFieldKey = 'deliveryDates' | 'updatedDates' | 'amount' | 'items' | 'organization' | 'counterparty' | 'warehouse' | 'priceType';
-type FilterKeyboardInputRef = React.RefObject<any>;
 type WindowRect = { x: number; y: number; width: number; height: number };
-
-const withColorOpacity = (color: string, opacity: number) => {
-  if (!color.startsWith('#')) return color;
-  const hex = color.replace('#', '');
-  const normalized =
-    hex.length === 3
-      ? hex
-          .split('')
-          .map((part) => part + part)
-          .join('')
-      : hex;
-  const int = Number.parseInt(normalized, 16);
-  const r = (int >> 16) & 255;
-  const g = (int >> 8) & 255;
-  const b = int & 255;
-  return `rgba(${r}, ${g}, ${b}, ${opacity})`;
-};
 
 function formatOrderWeight(value?: number | null) {
   const weight = Number(value ?? 0);
@@ -381,44 +324,8 @@ function linePackageShortLabel(item: any) {
   }
   return unitLabel(item?.baseUnit);
 }
-function ProductPickerMetadata({
-  styles,
-  item,
-  hasPriceType,
-  hasWarehouse,
-  compact = false,
-}: {
-  styles: any;
-  item: any;
-  hasPriceType: boolean;
-  hasWarehouse: boolean;
-  compact?: boolean;
-}) {
-  return <ProductPickerMetrics item={item} hasPriceType={hasPriceType} hasWarehouse={hasWarehouse} compact={compact} />;
-}
-function getDraftItemImageUri(item: any) {
-  return getProductGalleryImages(item)[0]?.thumbUrl || null;
-}
-function getProductImageCacheKey(item: any, imageUri?: string | null, kind = 'thumb') {
-  if (!imageUri) return null;
-  const ownerKey = item?.productGuid || item?.guid || item?.lineGuid || imageUri;
-  return item?.imageHash ? `${ownerKey}:${kind}:${item.imageHash}` : imageUri;
-}
-async function hasCachedProductImage(imageCacheKey?: string | null, imageUri?: string | null) {
-  const keys = [imageCacheKey, imageUri].filter(Boolean) as string[];
-  const uniqueKeys = Array.from(new Set(keys));
-  for (const key of uniqueKeys) {
-    try {
-      const path = await ExpoImage.getCachePathAsync(key);
-      if (path) return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
-}
 function productImagePatchFromSource(source?: Partial<ClientOrderProduct> | null) {
-  if (!source || !hasProductImage(source)) return null;
+  if (!source || !productThumbnailUri(source)) return null;
   return {
     imageThumbUrl: source.imageThumbUrl ?? null,
     imagePreviewUrl: source.imagePreviewUrl ?? null,
@@ -444,68 +351,42 @@ function hasPositiveQuantity(item: any) {
   const quantity = Number(String(item?.quantity || '').replace(',', '.'));
   return Number.isFinite(quantity) && quantity > 0;
 }
-function orderTitle(order: ClientOrder) {
-  const number = order.number1c || submittedVersionOf(order)?.number1c;
-  if (number) {
-    const date = formatDateOnly(order.date1c);
-    return date === '—' ? number : `${number} от ${date}`;
-  }
-  const date = formatDateOnly(order.updatedAt || order.createdAt || order.deliveryDate);
-  const shortGuid = getClientOrderDisplayNumber(order);
-  return date === '—' ? shortGuid : `${shortGuid} от ${date}`;
-}
-
-function normalizeClientOrderUserErrorMessage(value: unknown, fallback = 'Документ требует проверки') {
-  const safeMessage = toUserErrorMessage(value, fallback);
-  if (safeMessage !== String(value || '').trim()) return safeMessage;
-  const message = String(value || '').trim();
-  if (!message) return fallback;
-  const lower = message.toLocaleLowerCase('ru');
-  if (lower.includes('недостаточно доступного остатка') || lower.includes('не хватает остатка')) {
-    return 'Недостаточно остатка по одной или нескольким позициям';
-  }
-  if (
-    lower.includes('errorid=')
-    || lower.includes('непредвиденная ошибка')
-    || lower.includes('internal_error')
-    || lower.includes('http 500')
-    || lower.includes('поле объекта не обнаружено')
-    || lower.includes('метод объекта не обнаружен')
-    || lower.includes('zod')
-    || lower.includes('stack')
-    || lower.includes('{')
-  ) {
-    return fallback;
-  }
-  if (lower.includes('1с') && (lower.includes('недоступ') || lower.includes('timeout') || lower.includes('network'))) {
-    return '1С временно недоступна';
-  }
-  return message;
-}
-
 function pickerShouldAutofocusSearch(kind: PickerKind | null) {
   return kind === 'organization' || kind === 'counterparty' || kind === 'priceType' || kind === 'product';
 }
 
-function formatMarkupPercent(value: number) {
-  if (!Number.isFinite(value)) return '';
-  return `${value.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
-}
+// Keep the last committed body inert until the idle unmount. In particular,
+// cancelling an opening must not mount the previous order behind the list.
+const EditorBody = React.memo(function EditorBody({ children }: {
+  active: boolean;
+  children: React.ReactNode;
+}) {
+  return <>{children}</>;
+}, (_, next) => !next.active);
 
-function waitForUiPaint() {
-  return new Promise<void>((resolve) => {
-    requestAnimationFrame(() => setTimeout(resolve, 0));
-  });
-}
+const OrdersListStage = React.memo(function OrdersListStage({ visible, children }: {
+  visible: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <View
+      pointerEvents={visible ? 'auto' : 'none'}
+      accessibilityElementsHidden={!visible}
+      importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
+      style={[StyleSheet.absoluteFill, !visible && styles.ordersStageHidden]}
+    >
+      {children}
+    </View>
+  );
+// Retain the recycler's layout and scroll position while ignoring editor updates.
+}, (previous, next) => !previous.visible && !next.visible);
 
-
-export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }: ClientOrdersMobileScreenProps = {}) {
+export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registerBackOverlayHandler }: ClientOrdersMobileScreenProps) {
   const { orderGuid: startOrderGuidParam } = useLocalSearchParams<{ orderGuid?: string | string[] }>();
   const startOrderGuid = React.useMemo(() => {
     const value = Array.isArray(startOrderGuidParam) ? startOrderGuidParam[0] : startOrderGuidParam;
     return String(value || '').trim().toLowerCase();
   }, [startOrderGuidParam]);
-  const handledStartOrderGuidRef = React.useRef<string | null>(null);
   const [discardConfirm, setDiscardConfirm] = React.useState<{
     open: boolean;
     mode: 'create' | 'edit';
@@ -529,13 +410,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     resolve?.(result);
   }, []);
   const [mode, setMode] = React.useState<ScreenMode>('orders');
+  const [openingDocument, setOpeningDocument] = React.useState<DocumentOpeningState>(null);
   const modeRef = React.useRef<ScreenMode>(mode);
   modeRef.current = mode;
-  const [screenFocused, setScreenFocused] = React.useState(true);
-  useFocusEffect(React.useCallback(() => {
-    setScreenFocused(true);
-    return () => setScreenFocused(false);
-  }, []));
+  const screenFocused = useOrderScreenActivity() && !routeLeaving;
   const pendingLineInput = React.useRef<PendingLineInputReader | null>(null);
   const activeSelection = React.useRef<DraftProductSelection | null>(null);
   const workspace = useClientOrdersWorkspace({
@@ -543,63 +421,81 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     pickerSelection: activeSelection,
     confirmDiscard: requestDiscardConfirm,
     screenMode: mode,
+    editorOpening: !!openingDocument,
+    verifyOrdersOnEntry: true,
+    sortBy: 'shipmentDate',
     isScreenActive: screenFocused,
   });
+  const lastVisibleOrdersRef = React.useRef({ userId: workspace.offlineUserId, orders: workspace.orders });
+  const visibleOrders = mode === 'orders' || lastVisibleOrdersRef.current.userId !== workspace.offlineUserId
+    ? workspace.orders : lastVisibleOrdersRef.current.orders;
+  React.useLayoutEffect(() => {
+    if (mode === 'orders') lastVisibleOrdersRef.current = { userId: workspace.offlineUserId, orders: visibleOrders };
+  }, [mode, visibleOrders, workspace.offlineUserId]);
+  const groupedOrders = React.useMemo(() => groupOrdersByShipmentDay(visibleOrders), [visibleOrders]);
+  const ordersWindowAnchorIndex = React.useMemo(() => workspace.shipmentWindowDay
+    ? groupedOrders.findIndex(row => row.day === workspace.shipmentWindowDay && row.heading)
+    : -1, [groupedOrders, workspace.shipmentWindowDay]);
+  const loadedShipmentDays = React.useMemo(() => groupedOrders.flatMap(row => row.day && row.heading ? [row.day] : []), [groupedOrders]);
+  const shipmentDateIndex = useOrdersShipmentDays({
+    filters: workspace.filters,
+    userId: workspace.offlineUserId,
+    managerScope: workspace.shipmentManagerScope,
+    workingPeriodDay: workspace.shipmentWorkingPeriodDay,
+    // Pause network activity in the editor without replacing the mounted rail
+    // with a shorter list and resetting its horizontal scroll position.
+    active: screenFocused && mode === 'orders' && !routeLeaving,
+    enabled: workspace.filtersHydrated && workspace.online,
+    loadedDays: loadedShipmentDays,
+    offlineDays: !workspace.online ? workspace.cachedOfflineShipmentDays : undefined,
+  });
+  const hasOlderOrders = workspace.online && workspace.hasMoreOrders;
+  const showShipmentDays = shipmentDateIndex.days.length > 0 || shipmentDateIndex.loading;
+  const reducedMotion = useHelpReducedMotion();
+  const { isAdmin, isCheckingAdmin } = useIsAdmin();
+  const canOpenDesignTest = __DEV__ && isAdmin && !isCheckingAdmin && workspace.offlineUserId !== 'anonymous';
   const router = useRouter();
-  const lastService = useOptionalLastServiceRoute();
   const { isReachable } = useServerStatus();
   const topInset = useHeaderContentTopInset({ compact: true, hasSubtitle: false, extraGap: 2 });
   const { headerBottomOffset } = useNotificationViewport();
   const tabBarVisibility = useOptionalTabBarVisibility();
   const setTabBarHidden = tabBarVisibility?.setHidden;
-  const background = useThemeColor({}, 'background');
-  const card = useThemeColor({}, 'cardBackground');
+  const listColors = useAppSurfaceTheme();
   const { width, height, fontScale } = useWindowDimensions();
+  const { top: safeTop, bottom: safeBottom, left = 0, right = 0 } = useSafeAreaInsets();
+  const ordersWidth = Math.min(APP_LAYOUT.catalogMaxWidth, width - 2 * Math.max(left, right));
+  const wideOrders = ordersWidth >= 800 * Math.max(1, fontScale || 1);
   const screen = Dimensions.get('screen');
-  const reducedMotion = useHelpReducedMotion();
-  const wideEditor = width >= 800 * Math.max(1, fontScale || 1);
-  const guidedOrder = guidedOrderLayout(wideEditor, width, height, Math.min(screen.width, screen.height));
-  const editorColors = useAppSurfaceTheme();
-  const editorBlurTarget = React.useRef<View>(null);
-  const { top: safeTop, bottom: safeBottom } = useSafeAreaInsets();
+  const guidedOrder = guidedOrderLayout(wideOrders, width, height, Math.min(screen.width, screen.height));
+  const ordersFrame = React.useMemo(() => width >= 720
+    ? { ...styles.contentTablet, maxWidth: ordersWidth }
+    : undefined, [width, ordersWidth]);
+  const ordersInitialHeaderHeight = safeTop + APP_TOOLBAR_LAYOUT.top + APP_TOOLBAR_LAYOUT.actionSize
+    + APP_TOOLBAR_LAYOUT.bottom + (showShipmentDays ? ORDERS_SHIPMENT_STRIP_HEIGHT : 0)
+    + (workspace.ordersError ? ORDERS_LIST_ERROR_MIN_HEIGHT : 0);
   const layoutTier = resolveClientOrdersLayoutTier(width);
   const editorTier = resolveClientOrdersEditorTier(width);
-  const ui = getClientOrdersResponsiveMetrics(layoutTier, editorTier);
+  const ui = React.useMemo(() => getClientOrdersResponsiveMetrics(layoutTier, editorTier), [layoutTier, editorTier]);
   const documentBottomBarLayout = resolveClientOrdersDocumentBottomBarLayout(width, fontScale);
   const [editorMounted, setEditorMounted] = React.useState(false);
+  const [bothPagesMounted, setBothPagesMounted] = React.useState(false);
   const [section, setSection] = React.useState<EditorSection>('header');
   React.useEffect(() => {
     setAutomaticUpdateChecksPaused(CLIENT_ORDER_UPDATE_CHECK_BLOCKER, mode === 'editor');
     return () => setAutomaticUpdateChecksPaused(CLIENT_ORDER_UPDATE_CHECK_BLOCKER, false);
   }, [mode]);
-  React.useEffect(() => {
-    if (mode === 'editor') {
-      setEditorMounted(true);
-      return undefined;
-    }
-
-    let idleTask: ScheduledIdleTask | null = null;
-    const frame = requestAnimationFrame(() => {
-      idleTask = scheduleIdleTask(() => {
-        setEditorMounted(false);
-      });
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      idleTask?.cancel();
-    };
-  }, [mode]);
-  const [openingDocument, setOpeningDocument] = React.useState<DocumentOpeningState>(null);
-  const [openingOrderGuid, setOpeningOrderGuid] = React.useState<string | null>(null);
   const [ordersRefreshing, setOrdersRefreshing] = React.useState(false);
   const [pickerKind, setPickerKind] = React.useState<PickerKind | null>(null);
   const [pickerSearch, setPickerSearch] = React.useState('');
   const [pickerItems, setPickerItems] = React.useState<any[]>([]);
+  const [products] = React.useState(() => new ProductPickerWindow<ClientOrderProduct>());
+  const pickerRising = React.useRef(false);
+  const pickerVelocity = React.useRef({ at: 0, speed: 0 });
+  const [edgeErrors, setEdgeErrors] = React.useState(0);
   const [pickerOffset, setPickerOffset] = React.useState(0);
   const [pickerHasMore, setPickerHasMore] = React.useState(false);
   const [pickerLoading, setPickerLoading] = React.useState(false);
   const [pickerLoadError, setPickerLoadError] = React.useState(false);
-  const [productReadError, setProductReadError] = React.useState<ProductPickerReadError | null>(null);
   const [pickerReferencePending, setPickerReferencePending] = React.useState(false);
   const [pickerAppendLoading, setPickerAppendLoading] = React.useState(false);
   const [pickerHasLoadedOnce, setPickerHasLoadedOnce] = React.useState(false);
@@ -631,22 +527,20 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     if (mode === 'editor') void selection.restore();
   }, [mode, selection]);
   const [filtersOpen, setFiltersOpen] = React.useState(false);
+  const [designTestUserId, setDesignTestUserId] = React.useState<string | null>(null);
+  const ordersCatalogOpen = canOpenDesignTest && designTestUserId === workspace.offlineUserId;
+  React.useEffect(() => {
+    if (designTestUserId !== null && (!canOpenDesignTest || designTestUserId !== workspace.offlineUserId)) setDesignTestUserId(null);
+  }, [canOpenDesignTest, designTestUserId, workspace.offlineUserId]);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [draftHistoryOpen, setDraftHistoryOpen] = React.useState(false);
+  const hasDraftHistory = !!workspace.archivedDrafts?.length;
   const [deleteDocumentOverlayVisible, setDeleteDocumentOverlayVisible] = React.useState(false);
   const [filterOrganization, setFilterOrganization] = React.useState<ClientOrderOrganization | null>(null);
   const [filterCounterparty, setFilterCounterparty] = React.useState<ClientOrderCounterpartyOption | null>(null);
   const [filterWarehouse, setFilterWarehouse] = React.useState<ClientOrderWarehouseOption | null>(null);
   const [filterPriceType, setFilterPriceType] = React.useState<ClientOrderPriceTypeOption | null>(null);
-  const [itemsSearch, setItemsSearch] = React.useState('');
-  const [itemsSearchFocused, setItemsSearchFocused] = React.useState(false);
-  const [itemsSearchResults, setItemsSearchResults] = React.useState<ClientOrderProduct[]>([]);
-  const [itemsSearchLoading, setItemsSearchLoading] = React.useState(false);
-  const [itemsSearchLoadingMore, setItemsSearchLoadingMore] = React.useState(false);
-  const [itemsSearchHasMore, setItemsSearchHasMore] = React.useState(false);
-  const [itemsSearchOffset, setItemsSearchOffset] = React.useState(0);
-  const [itemsSearchError, setItemsSearchError] = React.useState<string | null>(null);
-  const [inStockOnly, setInStockOnly] = React.useState(true);
+  const [inStockOnly, toggleInStockOnly] = useOrderPickerPreference(IN_STOCK_KEY);
   const [purchasedOnly, setPurchasedOnly] = React.useState(false);
   const purchaseHistory = useCustomerPurchaseHistory({
     userId: workspace.offlineUserId,
@@ -656,12 +550,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   });
   const purchaseHistoryRevision = purchasedOnly ? purchaseHistory.snapshot?.fetchedAt || 'missing' : '';
   const purchaseHistoryReadyForFilter = !purchasedOnly || purchaseHistory.ready;
-  const [inStockOnlyLoaded, setInStockOnlyLoaded] = React.useState(false);
-  const [counterpartyManagerOnly, setCounterpartyManagerOnly] = React.useState(true);
-  const [counterpartyManagerOnlyLoaded, setCounterpartyManagerOnlyLoaded] = React.useState(false);
+  const [counterpartyManagerOnly, toggleManagerOnly] = useOrderPickerPreference(COUNTERPARTY_MANAGER_ONLY_KEY);
   const [linePriceTarget, setLinePriceTarget] = React.useState<string | null>(null);
-  const sidePicker = orderReferencePane(wideEditor, mode === 'editor' && section === 'header', pickerKind, linePriceTarget);
-  const isCounterpartyDirectory = pickerKind === 'counterparty' || pickerKind === 'filterCounterparty';
+  const sidePicker = orderReferencePane(wideOrders, mode === 'editor' && section === 'header', pickerKind, linePriceTarget);
+  const editorInteractive = mode === 'editor' && (!pickerKind || sidePicker);
   const paneProgress = React.useRef(new Animated.Value(0)).current;
   React.useLayoutEffect(() => {
     if (!sidePicker || reducedMotion) paneProgress.setValue(sidePicker ? 1 : 0);
@@ -682,7 +574,16 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const [statusMenuOpen, setStatusMenuOpen] = React.useState(false);
   const [confirmDialog, setConfirmDialog] = React.useState<ConfirmDialogState>(null);
   const [editingItemKey, setEditingItemKey] = React.useState<string | null>(null);
-  const [pendingProductItem, setPendingProductItem] = React.useState<DraftItem | null>(null);
+  const [pendingProductItem, showPendingProduct] = React.useState<DraftItem | null>(null);
+  // A price blur and quantity confirmation can arrive before React commits.
+  // Keep the latest unsaved row available to both events, never to render.
+  const pendingProductRef = React.useRef<DraftItem | null>(null);
+  const setPendingProductItem = React.useCallback((change: React.SetStateAction<DraftItem | null>) => {
+    const next = typeof change === 'function' ? change(pendingProductRef.current) : change;
+    if (pendingProductRef.current === next) return;
+    pendingProductRef.current = next;
+    showPendingProduct(next);
+  }, []);
   const [metadataLoadingItemKeys, setMetadataLoadingItemKeys] = React.useState<Set<string>>(() => new Set());
   const [productGallery, setProductGallery] = React.useState<{
     title: string;
@@ -697,21 +598,37 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     pickerKind === 'product' ? 'product-picker' :
     pickerKind ? 'reference-picker' :
     filtersOpen ? 'filters' :
-    mode === 'editor' ? (section === 'items' ? 'editor-items' : 'editor-header') : 'orders',
-    screenFocused ? Number(workspace.offlineUserId) : null,
+    mode === 'editor' ? (section === 'items' ? 'editor-items' : 'editor-header') : 'orders'
   );
   const [referenceLoading, setReferenceLoading] = React.useState(false);
   const [referenceError, setReferenceError] = React.useState<string | null>(null);
   const [referenceDetails, setReferenceDetails] = React.useState<ClientOrderReferenceDetails | null>(null);
   const [referenceScrollOffset, setReferenceScrollOffset] = React.useState(0);
   const [editorKeyboardVisible, setEditorKeyboardVisible] = React.useState(false);
-  const ordersScrollRef = React.useRef<any>(null);
+  const ordersScrollRef = React.useRef<FlashListRef<ShipmentOrderRow>>(null);
+  const ordersWindowDirection = React.useRef<-1 | 1>(1);
+  const lastOrdersWindow = React.useRef(workspace.shipmentWindowKey);
+  const ordersWindowHasUserScrolled = React.useRef(false);
+  const ordersTopGesture = React.useRef<{ id: string; x: number; y: number } | null>(null);
+  React.useEffect(() => () => {
+    if (lastOrdersWindow.current) lastClientOrdersListScrollY = 0;
+  }, []);
+  const {
+    activeDay: visibleShipmentDay, jumpToDay: jumpToShipmentDay,
+    measureHeader: measureOrdersHeader, updateVisibleDay: updateVisibleShipmentDay,
+    cancelJump: cancelShipmentJump, resetWindow: resetShipmentNavigation,
+  } = useOrdersShipmentNavigation(groupedOrders, ordersScrollRef, ordersInitialHeaderHeight, mode === 'orders' && screenFocused && !routeLeaving, !reducedMotion);
+  const ordersScrollId = React.useId();
+  const [ordersDockContentHeight, setOrdersDockContentHeight] = React.useState(0);
+  const { expanded: ordersMetricsExpanded, toggle: toggleOrdersMetrics } = useOrdersMetricsExpanded();
   const editorScrollRef = React.useRef<any>(null);
   const editorItemsScrollRef = React.useRef<any>(null);
+  const editorBlurTarget = React.useRef<View>(null);
+  const editorItemsNoticeHeight = React.useRef(0);
   const editorPagerRef = React.useRef<ClientOrdersPagerRef | null>(null);
-  const ordersBottomBarEntrance = React.useRef(new Animated.Value(0)).current;
-  const editorPagerOffset = React.useRef(new Animated.Value(0)).current;
-  const editorPagerPosition = React.useRef(new Animated.Value(0)).current;
+  const [ordersBottomBarEntrance] = React.useState(() => new Animated.Value(0));
+  const [editorPagerOffset] = React.useState(() => new Animated.Value(0));
+  const [editorPagerPosition] = React.useState(() => new Animated.Value(0));
   const editorPagerProgress = React.useMemo(
     () => Animated.add<number>(editorPagerPosition, editorPagerOffset),
     [editorPagerOffset, editorPagerPosition]
@@ -724,10 +641,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     ),
     [editorPagerOffset, editorPagerPosition]
   );
-  const editorScrollYRef = React.useRef(0);
-  const editorScrollBeforePickerRef = React.useRef(0);
-  const editorScrollRestorePendingRef = React.useRef(false);
-  const editorScrollRestoreTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
   const ordersScrollRestoreRequestRef = React.useRef(0);
   const ordersScrollRestoredOnceRef = React.useRef(false);
   const editorKeyboardTopRef = React.useRef<number | null>(null);
@@ -738,20 +652,52 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const pickerKindRef = React.useRef<PickerKind | null>(null);
   const pickerLoadSignatureRef = React.useRef('');
   const pickerAppendLoadingRef = React.useRef(false);
-  const pickerProductHydrationTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const productSource = React.useRef<'local' | 'api' | undefined>(undefined);
+  const [preview, setPreview] = React.useState<{context: string; search: string; items: ClientOrderProduct[]} | null>(null);
+  const [refreshVisible, setRefreshVisible] = React.useState<'local' | ReadonlySet<string> | null>(null);
   const pickerSearchInputRef = React.useRef<any>(null);
   const pickerFocusTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const pickerAutoFocusSuppressedRef = React.useRef(false);
   const pickerListRef = React.useRef<any>(null);
   const pickerSkipNextResetLoadRef = React.useRef(false);
   const productPickerSnapshotRef = React.useRef(new ProductPickerSnapshot());
+  const [pickerAnchor, setPickerAnchor] = React.useState<ReturnType<typeof productPickerAnchor>>();
+  React.useEffect(() => {
+    if (pickerKind || !pickerItems.length) return;
+    const snapshot = productPickerSnapshotRef.current;
+    const timer = setTimeout(() => {
+      if (pickerKindRef.current || snapshot.remainingMs()) return;
+      snapshot.invalidate();
+      products.clear();
+      setPickerAnchor(undefined);
+      setPickerItems([]);
+      setRefreshVisible(null);
+    }, snapshot.remainingMs());
+    return () => clearTimeout(timer);
+  }, [pickerKind, pickerItems, products]);
   const pickerScrollYRef = React.useRef(0);
   const pickerScrollMetricsRef = React.useRef({ y: 0, contentHeight: 0, viewportHeight: 0 });
-  const itemsSearchRequestIdRef = React.useRef(0);
-  const itemsSearchRequestRef = React.useRef<AbortController | null>(null);
-  const itemsSearchLoadingMoreRef = React.useRef(false);
-  const itemsSearchBlurTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const openingOrderRequestIdRef = React.useRef(0);
+  React.useEffect(() => {
+    if (mode === 'editor' || !editorMounted) return;
+
+    let idleTask: ScheduledIdleTask | null = null;
+    const frame = requestAnimationFrame(() => {
+      idleTask = scheduleIdleTask(() => {
+        if (modeRef.current !== 'orders') return;
+        setEditorMounted(false);
+        // Product rows are reusable within one document, not across customers.
+        if (!pickerKindRef.current) {
+          productPickerSnapshotRef.current.invalidate();
+          products.clear();
+          setPickerItems(rows => rows.length ? [] : rows);
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      idleTask?.cancel();
+    };
+  }, [editorMounted, mode, products]);
   const selectedInvoiceOrder = hasClientOrderInvoiceDocument(workspace.selectedOrder)
     ? workspace.selectedOrder as ClientOrder
     : null;
@@ -782,10 +728,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setInvoiceListLoadingAction(null);
   }, [selectedInvoiceOrderGuid]);
   React.useEffect(() => {
-    if (invoiceDownloadAvailable && selectedInvoiceRequestPending) {
+    if (invoiceDownloadAvailable && invoiceRequestPendingGuid === selectedInvoiceOrderGuid) {
       setInvoiceRequestPendingGuid(null);
     }
-  }, [invoiceDownloadAvailable, selectedInvoiceRequestPending]);
+  }, [invoiceDownloadAvailable, invoiceRequestPendingGuid, selectedInvoiceOrderGuid]);
   const runInvoiceFileAction = React.useCallback(async (invoice: ClientOrderInvoice, action: InvoiceFileAction, targetOrderGuid?: string | null) => {
     const orderGuid = targetOrderGuid || invoicePickerContext?.orderGuid || selectedInvoiceOrderGuid;
     if (!orderGuid || invoiceSharingId) return;
@@ -867,21 +813,22 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       setInvoiceRequestingGuids(new Set(invoiceRequestsInFlightRef.current));
     }
   }, [selectedInvoiceOrderGuid, workspace.applyInvoiceRequestResult]);
-  const downloadInvoiceFromDocument = React.useCallback(() => {
+  const downloadInvoiceFromDocument = useOrderAction(() => {
     void openInvoiceActions('download');
-  }, [openInvoiceActions]);
-  const shareInvoiceFromDocument = React.useCallback(() => {
+  });
+  const shareInvoiceFromDocument = useOrderAction(() => {
     void openInvoiceActions('share');
-  }, [openInvoiceActions]);
-  const requestInvoiceFromDocument = React.useCallback(() => {
+  });
+  const requestInvoiceFromDocument = useOrderAction(() => {
     void requestInvoiceNow();
-  }, [requestInvoiceNow]);
-  const ordersOpenBusyRef = React.useRef(false);
+  });
   const ordersViewportHeightRef = React.useRef(0);
   const ordersContentHeightRef = React.useRef(0);
-  const ordersLastFocusRefreshRef = React.useRef(0);
+
   const productPickerContextSignature = React.useMemo(() => ([
     workspace.offlineUserId,
+    workspace.draft.clientOrderId || workspace.draft.guid || '',
+    workspace.online ? 'api' : 'local',
     workspace.draft.organizationGuid || '',
     workspace.draft.counterpartyGuid || '',
     workspace.draft.agreementGuid || '',
@@ -893,7 +840,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     inStockOnly,
     purchasedOnly,
     purchaseHistoryRevision,
+    workspace.draft.clientOrderId,
+    workspace.draft.guid,
     workspace.offlineUserId,
+    workspace.online,
     workspace.draft.agreementGuid,
     workspace.draft.counterpartyGuid,
     workspace.draft.organizationGuid,
@@ -906,6 +856,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     filterCounterparty,
     linePriceTarget,
   }), [filterCounterparty, linePriceTarget, pickerKind, workspace]);
+  const previewItems = screenFocused && !routeLeaving && pickerKind === 'product' && preview?.context === productPickerContextSignature
+    && preview.search === pickerSearch && pickerLoading && !pickerAppendLoading ? preview.items : null;
   const visiblePickerItems = React.useMemo(() => {
     if (pickerKind === 'deliveryAddress' && addressList?.scope !== addressScope) return [];
     if (pickerKind === 'product') {
@@ -915,11 +867,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     if (pickerKind === 'warehouse') {
       return buildWarehousePickerRows(pickerItems as ClientOrderWarehouseOption[]);
     }
-    if (!pickerItems.length || !selectedPickerGuid) return pickerItems;
-    const selectedItem = pickerItems.find((item) => item?.guid === selectedPickerGuid);
-    if (!selectedItem) return pickerItems;
-    return [selectedItem, ...pickerItems.filter((item) => item?.guid !== selectedPickerGuid)];
-  }, [addressList?.scope, addressScope, pickerItems, pickerKind, selectedPickerGuid, productPickerContextSignature]);
+    return orderReferenceRows(pickerItems, sidePicker ? null : selectedPickerGuid);
+  }, [addressList?.scope, addressScope, pickerItems, pickerKind, selectedPickerGuid, sidePicker, productPickerContextSignature]);
   React.useEffect(() => {
     if (!storedSelection.size) return;
     const draft = workspace.draft;
@@ -945,10 +894,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [editorPagerOffset, editorPagerPosition, section]);
   const showOrdersInitialLoading = !workspace.ordersInitialLoadDone && !workspace.orders.length;
   const showOrdersEmptyState = workspace.ordersInitialLoadDone && !workspace.loadingOrders && !workspace.orders.length;
-  const showOrdersFooter = !showOrdersInitialLoading && !!workspace.orders.length && (workspace.loadingMoreOrders || !!workspace.ordersAppendError);
   const showOrdersBottomBar = mode === 'orders';
   const ordersBottomMetricsLoading = workspace.loadingTodaySummary && !workspace.todaySummary;
-  const hasActiveOrderFilters = countActiveOrderFilters(workspace.filters) > 0;
+  const activeOrderFilters = React.useMemo(() => countActiveOrderFilters(workspace.filters), [workspace.filters]);
+  const hasActiveOrderFilters = activeOrderFilters > 0;
   React.useEffect(() => {
     ordersBottomBarEntrance.stopAnimation();
     if (!showOrdersBottomBar) {
@@ -964,63 +913,197 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       useNativeDriver: true,
     }).start();
   }, [ordersBottomBarEntrance, showOrdersBottomBar]);
-  const prefetchMoreOrders = React.useCallback(() => {
+  const loadOlderOrders = React.useCallback(() => {
     if (
       mode !== 'orders' ||
+      !screenFocused || routeLeaving ||
       showOrdersInitialLoading ||
+      !workspace.ordersCacheHydrated ||
       workspace.loadingOrders ||
+      workspace.jumpingToShipmentDay ||
       workspace.loadingMoreOrders ||
-      workspace.ordersAppendError ||
-      !workspace.hasMoreOrders
+      !hasOlderOrders
     ) {
       return;
     }
-    void workspace.loadMoreOrders();
+    const day = lastOrdersWindow.current;
+    const canContinue = () => modeRef.current === 'orders' && day === lastOrdersWindow.current
+      && isNearOrdersPageEdge('older', lastClientOrdersListScrollY,
+      ordersViewportHeightRef.current, ordersContentHeightRef.current);
+    void workspace.loadMoreOrders().then(result => {
+      if (result && !Array.isArray(result) && !result.rowsChanged && result.hasMore && canContinue()) {
+        void workspace.loadMoreOrders();
+      }
+    });
   }, [
     mode,
+    screenFocused,
+    routeLeaving,
     showOrdersInitialLoading,
-    workspace.hasMoreOrders,
+    hasOlderOrders,
     workspace.loadMoreOrders,
+    workspace.ordersCacheHydrated,
+    workspace.jumpingToShipmentDay,
     workspace.loadingMoreOrders,
     workspace.loadingOrders,
-    workspace.ordersAppendError,
   ]);
 
+  const loadNewerOrders = React.useCallback(() => {
+    if (mode === 'orders' && screenFocused && !routeLeaving && workspace.online
+      && workspace.hasNewerOrders && !workspace.loadingNewerOrders && !workspace.jumpingToShipmentDay) {
+      const day = lastOrdersWindow.current;
+      const canContinue = () => modeRef.current === 'orders' && day === lastOrdersWindow.current
+        && isNearOrdersPageEdge('newer', lastClientOrdersListScrollY,
+        ordersViewportHeightRef.current, ordersContentHeightRef.current);
+      void workspace.loadNewerOrders().then(result => {
+        if (result && !result.rowsChanged && result.hasMore && canContinue()) void workspace.loadNewerOrders();
+      });
+    }
+  }, [mode, routeLeaving, screenFocused, workspace.hasNewerOrders, workspace.jumpingToShipmentDay,
+    workspace.loadNewerOrders, workspace.loadingNewerOrders, workspace.online]);
+
+  const handleOrdersListLoaded = React.useCallback(() => {
+    updateVisibleShipmentDay();
+  }, [updateVisibleShipmentDay]);
+
+  React.useLayoutEffect(() => {
+    if (lastOrdersWindow.current === workspace.shipmentWindowKey) return;
+    lastOrdersWindow.current = workspace.shipmentWindowKey;
+    ordersWindowHasUserScrolled.current = false;
+    lastClientOrdersListScrollY = 0;
+    ordersContentHeightRef.current = 0;
+    resetShipmentNavigation(workspace.shipmentWindowDay);
+  }, [resetShipmentNavigation, workspace.shipmentWindowDay, workspace.shipmentWindowKey]);
+
+  const prefetchOrdersNearEdge = React.useCallback((direction: OrdersPageDirection,
+    offset = lastClientOrdersListScrollY,
+    viewport = ordersViewportHeightRef.current,
+    content = ordersContentHeightRef.current,
+  ) => {
+    if (modeRef.current !== 'orders') return;
+    if (workspace.shipmentWindowDay && !ordersWindowHasUserScrolled.current
+      && (direction === 'newer' || content > viewport)) return;
+    if (!isNearOrdersPageEdge(direction, offset, viewport, content)) return;
+    if (direction === 'newer') {
+      if (!workspace.ordersPrependError) loadNewerOrders();
+    } else if (!workspace.ordersAppendError) {
+      loadOlderOrders();
+    }
+  }, [loadNewerOrders, loadOlderOrders, workspace.ordersAppendError, workspace.ordersPrependError, workspace.shipmentWindowDay]);
+
+  const handleOrdersBeginDrag = React.useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    ordersScrollRestoreRequestRef.current += 1;
+    ordersScrollRestoredOnceRef.current = true;
+    ordersWindowHasUserScrolled.current = true;
+    cancelShipmentJump();
+    const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+    prefetchOrdersNearEdge('newer', contentOffset.y, layoutMeasurement.height, contentSize.height);
+    prefetchOrdersNearEdge('older', contentOffset.y, layoutMeasurement.height, contentSize.height);
+  }, [cancelShipmentJump, prefetchOrdersNearEdge]);
+
+  // Defer a single head check until the user can actually see that page.
+  const checkHeadOnReturn = React.useRef(false);
+  const refreshHead = useOrderAction(() => {
+    if (!checkHeadOnReturn.current || lastClientOrdersListScrollY > 32
+      || modeRef.current !== 'orders' || !screenFocused || routeLeaving) return;
+    checkHeadOnReturn.current = false;
+    void workspace.refreshStaleOrders();
+  });
+  React.useEffect(() => {
+    if (mode !== 'orders' || !screenFocused) {
+      checkHeadOnReturn.current = true;
+      return;
+    }
+    if (!checkHeadOnReturn.current || workspace.shipmentWindowDay || routeLeaving) return;
+    const task = scheduleIdleTask(refreshHead);
+    return () => task.cancel();
+  }, [mode, refreshHead, routeLeaving, screenFocused, workspace.shipmentWindowDay]);
+
+  const { lightweight, observe: observeScroll } = useOrderListBackdrop(reducedMotion);
   const handleOrdersScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (modeRef.current !== 'orders') return;
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    lastClientOrdersListScrollY = Math.max(0, contentOffset.y);
+    const nextOffset = Math.max(0, contentOffset.y);
+    const delta = nextOffset - lastClientOrdersListScrollY;
+    observeScroll?.(delta);
+    lastClientOrdersListScrollY = nextOffset;
+    if (nextOffset <= 32 && delta < 0 && checkHeadOnReturn.current) refreshHead();
     ordersViewportHeightRef.current = layoutMeasurement.height;
     ordersContentHeightRef.current = contentSize.height;
-    const distanceToEnd = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-    if (distanceToEnd <= ORDERS_PREFETCH_DISTANCE) prefetchMoreOrders();
-  }, [prefetchMoreOrders]);
+    updateVisibleShipmentDay(contentOffset.y);
+    if (delta !== 0) prefetchOrdersNearEdge(delta < 0 ? 'newer' : 'older');
+  }, [observeScroll, prefetchOrdersNearEdge, refreshHead, updateVisibleShipmentDay]);
+
+  const handleOrdersTouchStart = React.useCallback(({ nativeEvent }: GestureResponderEvent) => {
+    const point = nativeEvent.touches.length === 1 ? nativeEvent.touches[0] : undefined;
+    ordersTopGesture.current = point && workspace.hasNewerOrders && lastClientOrdersListScrollY <= 16
+      ? { id: point.identifier, x: point.pageX, y: point.pageY } : null;
+  }, [workspace.hasNewerOrders]);
+
+  const handleOrdersTouchEnd = React.useCallback(({ nativeEvent }: GestureResponderEvent) => {
+    const start = ordersTopGesture.current;
+    ordersTopGesture.current = null;
+    if (!start || workspace.ordersPrependError) return;
+    const end = nativeEvent.changedTouches.find(point => point.identifier === start.id);
+    const dy = end ? end.pageY - start.y : 0;
+    if (end && dy >= 20 && dy > Math.abs(end.pageX - start.x)) loadNewerOrders();
+  }, [loadNewerOrders, workspace.ordersPrependError]);
+
+  const handleOrdersEndDrag = React.useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const direction = (nativeEvent.velocity?.y ?? 0) * (Platform.OS === 'android' ? 1 : -1);
+    if (direction !== 0) prefetchOrdersNearEdge(direction > 0 ? 'newer' : 'older', nativeEvent.contentOffset.y,
+      nativeEvent.layoutMeasurement.height, nativeEvent.contentSize.height);
+  }, [prefetchOrdersNearEdge]);
 
   const restoreOrdersScrollPosition = React.useCallback(() => {
     const targetY = Math.max(0, lastClientOrdersListScrollY);
-    if (targetY <= 1) return;
+    if (targetY <= 1) {
+      ordersScrollRestoredOnceRef.current = true;
+      return;
+    }
     const requestId = ++ordersScrollRestoreRequestRef.current;
     const restore = () => {
-      if (ordersScrollRestoreRequestRef.current !== requestId || mode !== 'orders') return;
-      ordersScrollRef.current?.scrollToOffset?.({ offset: targetY, animated: false });
+      const list = ordersScrollRef.current;
+      if (!list || ordersScrollRestoreRequestRef.current !== requestId || modeRef.current !== 'orders') return;
+      ordersScrollRestoredOnceRef.current = true;
+      if (Math.abs(list.getAbsoluteLastScrollOffset() - targetY) <= 1) return;
+      list.scrollToOffset({ offset: targetY, animated: false });
     };
-    requestAnimationFrame(restore);
-    setTimeout(restore, 80);
-    setTimeout(restore, 220);
-  }, [mode]);
+    const frame = requestAnimationFrame(restore);
+    const retry = setTimeout(restore, 80);
+    const finalRetry = setTimeout(restore, 220);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(retry);
+      clearTimeout(finalRetry);
+    };
+  }, []);
 
   const handleOrdersListLayout = React.useCallback((event: LayoutChangeEvent) => {
+    if (modeRef.current !== 'orders') return;
     ordersViewportHeightRef.current = event.nativeEvent.layout.height;
-    if (ordersContentHeightRef.current && ordersContentHeightRef.current <= ordersViewportHeightRef.current + ORDERS_PREFETCH_DISTANCE) {
-      prefetchMoreOrders();
-    }
-  }, [prefetchMoreOrders]);
+    prefetchOrdersNearEdge('older');
+  }, [prefetchOrdersNearEdge]);
 
   const handleOrdersContentSizeChange = React.useCallback((_width: number, contentHeight: number) => {
+    if (modeRef.current !== 'orders') return;
     ordersContentHeightRef.current = contentHeight;
-    if (ordersViewportHeightRef.current && contentHeight <= ordersViewportHeightRef.current + ORDERS_PREFETCH_DISTANCE) {
-      prefetchMoreOrders();
-    }
-  }, [prefetchMoreOrders]);
+    updateVisibleShipmentDay();
+    prefetchOrdersNearEdge('older');
+  }, [prefetchOrdersNearEdge, updateVisibleShipmentDay]);
+
+  const prefetchAfterLayout = React.useEffectEvent(() => {
+    // Refill after the recycler lays out a short page, even if the user has
+    // stopped dragging. The lane owns in-flight deduplication and errors.
+    if (!ordersWindowHasUserScrolled.current) return;
+    const offset = ordersScrollRef.current?.getAbsoluteLastScrollOffset() ?? lastClientOrdersListScrollY;
+    prefetchOrdersNearEdge('newer', offset);
+    prefetchOrdersNearEdge('older', offset);
+  });
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => prefetchAfterLayout());
+    return () => cancelAnimationFrame(frame);
+  }, [groupedOrders, mode]);
 
   const refreshOrdersList = React.useCallback(async () => {
     if (ordersRefreshing) return;
@@ -1031,24 +1114,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       setOrdersRefreshing(false);
     }
   }, [ordersRefreshing, workspace.refreshOrders]);
-
-  useFocusEffect(
-    React.useCallback(() => {
-      if (modeRef.current !== 'orders' || !workspace.ordersInitialLoadDone) return undefined;
-      const now = Date.now();
-      // The workspace already performs its initial cache hydration and API
-      // request. Starting another request before hydration can briefly render
-      // an unrelated result set and then replace it again.
-      if (!ordersLastFocusRefreshRef.current) {
-        ordersLastFocusRefreshRef.current = now;
-        return undefined;
-      }
-      if (now - ordersLastFocusRefreshRef.current < 2500) return undefined;
-      ordersLastFocusRefreshRef.current = now;
-      void workspace.refreshOrders();
-      return undefined;
-    }, [workspace.ordersInitialLoadDone, workspace.refreshOrders])
-  );
 
   React.useEffect(() => {
     setTabBarHidden?.(true);
@@ -1061,49 +1126,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   React.useEffect(() => {
     if (mode !== 'orders' || showOrdersInitialLoading || !workspace.ordersInitialLoadDone) return;
     if (ordersScrollRestoredOnceRef.current) return;
-    ordersScrollRestoredOnceRef.current = true;
-    restoreOrdersScrollPosition();
+    return restoreOrdersScrollPosition();
   }, [mode, restoreOrdersScrollPosition, showOrdersInitialLoading, workspace.ordersInitialLoadDone]);
-  React.useEffect(() => {
-    if (mode !== 'orders') return;
-    const task = scheduleIdleTask(() => {
-      const now = Date.now();
-      if (workspace.ordersInitialLoadDone && !ordersLastFocusRefreshRef.current) {
-        ordersLastFocusRefreshRef.current = now;
-      } else if (workspace.ordersInitialLoadDone && now - ordersLastFocusRefreshRef.current >= 2500) {
-        ordersLastFocusRefreshRef.current = now;
-        void workspace.refreshOrders();
-      }
-    });
-    return () => task.cancel();
-  }, [mode, workspace.ordersInitialLoadDone, workspace.refreshOrders]);
-
   const clearEditorFocusTimers = React.useCallback(() => {
     editorFocusTimersRef.current.forEach((timer) => clearTimeout(timer));
     editorFocusTimersRef.current = [];
   }, []);
-
-  const clearEditorScrollRestoreTimers = React.useCallback(() => {
-    editorScrollRestoreTimersRef.current.forEach((timer) => clearTimeout(timer));
-    editorScrollRestoreTimersRef.current = [];
-  }, []);
-
-  const restoreEditorAfterPickerClose = React.useCallback(() => {
-    if (!editorScrollRestorePendingRef.current) return;
-    editorScrollRestorePendingRef.current = false;
-    const targetY = Math.max(0, editorScrollBeforePickerRef.current);
-    editorFocusedTargetRef.current = null;
-    clearEditorFocusTimers();
-    clearEditorScrollRestoreTimers();
-    setEditorKeyboardVisible(false);
-
-    const restore = () => {
-      Keyboard.dismiss();
-      editorScrollRef.current?.scrollTo?.({ y: targetY, animated: false });
-    };
-    requestAnimationFrame(restore);
-    editorScrollRestoreTimersRef.current = [80, 220, 420].map((delay) => setTimeout(restore, delay));
-  }, [clearEditorFocusTimers, clearEditorScrollRestoreTimers]);
 
   const scrollEditorInputIntoView = React.useCallback((target: unknown) => {
     const keyboardTop = editorKeyboardTopRef.current;
@@ -1111,6 +1139,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const scrollView = editorScrollRef.current;
     const scrollResponder = scrollView?.getScrollResponder?.() || scrollView;
     measureTargetInWindow(target, (rect) => {
+      if ((pickerKindRef.current && !sidePicker) || target !== editorFocusedTargetRef.current || keyboardTop !== editorKeyboardTopRef.current) return;
       const fieldBottom = rect.y + rect.height;
       const visibleBottom = keyboardTop - 24;
       if (fieldBottom <= visibleBottom) return;
@@ -1125,7 +1154,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       }
       scrollView?.scrollToEnd?.({ animated: true });
     });
-  }, []);
+  }, [sidePicker]);
 
   const scheduleEditorInputScroll = React.useCallback((target: unknown) => {
     editorFocusedTargetRef.current = target;
@@ -1142,6 +1171,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [scheduleEditorInputScroll]);
 
   React.useEffect(() => {
+    if (mode !== 'editor') return;
     const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
       editorKeyboardTopRef.current = event.endCoordinates?.screenY ?? null;
       const target = editorFocusedTargetRef.current;
@@ -1159,45 +1189,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       showSubscription.remove();
       hideSubscription.remove();
       clearEditorFocusTimers();
-      clearEditorScrollRestoreTimers();
     };
-  }, [clearEditorFocusTimers, clearEditorScrollRestoreTimers, scheduleEditorInputScroll]);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    AsyncStorage.getItem(IN_STOCK_KEY)
-      .then((value) => {
-        if (!cancelled) setInStockOnly(resolveStoredBooleanDefaultTrue(value));
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setInStockOnlyLoaded(true);
-      });
-    return () => { cancelled = true; };
-  }, []);
-  React.useEffect(() => {
-    if (!inStockOnlyLoaded) return;
-    void AsyncStorage.setItem(IN_STOCK_KEY, serializeStoredBoolean(inStockOnly));
-  }, [inStockOnly, inStockOnlyLoaded]);
-  React.useEffect(() => {
-    let cancelled = false;
-    AsyncStorage.getItem(COUNTERPARTY_MANAGER_ONLY_KEY)
-      .then((value) => {
-        if (!cancelled) setCounterpartyManagerOnly(resolveStoredBooleanDefaultTrue(value));
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setCounterpartyManagerOnlyLoaded(true);
-      });
-    return () => { cancelled = true; };
-  }, []);
-  React.useEffect(() => {
-    if (!counterpartyManagerOnlyLoaded) return;
-    void AsyncStorage.setItem(COUNTERPARTY_MANAGER_ONLY_KEY, serializeStoredBoolean(counterpartyManagerOnly));
-  }, [counterpartyManagerOnly, counterpartyManagerOnlyLoaded]);
-  React.useEffect(() => () => {
-    if (itemsSearchBlurTimerRef.current) clearTimeout(itemsSearchBlurTimerRef.current);
-  }, []);
+  }, [clearEditorFocusTimers, mode, scheduleEditorInputScroll]);
 
   const scrollPickerListToTop = React.useCallback((animated = false) => {
     const list = pickerListRef.current;
@@ -1212,26 +1205,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
   }, []);
 
-  const restorePickerListScroll = React.useCallback((y: number) => {
-    const targetY = Math.max(0, y);
-    if (targetY <= 1) return;
-    const restore = () => {
-      const list = pickerListRef.current;
-      try {
-        if (typeof list?.scrollTo === 'function') {
-          list.scrollTo({ y: targetY, animated: false });
-        } else if (typeof list?.scrollToOffset === 'function') {
-          list.scrollToOffset({ offset: targetY, animated: false });
-        }
-      } catch {
-        return;
-      }
-    };
-    requestAnimationFrame(restore);
-    setTimeout(restore, 80);
-    setTimeout(restore, 220);
-  }, []);
-
   const clearPickerFocusTimers = React.useCallback(() => {
     pickerFocusTimersRef.current.forEach((timer) => clearTimeout(timer));
     pickerFocusTimersRef.current = [];
@@ -1244,41 +1217,34 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     Keyboard.dismiss();
   }, [clearPickerFocusTimers]);
 
-  const tracePickerAction = React.useCallback((action: PickerAction) => {
-    if (Platform.OS === 'android') recordPickerAction(Number(workspace.offlineUserId), action);
-  }, [workspace.offlineUserId]);
-  const changePickerQuantity = useOrderAction((product: ClientOrderProduct, change: ProductQuantityChange) => {
-    tracePickerAction('delta' in change ? (change.delta > 0 ? 'quantity_plus' : 'quantity_minus') : 'quantity_input');
-    workspace.changePickerQuantity(product, change);
-  });
-
   const openPicker = React.useCallback((kind: PickerKind, lineKey?: string) => {
-    pickerVisit.current++;
-    if (kind === 'product') tracePickerAction('picker_open');
+    if (sidePicker && pickerKindRef.current === kind && !lineKey) return;
+    if (sidePicker) suppressPickerAutoFocus();
     // Invalidate the previous picker request synchronously. Without this an
     // organization response can arrive between the tap on "Подбор товаров"
     // and the next effect, replacing the product rows with stale data.
     pickerRequestIdRef.current += 1;
     pickerProductRequestRef.current?.abort();
     pickerKindRef.current = kind;
-    clearEditorScrollRestoreTimers();
-    editorScrollRestorePendingRef.current = mode === 'editor' && kind !== 'product';
-    if (editorScrollRestorePendingRef.current) {
-      editorScrollBeforePickerRef.current = editorScrollYRef.current;
-      editorFocusedTargetRef.current = null;
-      clearEditorFocusTimers();
-    }
+    // The header stays mounted. Leave its native offset alone when search closes.
+    editorFocusedTargetRef.current = null;
+    editorKeyboardTopRef.current = null;
+    setEditorKeyboardVisible(false);
+    clearEditorFocusTimers();
     pickerAutoFocusSuppressedRef.current = false;
     clearPickerFocusTimers();
     const shouldRestoreProductPicker = productPickerSnapshotRef.current.open(kind, productPickerContextSignature);
     setPickerKind(kind);
     setLinePriceTarget(kind === 'priceType' && lineKey ? lineKey : null);
     if (shouldRestoreProductPicker) {
+      setRefreshVisible(productSource.current === 'local' ? 'local' : products.snapshotIds());
       pickerAppendLoadingRef.current = false;
       setPickerAppendLoading(false);
       pickerLoadSignatureRef.current = '';
       pickerSkipNextResetLoadRef.current = true;
-      restorePickerListScroll(pickerScrollYRef.current);
+      products.resetFailures();
+      setEdgeErrors(0);
+      setPickerLoadError(false);
       return;
     }
     // Reference pickers reuse these rows. Only a completed product request may
@@ -1295,28 +1261,22 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setPickerHasLoadedOnce(false);
     pickerLoadSignatureRef.current = '';
     pickerSkipNextResetLoadRef.current = false;
-    requestAnimationFrame(() => scrollPickerListToTop(false));
+    setPickerAnchor(undefined);
   }, [
-    tracePickerAction,
     clearEditorFocusTimers,
     clearPickerFocusTimers,
-    clearEditorScrollRestoreTimers,
-    mode,
+    sidePicker,
+    suppressPickerAutoFocus,
+    products,
     productPickerContextSignature,
-    restorePickerListScroll,
-    scrollPickerListToTop,
   ]);
 
   const handlePickerSearchChange = React.useCallback((value: string) => {
     if (value === pickerSearch) return;
-    if (pickerKindRef.current === 'product') tracePickerAction(value ? 'search_changed' : 'search_cleared');
     pickerRequestIdRef.current += 1;
     pickerProductRequestRef.current?.abort();
     productPickerSnapshotRef.current.invalidate();
-    if (pickerProductHydrationTimerRef.current) {
-      clearTimeout(pickerProductHydrationTimerRef.current);
-      pickerProductHydrationTimerRef.current = null;
-    }
+    setPreview(null);
     setPickerSearch(value);
     setPickerOffset(0);
     setPickerHasMore(false);
@@ -1324,28 +1284,19 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     pickerScrollMetricsRef.current = { y: 0, contentHeight: 0, viewportHeight: pickerScrollMetricsRef.current.viewportHeight };
     pickerAppendLoadingRef.current = false;
     pickerLoadSignatureRef.current = '';
-    requestAnimationFrame(() => scrollPickerListToTop(false));
-  }, [scrollPickerListToTop, pickerSearch, tracePickerAction]);
+    scrollPickerListToTop(false);
+  }, [scrollPickerListToTop, pickerSearch]);
 
-  const denyProductAccess = React.useCallback((failure: ProductPickerReadError) => {
-    if (activeSelection.current !== selection) return;
-    pickerRequestIdRef.current++;
-    pickerProductRequestRef.current?.abort();
-    productPickerSnapshotRef.current.invalidate();
-    pickerLoadSignatureRef.current = '';
-    pickerAppendLoadingRef.current = false;
-    setPickerAppendLoading(false);
-    setPickerLoading(false);
-    setProductReadError(failure);
-    setPickerHasMore(false);
-    setPickerItems([]);
-    setPickerOffset(0);
-    selection.clear();
-  }, [selection]);
-
-  const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false, preserveAddresses = false) => {
+  const { searchAgreements, searchContracts, searchDeliveryAddresses,
+    searchPriceTypes, searchProducts, searchWarehouses } = workspace;
+  const pickerOrganizations = workspace.settings?.organizations;
+  const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false, preserveAddresses = false, prepend = false) => {
+    if (!screenFocused || routeLeaving || kind === 'counterparty' || kind === 'filterCounterparty') return;
     const pageSize = kind === 'product' ? PRODUCT_PICKER_PAGE_SIZE : kind === 'warehouse' ? 100 : PAGE_SIZE;
-    const contextSignature = [
+    // A selection in an open pane must not invalidate its own search or appended pages.
+    const contextSignature = sidePicker
+      ? kind === 'organization' ? '' : [workspace.draft.organizationGuid, workspace.draft.counterpartyGuid].join(':')
+      : [
       workspace.draft.organizationGuid || '',
       workspace.draft.counterpartyGuid || '',
       workspace.draft.agreementGuid || '',
@@ -1353,13 +1304,18 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       workspace.draft.priceTypeGuid || '',
     ].join(':');
     const productFilter = kind === 'product' ? productPickerContextSignature : 'all';
-    const counterpartyFilter = (kind === 'counterparty' || kind === 'filterCounterparty') && counterpartyManagerOnly ? 'manager' : 'all';
-    const networkState = kind === 'deliveryAddress' ? workspace.online : '';
-    const signature = `${kind}|${workspace.offlineUserId}|${contextSignature}|${search}|${offset}|${append ? 'append' : 'reset'}|${productFilter}|${counterpartyFilter}|${networkState}`;
+    const networkState = kind === 'deliveryAddress' || kind === 'product' ? workspace.online : '';
+    const queryKey = JSON.stringify([kind, workspace.offlineUserId, contextSignature, search, productFilter, networkState]);
+    const signature = queryKey + '|' + offset + (prepend ? 'previous' : append ? 'append' : 'reset');
+    if (sidePicker && !append && pickerLoadSignatureRef.current.startsWith(queryKey + '|')) return;
     if ((append && pickerAppendLoadingRef.current) || pickerLoadSignatureRef.current === signature) return;
-    if (kind === 'product') tracePickerAction(append ? 'page_append' : 'page_load');
-    pickerAppendLoadingRef.current = append;
-    setPickerAppendLoading(append);
+    if (append) {
+      pickerAppendLoadingRef.current = true;
+      setPickerAppendLoading(true);
+    } else {
+      pickerAppendLoadingRef.current = false;
+      setPickerAppendLoading(false);
+    }
     pickerLoadSignatureRef.current = signature;
     const requestId = ++pickerRequestIdRef.current;
     pickerProductRequestRef.current?.abort();
@@ -1367,31 +1323,73 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     pickerProductRequestRef.current = controller;
     let referencePageGuids = new Set<string>();
     setPickerReferencePending(false);
+    const reconcilePickerAddresses = (addresses: ClientOrderDeliveryAddressOption[]) => {
+      setAddressEditor(previous => {
+        if (previous?.scope !== addressScope || !previous.address) return previous;
+        const id = deliveryAddressIdentity(previous.address);
+        const current = addresses.find(address => deliveryAddressIdentity(address) === id);
+        return current && current !== previous.address ? { ...previous, address: current } : previous;
+      });
+      const active = currentAddressDraft.current;
+      const selected = active.selections.deliveryAddress;
+      if (!selected || active.readOnly || active.selectedOrderSynced) return;
+      const fresh = addresses.find(item => sameDeliveryAddress(selected, item));
+      if (!fresh) return;
+      if (deliveryLocationChanged(selected, fresh)) {
+        active.setDeliveryAddress(null);
+        setAddressSelectionNotice({ scope: addressScope, message: 'Место доставки изменилось. Подтвердите адрес для этого заказа.' });
+      } else if (fresh.guid !== selected.guid || fresh.version !== selected.version
+        || fresh.addressId !== selected.addressId || fresh.latitude !== selected.latitude || fresh.longitude !== selected.longitude
+        || fresh.deliveryComment !== selected.deliveryComment || fresh.comment !== selected.comment) {
+        active.refreshSelectedDeliveryAddress(fresh);
+      }
+    };
     const referenceReadOptions = {signal: controller.signal, expectedUserId: Number(workspace.offlineUserId) > 0 ? Number(workspace.offlineUserId) : undefined,
-      onRefresh: (fresh: {items: any[]; meta: any}) => {
+      onRefresh: (fresh: {items: any[]; meta: any; canAdd?: boolean; canManage?: boolean}) => {
         if (controller.signal.aborted || pickerRequestIdRef.current !== requestId) return;
+        if (kind === 'deliveryAddress') {
+          if (activeAddressScope.current !== addressScope) return;
+          if (fresh.meta.accessDenied || fresh.canAdd !== undefined || fresh.canManage !== undefined) {
+            setAddressList({scope: addressScope, canAdd: !fresh.meta.accessDenied && (fresh.canAdd ?? fresh.canManage) === true});
+          }
+          if (!fresh.meta.accessDenied) reconcilePickerAddresses(fresh.items);
+        }
         setPickerReferencePending(!!fresh.meta.pending);
         if (kind === 'priceType') setPickerLoadError(!!fresh.meta.refreshPaused);
         if (fresh.meta.accessDenied) {setPickerItems([]); setPickerHasMore(false); return;}
         const previous = referencePageGuids;
         referencePageGuids = new Set(fresh.items.map(item => item.guid));
-        setPickerItems(current => [...current.filter(item => !previous.has(item.guid)), ...fresh.items]);
+        setPickerItems(current => {
+          const merged = [...current.filter(item => !previous.has(item.guid)), ...fresh.items];
+          return kind === 'deliveryAddress' ? sortDeliveryAddressOptions(merged) : merged;
+        });
         setPickerOffset(offset + fresh.items.length);
         setPickerHasMore(!fresh.meta.pending && (typeof fresh.meta.hasMore === 'boolean' ? fresh.meta.hasMore : hasMorePage(fresh.items.length, pageSize, offset, fresh.meta.total)));
       }};
 
-    let refreshedPageGuids = new Set<string>();
-    if (!append) productPickerSnapshotRef.current.invalidate();
-    if (!append && !preserveAddresses) setPickerItems([]);
-    else if (kind === 'product') setPickerItems(pausePendingPickerProducts);
-    setProductReadError(null);
-    const recordProductFailure = (status: unknown) => {
-      if (controller.signal.aborted || pickerRequestIdRef.current !== requestId || pickerKindRef.current !== 'product') return;
-      const failure = productPickerReadError(status, offset);
-      if (failure.kind !== 'retry') { denyProductAccess(failure); return; }
-      setProductReadError(failure);
-      setPickerHasMore(false);
-      pickerLoadSignatureRef.current = '';
+    if (!append) {
+      setPreview(null);
+      productSource.current = undefined;
+      setRefreshVisible(null);
+      productPickerSnapshotRef.current.invalidate();
+      products.clear();
+      setPickerAnchor(undefined);
+      pickerRising.current = false;
+      pickerVelocity.current = { at: 0, speed: 0 };
+      if (!preserveAddresses) setPickerItems([]);
+    } else if (kind === 'product') {
+      setPickerItems(products.pausePending(pausePendingProducts));
+    }
+    if (!append) setEdgeErrors(0);
+    const receiveProducts = (items: ClientOrderProduct[], meta: {nextOffset?: number; hasMore?: boolean; total?: number}, refresh: boolean) => {
+      const next = meta.nextOffset != null && Number.isFinite(meta.nextOffset) && meta.nextOffset > offset
+        ? meta.nextOffset : offset + items.length;
+      const more = meta.hasMore ?? hasMorePage(items.length, pageSize, offset, meta.total);
+      setPickerItems(products.receive(prepend ? 'previous' : 'next', offset, items, more ? next : null, refresh));
+      setEdgeErrors(Number(products.failed(true)) + 2 * Number(products.failed(false)));
+      setPickerOffset(products.next ?? 0);
+      setPickerHasMore(products.next !== null || products.previous !== undefined);
+      selection.hydratePage(items);
     };
     setPickerLoadError(false);
     setPickerLoading(true);
@@ -1409,57 +1407,48 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         setPickerHasMore(false);
         return;
       }
+      const pageStartedAt = kind === 'product' ? Date.now() : 0;
       let result: any;
       if (kind === 'organization') {
-        const all = workspace.settings?.organizations || [];
+        const all = pickerOrganizations || [];
         const filtered = all.filter((item) => matchesTokenSearch(item, search));
         result = { items: filtered.slice(offset, offset + pageSize), meta: { total: filtered.length } };
-      } else if (kind === 'filterCounterparty' || kind === 'counterparty') result = await workspace.searchCounterparties({ search, limit: pageSize, offset, managerOnly: counterpartyManagerOnly }, referenceReadOptions);
-      else if (kind === 'agreement') result = await workspace.searchAgreements({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'contract') result = await workspace.searchContracts({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'warehouse') result = await workspace.searchWarehouses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, { ...referenceReadOptions, fresh: preserveAddresses });
-      else if (kind === 'priceType') result = await workspace.searchPriceTypes({ search, limit: pageSize, offset }, referenceReadOptions);
-      else result = await workspace.searchProducts({ search, organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid, agreementGuid: workspace.draft.agreementGuid || undefined, warehouseGuid: workspace.draft.warehouseGuid || undefined, priceTypeGuid: workspace.draft.priceTypeGuid || undefined, inStockOnly, purchasedOnly, historyUserId: workspace.offlineUserId, historyFetchedAt: purchaseHistoryRevision || undefined, limit: pageSize, offset }, {
-        signal: controller?.signal,
+      } else if (kind === 'agreement') result = await searchAgreements({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
+      else if (kind === 'contract') result = await searchContracts({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
+      else if (kind === 'warehouse') result = await searchWarehouses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
+      else if (kind === 'deliveryAddress') result = await searchDeliveryAddresses(
+        { organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset },
+        referenceReadOptions,
+        preserveAddresses,
+      );
+      else if (kind === 'priceType') result = await searchPriceTypes({ search, limit: pageSize, offset }, referenceReadOptions);
+      else result = await searchProducts({ search, organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid, agreementGuid: workspace.draft.agreementGuid || undefined, warehouseGuid: workspace.draft.warehouseGuid || undefined, priceTypeGuid: workspace.draft.priceTypeGuid || undefined, inStockOnly, purchasedOnly, historyUserId: workspace.offlineUserId, historyFetchedAt: purchaseHistoryRevision || undefined, limit: pageSize, offset }, {
+        signal: controller.signal,
+        expectedUserId: referenceReadOptions.expectedUserId,
+        pageSource: append ? productSource.current : undefined,
+        visibleRefresh: true,
+        onPreview: append ? undefined : (items) => {
+          if (!controller.signal.aborted && pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
+            setPreview({context: productPickerContextSignature, search, items});
+          }
+        },
         onRefresh: (fresh) => {
           if (controller?.signal.aborted || pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
           if (fresh.meta.accessDenied) {
-            recordProductFailure(fresh.meta.accessStatus ?? 403);
+            products.clear();
+            productPickerSnapshotRef.current.invalidate();
+            setPickerItems([]);
+            setPickerHasMore(false);
             return;
           }
-          const previousPage = refreshedPageGuids;
-          refreshedPageGuids = new Set(fresh.items.map(item => item.guid));
-          setPickerItems(current => mergeRefreshedProductPage(current, previousPage, fresh.items));
-          selection.hydratePage(fresh.items, previousPage);
+          receiveProducts(fresh.items, fresh.meta, true);
         },
       });
       if (pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
       if (kind === 'deliveryAddress') {
         if (activeAddressScope.current !== addressScope || (result?.localOffline && preserveAddresses)) return;
         setAddressList({ scope: addressScope, canAdd: (result?.canAdd ?? result?.canManage) === true });
-        const addresses = (result?.items || []) as ClientOrderDeliveryAddressOption[];
-        if (preserveAddresses) {
-          setAddressEditor(previous => {
-            if (previous?.scope !== addressScope || !previous.address) return previous;
-            const id = deliveryAddressIdentity(previous.address);
-            const current = addresses.find(address => deliveryAddressIdentity(address) === id);
-            return current ? { scope: addressScope, address: current } : previous;
-          });
-        }
-        const active = currentAddressDraft.current;
-        const selected = active.selections.deliveryAddress;
-        if (selected && !result?.localOffline && !active.readOnly && !active.selectedOrderSynced) {
-          const fresh = addresses.find(item => sameDeliveryAddress(selected, item));
-          if (fresh && deliveryLocationChanged(selected, fresh)) {
-            active.setDeliveryAddress(null);
-            setAddressSelectionNotice({ scope: addressScope, message: 'Место доставки изменилось. Подтвердите адрес для этого заказа.' });
-          } else if (fresh && (fresh.guid !== selected.guid || fresh.version !== selected.version
-            || fresh.addressId !== selected.addressId || fresh.latitude !== selected.latitude || fresh.longitude !== selected.longitude
-            || fresh.deliveryComment !== selected.deliveryComment || fresh.comment !== selected.comment)) {
-            active.refreshSelectedDeliveryAddress(fresh);
-          }
-        }
+        if (!result?.localOffline) reconcilePickerAddresses(result?.items ?? []);
       }
       const items = result?.items || [];
       if (kind !== 'product') {
@@ -1467,62 +1456,53 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         setPickerReferencePending(!!result?.meta?.pending);
         if (kind === 'priceType') setPickerLoadError(!!result?.meta?.refreshPaused);
       }
-      refreshedPageGuids = new Set(items.map((item: ClientOrderProduct) => item.guid));
-      if (append && items.length === 0 && !(kind === 'product' && result?.meta?.hasMore === true && Number.isFinite(result?.meta?.nextOffset) && result.meta.nextOffset > offset)) {
+      if (kind !== 'product' && append && items.length === 0) {
         setPickerHasMore(false);
         return;
       }
       if (!append) {
-        requestAnimationFrame(() => scrollPickerListToTop(false));
+        scrollPickerListToTop(false);
       }
       const nextItems = kind === 'deliveryAddress' ? sortDeliveryAddressOptions(items) : items;
-      if (kind === 'product' && !append) {
-        productPickerSnapshotRef.current.loaded(productPickerContextSignature);
-      }
-      setPickerItems((prev) => {
+      if (kind === 'product') {
+        // If the user reversed during a slow request, keep the page they
+        // are reading rather than evicting it from the opposite edge.
+        if (append && products.size > PRODUCT_PICKER_PAGE_SIZE * 3) {
+          const list = pickerListRef.current;
+          const visible = list?.getLayout?.(0) && list.computeVisibleIndices();
+          if (visible && (prepend ? visible.endIndex >= products.size / 2 : visible.startIndex < products.size / 2)) {
+            controller.abort();
+            pickerLoadSignatureRef.current = '';
+            return;
+          }
+        }
+        products.observePageLatency(Date.now() - pageStartedAt);
+        if (!append) {
+          productSource.current = result.localCatalog ? 'local' : 'api';
+          setRefreshVisible(result.localCatalog ? 'local' : null);
+          productPickerSnapshotRef.current.loaded(productPickerContextSignature);
+        }
+        receiveProducts(items, result.meta, false);
+      } else setPickerItems((prev) => {
         if (!append) return nextItems;
         const known = new Set(prev.map((item) => item?.guid || item?.id || `${item?.name || ''}|${item?.fullAddress || ''}`));
         const merged = [...prev, ...nextItems.filter((item: any) => !known.has(item?.guid || item?.id || `${item?.name || ''}|${item?.fullAddress || ''}`))];
         return kind === 'deliveryAddress' ? sortDeliveryAddressOptions(merged) : merged;
       });
-      if (kind === 'product' && result?.localCatalog === true && items.length > 0) {
-        const hydrationContextSignature = productPickerContextSignature;
-        const productGuids = items.slice(0, 24).map((item: any) => item?.guid).filter(Boolean);
-        if (pickerProductHydrationTimerRef.current) clearTimeout(pickerProductHydrationTimerRef.current);
-        pickerProductHydrationTimerRef.current = setTimeout(() => {
-          pickerProductHydrationTimerRef.current = null;
-          void getClientOrderProductsBatch({
-            productGuids,
-            organizationGuid: workspace.draft.organizationGuid || undefined,
-            counterpartyGuid: workspace.draft.counterpartyGuid || undefined,
-            agreementGuid: workspace.draft.agreementGuid || undefined,
-            warehouseGuid: workspace.draft.warehouseGuid || undefined,
-            priceTypeGuid: workspace.draft.priceTypeGuid || undefined,
-          }).then((freshItems) => {
-            if (pickerRequestIdRef.current !== requestId) return;
-            if (pickerKindRef.current !== 'product') return;
-            if (!productPickerSnapshotRef.current.matches(hydrationContextSignature)) return;
-            setPickerItems(current => mergeHydratedPickerProducts(current, freshItems));
-          }).catch(error => {
-            const status = error?.status;
-            if (status === 401 || status === 403) recordProductFailure(status);
-          });
-        }, 350);
+      if (kind !== 'product') {
+        setPickerOffset(offset + items.length);
+        setPickerHasMore(hasMorePage(items.length, pageSize, offset, result?.meta?.total));
       }
-      const nextOffset = kind === 'product' && Number.isFinite(result?.meta?.nextOffset) && result.meta.nextOffset > offset
-        ? result.meta.nextOffset : offset + items.length;
-      setPickerOffset(nextOffset);
-      setPickerHasMore(kind === 'product' && typeof result?.meta?.hasMore === 'boolean'
-        ? result.meta.hasMore : hasMorePage(items.length, pageSize, offset, result?.meta?.total));
-    } catch (error) {
+    } catch {
       if (pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
-        if (kind === 'product') {
-          recordProductFailure((error as {status?: number} | null)?.status);
+        if (kind === 'product' && append) {
+          products.fail(prepend, offset);
+          setEdgeErrors(Number(products.failed(true)) + 2 * Number(products.failed(false)));
         } else {
-          setPickerLoadError(true);
           setPickerHasMore(false);
-          pickerLoadSignatureRef.current = '';
+          setPickerLoadError(true);
         }
+        pickerLoadSignatureRef.current = '';
       }
     } finally {
       if (append && pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
@@ -1530,13 +1510,16 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         setPickerAppendLoading(false);
       }
       if (pickerRequestIdRef.current === requestId && pickerKindRef.current === kind) {
-        if (!append && kind === 'product') setPickerHasLoadedOnce(true);
+        if (!append && kind === 'product') { setPreview(null); setPickerHasLoadedOnce(true); }
         setPickerLoading(false);
       }
     }
   }, [
+    products,
+    selection,
     addressScope,
-    counterpartyManagerOnly,
+    screenFocused,
+    routeLeaving,
     inStockOnly,
     purchasedOnly,
     purchaseHistoryReadyForFilter,
@@ -1548,20 +1531,48 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.draft.organizationGuid,
     workspace.draft.priceTypeGuid,
     workspace.draft.warehouseGuid,
-    tracePickerAction,
-    selection,
-    denyProductAccess,
-    workspace.searchAgreements,
-    workspace.searchContracts,
-    workspace.searchCounterparties,
-    workspace.searchDeliveryAddresses,
-    workspace.searchPriceTypes,
-    workspace.searchProducts,
-    workspace.searchWarehouses,
-    workspace.settings?.organizations,
+    searchAgreements,
+    searchContracts,
+    searchDeliveryAddresses,
+    searchPriceTypes,
+    searchProducts,
+    searchWarehouses,
+    pickerOrganizations,
+    sidePicker,
     productPickerContextSignature,
     scrollPickerListToTop,
   ]);
+
+  const pauseVisibleProducts = React.useCallback((ids: string[]) => {
+    const pending = new Set(ids);
+    setPickerItems(rows => rows.map(item => pending.has(item.guid) && item.freshness && !item.freshness.refreshPaused
+      ? { ...item, freshness: { ...item.freshness, refreshPaused: true } } : item));
+  }, []);
+  const invalidateProductPage = React.useCallback(() => {
+    if (pickerKindRef.current !== 'product') return;
+    pickerRequestIdRef.current++;
+    pickerProductRequestRef.current?.abort();
+    pickerLoadSignatureRef.current = '';
+    pickerAppendLoadingRef.current = false;
+    setEdgeErrors(0);
+    productPickerSnapshotRef.current.invalidate();
+    products.clear();
+    setPickerItems([]);
+    setPreview(null);
+    setPickerHasMore(false);
+    setPickerLoading(false);
+    setPickerAppendLoading(false);
+    setPickerLoadError(true);
+  }, [products]);
+
+  const retryProductPage = useOrderAction((prepend?: boolean) => {
+    if (pickerAppendLoadingRef.current || pickerLoading) return;
+    const offset = prepend ? products.previous : products.next;
+    if (prepend !== undefined && (offset == null || !products.failed(prepend))) return;
+    pickerLoadSignatureRef.current = '';
+    void loadPickerPage('product', pickerSearch, prepend === undefined ? 0 : offset!, prepend !== undefined, false, !!prepend);
+  });
+  const togglePurchasedOnly = React.useCallback(() => setPurchasedOnly(prev => !prev), []);
 
   const applyAddressOperation = React.useCallback((command: DeliveryAddressCommand, receipt: DeliveryAddressReceipt) => {
     const userId = workspace.offlineUserId;
@@ -1611,11 +1622,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     online: workspace.online,
     onApplied: applyAddressOperation,
   });
-  React.useEffect(() => {
-    if (pickerKind !== 'deliveryAddress' || addressOperation.code !== 'ADDRESS_VERSION_CONFLICT') return;
-    pickerLoadSignatureRef.current = '';
-    void loadPickerPage('deliveryAddress', pickerSearch, 0, false, true);
-  }, [addressOperation.code, loadPickerPage, pickerKind, pickerSearch]);
   const applyAddressCoordinates = React.useCallback((address: ClientOrderDeliveryAddressOption, point: DeliveryAddressPoint) => {
     if (activeAddressScope.current !== addressScope || pickerKindRef.current !== 'deliveryAddress') return;
     const updated = { ...address, ...point };
@@ -1661,38 +1667,53 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     });
   }, [addressActionBusy, addressOperation, addressScope, workspace.online]);
 
+  const addressConflict = pickerKind === 'deliveryAddress' && addressOperation.code === 'ADDRESS_VERSION_CONFLICT';
   React.useEffect(() => {
-    if (!pickerKind || isCounterpartyDirectory) return;
+    if (!pickerKind) return;
+    if (!screenFocused || routeLeaving) {
+      pickerRequestIdRef.current += 1;
+      pickerProductRequestRef.current?.abort();
+      pickerLoadSignatureRef.current = '';
+      pickerAppendLoadingRef.current = false;
+      pickerSkipNextResetLoadRef.current = false;
+      return;
+    }
     if (pickerSkipNextResetLoadRef.current) {
       pickerSkipNextResetLoadRef.current = false;
       return;
     }
-    void loadPickerPage(pickerKind, pickerSearch, 0, false);
-  }, [isCounterpartyDirectory, loadPickerPage, pickerKind, pickerSearch]);
+    // Coalesce transient picker changes in the same commit before clearing a page.
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled || pickerKindRef.current !== pickerKind) return;
+      if (addressConflict) pickerLoadSignatureRef.current = '';
+      return loadPickerPage(pickerKind, pickerSearch, 0, false, addressConflict);
+    });
+    return () => { cancelled = true; };
+  }, [addressConflict, loadPickerPage, pickerKind, pickerSearch, screenFocused, routeLeaving]);
   React.useEffect(() => () => {
     pickerRequestIdRef.current += 1;
     pickerProductRequestRef.current?.abort();
-    if (pickerProductHydrationTimerRef.current) clearTimeout(pickerProductHydrationTimerRef.current);
   }, []);
   React.useEffect(() => {
     if (!pickerKind) return undefined;
-    if (wideEditor || isCounterpartyDirectory || !pickerShouldAutofocusSearch(pickerKind)) return undefined;
+    if (wideOrders || !pickerShouldAutofocusSearch(pickerKind)) return undefined;
     if (pickerNeedsOrderContext(pickerKind) && (!workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid)) return undefined;
     if (pickerAutoFocusSuppressedRef.current) return undefined;
 
     clearPickerFocusTimers();
     const focusSearch = () => {
-      if (pickerAutoFocusSuppressedRef.current) return;
+      if (pickerAutoFocusSuppressedRef.current || pickerSearchInputRef.current?.isFocused?.()) return;
       pickerSearchInputRef.current?.focus?.();
     };
     pickerFocusTimersRef.current = [140, 320].map((delay) => setTimeout(focusSearch, delay));
     return clearPickerFocusTimers;
   }, [
     clearPickerFocusTimers,
+    wideOrders,
     pickerKind,
     workspace.draft.counterpartyGuid,
     workspace.draft.organizationGuid,
-    wideEditor, isCounterpartyDirectory,
   ]);
 
   React.useEffect(() => {
@@ -1707,13 +1728,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
 
   const closePicker = React.useCallback(() => {
     pickerProductRequestRef.current?.abort();
-    if (pickerProductHydrationTimerRef.current) {
-      clearTimeout(pickerProductHydrationTimerRef.current);
-      pickerProductHydrationTimerRef.current = null;
-    }
+    setPreview(null);
     suppressPickerAutoFocus();
     pickerRequestIdRef.current += 1;
+    if (pickerKindRef.current !== 'product') setPickerItems([]);
+    else setPickerAnchor(productPickerAnchor(pickerListRef.current));
     pickerKindRef.current = null;
+    pickerVisit.current += 1;
     pickerAppendLoadingRef.current = false;
     setPickerAppendLoading(false);
     pickerLoadSignatureRef.current = '';
@@ -1721,38 +1742,70 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setPickerKind(null);
     setLinePriceTarget(null);
     setPickerLoading(false);
-    restoreEditorAfterPickerClose();
-  }, [restoreEditorAfterPickerClose, suppressPickerAutoFocus]);
+  }, [suppressPickerAutoFocus]);
   const requestClosePicker = React.useCallback(() => {
-    if (!sidePicker || reducedMotion) return closePicker();
-    suppressPickerAutoFocus();
-    Animated.timing(paneProgress, { toValue: 0, duration: 200, useNativeDriver: true })
-      .start(({ finished }) => {
-        if (finished && pickerKindRef.current === pickerKind) closePicker();
-      });
-  }, [closePicker, paneProgress, pickerKind, reducedMotion, sidePicker, suppressPickerAutoFocus]);
+    if (sidePicker && !reducedMotion) {
+      suppressPickerAutoFocus();
+      Animated.timing(paneProgress, { toValue: 0, duration: 200, useNativeDriver: true })
+        .start(({ finished }) => {
+          if (finished && pickerKindRef.current === pickerKind) closePicker();
+        });
+    } else closePicker();
+    return undefined;
+  }, [closePicker, pickerKind, sidePicker, reducedMotion, suppressPickerAutoFocus, paneProgress]);
   const newOrder = useNewOrderPicker(
-    guidedOrder && mode === 'editor' && section === 'header',
+    guidedOrder && mode === 'editor' && section === 'header' && !routeLeaving,
     workspace.draft.organizationGuid, pickerKind, openPicker, workspace.draft.counterpartyGuid,
   );
   const deliveryChoice = guidedOrder && sidePicker && pickerKind === 'deliveryAddress';
   const pickupSelected = deliveryChoice && getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'pickup';
   React.useLayoutEffect(() => {
-    if (!guidedOrder && pickerKind && pickerKind === newOrder.step) closePicker();
-  }, [guidedOrder, newOrder.step, pickerKind, closePicker]);
-  const cancelOpeningOrder = React.useCallback(() => {
-    if (!openingOrderGuid) return false;
-    openingOrderRequestIdRef.current += 1;
-    ordersOpenBusyRef.current = false;
-    workspace.cancelDetailLoading?.();
-    setOpeningOrderGuid(null);
+    if (!guidedOrder && pickerKind && pickerKind === newOrder.step) {
+      closePicker();
+    } else if (!deliveryChoice && pickerKind === 'deliveryAddress' && getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'pickup') {
+      closePicker();
+    }
+  }, [guidedOrder, deliveryChoice, newOrder.step, pickerKind, workspace.draft.deliveryMethod, closePicker]);
+  const prepareEditorPage = useOrderAction((page: EditorSection) => {
+    const index = page === 'items' ? 1 : 0;
+    editorPagerTargetRef.current = index;
+    editorPagerPosition.setValue(index);
+    editorPagerOffset.setValue(0);
+    setBothPagesMounted(false);
+    setSection(page);
+  });
+  const showEditor = useOrderAction((page: EditorSection, reason: 'new' | 'existing' | 'copy') => {
+    if (reason === 'copy') {
+      Keyboard.dismiss();
+      setActionsMenuOpen(false);
+      setStatusMenuOpen(false);
+      setConfirmDialog(null);
+    }
+    if (reason === 'new') {
+      if (guidedOrder) newOrder.begin();
+      editorPagerRef.current?.setPageWithoutAnimation(0);
+      editorScrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
+    prepareEditorPage(page);
+    setEditorMounted(true);
+    setOpeningDocument(reason === 'new' ? null : reason);
+    setMode('editor');
+  });
+  const finishNavigation = useOrderAction((next: ScreenMode, restore?: EditorSection) => {
+    if (restore && next === 'editor') prepareEditorPage(restore);
     setOpeningDocument(null);
-    setMode('orders');
-    return true;
-  }, [openingOrderGuid, workspace.cancelDetailLoading]);
+    setMode(next);
+  });
+  const { busy: navigationBusy, openingOrderGuid, cancelOpeningOrder, createDocument, selectOrderByGuid, openDocumentCopy } =
+    useOrderDocumentNavigation({ workspace, mode, section, startOrderGuid, showEditor, finish: finishNavigation });
+  const { confirmDiscardIfNeeded } = workspace;
   const closeDocumentToOrders = React.useCallback(() => {
+    if (modeRef.current !== 'editor' || cancelOpeningOrder() || discardConfirmResolveRef.current) return;
     const leaveDocument = () => {
       Keyboard.dismiss();
+      editorKeyboardTopRef.current = null;
+      editorFocusedTargetRef.current = null;
+      setEditorKeyboardVisible(false);
       setOpeningDocument(null);
       setMode('orders');
     };
@@ -1760,23 +1813,25 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       leaveDocument();
       return;
     }
-    void workspace.confirmDiscardIfNeeded().then((canLeave: boolean) => {
+    void confirmDiscardIfNeeded().then((canLeave: boolean) => {
       if (!canLeave) return;
       leaveDocument();
     });
-  }, [workspace.confirmDiscardIfNeeded, workspace.dirty]);
-  const closeOrdersService = React.useCallback(() => {
-    Keyboard.dismiss();
-    lastService?.clearLastServiceRoute();
-    router.replace('/services');
-  }, [lastService, router]);
-  const closeLineEditor = React.useCallback(() => {
-    tracePickerAction('editor_close');
-    setPendingProductItem(null);
-    setEditingItemKey(null);
-  }, [tracePickerAction]);
-
+  }, [cancelOpeningOrder, confirmDiscardIfNeeded, workspace.dirty]);
+  const orderSharing = useOrderShareActions(workspace);
+  const openOrderShare = useOrderAction(() => {
+    setActionsMenuOpen(false);
+    orderSharing.open();
+  });
   const closeTopOverlay = React.useCallback(() => {
+    if (draftHistoryOpen) {
+      setDraftHistoryOpen(false);
+      return true;
+    }
+    if (orderSharing.dialogOpen) {
+      orderSharing.close();
+      return true;
+    }
     if (invoicePickerOpen) {
       setInvoicePickerOpen(false);
       setInvoicePickerContext(null);
@@ -1789,8 +1844,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     if (cancelOpeningOrder()) {
       return true;
     }
-    if (editingItemKey || pendingProductItem) {
-      closeLineEditor();
+    if (editingItemKey) {
+      setEditingItemKey(null);
       return true;
     }
     if (referenceOpen) {
@@ -1810,7 +1865,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       return true;
     }
     return false;
-  }, [cancelOpeningOrder, closeDocumentToOrders, closeLineEditor, editingItemKey, filtersOpen, invoicePickerOpen, mode, pendingProductItem, pickerKind, productGallery, referenceOpen, requestClosePicker]);
+  }, [cancelOpeningOrder, closeDocumentToOrders, draftHistoryOpen, editingItemKey, filtersOpen, invoicePickerOpen, mode, orderSharing.close, orderSharing.dialogOpen, pickerKind, productGallery, referenceOpen, requestClosePicker]);
 
   React.useEffect(() => {
     if (!registerBackOverlayHandler) return undefined;
@@ -1819,28 +1874,54 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [closeTopOverlay, registerBackOverlayHandler]);
 
   const maybeLoadMorePickerItems = React.useCallback((metrics?: Partial<{ y: number; contentHeight: number; viewportHeight: number }>) => {
-    if (!pickerKind || pickerLoading || !pickerHasMore || pickerAppendLoadingRef.current) return;
+    if (!pickerKind || pickerKindRef.current !== pickerKind || !screenFocused || routeLeaving
+      || pickerLoading || !pickerHasMore || pickerAppendLoadingRef.current) return;
     const current = pickerScrollMetricsRef.current;
     const y = Math.max(0, metrics?.y ?? current.y);
     const contentHeight = Math.max(0, metrics?.contentHeight ?? current.contentHeight);
     const viewportHeight = Math.max(0, metrics?.viewportHeight ?? current.viewportHeight);
     if (!viewportHeight || !contentHeight) return;
-    const remaining = contentHeight - y - viewportHeight;
-    const prefetchDistance = pickerKind === 'product'
-      ? Math.max(PRODUCT_PICKER_PREFETCH_DISTANCE, viewportHeight * 1.5)
-      : 320;
-    if (remaining > prefetchDistance) return;
-    void loadPickerPage(pickerKind, pickerSearch, pickerOffset, true);
-  }, [loadPickerPage, pickerHasMore, pickerKind, pickerLoading, pickerOffset, pickerSearch]);
+    if (pickerKind === 'product') {
+      if (!productPickerSnapshotRef.current.matches(productPickerContextSignature)) return;
+      const request = productPageNearEdge(products, y, contentHeight, viewportHeight, pickerRising.current, pickerVelocity.current.speed);
+      if (!request || products.failed(request.prepend)) return;
+      // A whole-page prepend can leave the previous scroll event's pixels
+      // stale until native anchoring finishes. Confirm proximity by index.
+      // FlashList throws before its layout manager mounts on reopen.
+      const list = pickerListRef.current;
+      if (products.size && !list?.getLayout?.(0)) return;
+      const visible = products.size ? list.computeVisibleIndices() : undefined;
+      if (visible && (request.prepend ? visible.startIndex : products.size - visible.endIndex - 1) > PRODUCT_PICKER_PAGE_SIZE / 2) return;
+      void loadPickerPage('product', pickerSearch, request.offset, true, false, request.prepend);
+      return;
+    }
+    if (contentHeight - y - viewportHeight <= 320) void loadPickerPage(pickerKind, pickerSearch, pickerOffset, true);
+  }, [loadPickerPage, pickerHasMore, pickerKind, pickerLoading, pickerOffset, pickerSearch, productPickerContextSignature, products, routeLeaving, screenFocused]);
 
   const handlePickerScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     const y = Math.max(0, contentOffset.y || 0);
     const contentHeight = Math.max(0, contentSize.height || 0);
     const viewportHeight = Math.max(0, layoutMeasurement.height || 0);
+    const distance = Math.abs(y - pickerScrollYRef.current);
+    const metrics = pickerScrollMetricsRef.current;
+    if (!distance && contentHeight === metrics.contentHeight && viewportHeight === metrics.viewportHeight) return;
+    if (distance && (metrics.contentHeight === contentHeight || pickerKindRef.current !== 'product' || distance < viewportHeight)) {
+      pickerRising.current = y < pickerScrollYRef.current;
+    }
+    if (pickerKindRef.current === 'product') {
+      samplePickerScroll(pickerVelocity.current, event.timeStamp, distance, viewportHeight, metrics.contentHeight !== contentHeight);
+    }
     pickerScrollYRef.current = y;
-    pickerScrollMetricsRef.current = { y, contentHeight, viewportHeight };
-    maybeLoadMorePickerItems({ y, contentHeight, viewportHeight });
+    metrics.y = y;
+    metrics.contentHeight = contentHeight;
+    metrics.viewportHeight = viewportHeight;
+    // The adaptive threshold is capped at four screens or 1,100 dp.
+    if (pickerKindRef.current !== 'product' ||
+        (pickerRising.current ? y : contentHeight - viewportHeight - y) <= Math.max(1100, viewportHeight * 4)) {
+      maybeLoadMorePickerItems();
+    }
+    return pickerVelocity.current.speed;
   }, [maybeLoadMorePickerItems]);
 
   const handlePickerListLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -1905,7 +1986,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
 
   const scrollToLineItem = React.useCallback((_key: string, fallbackIndex?: number) => {
     const fallbackY = typeof fallbackIndex === 'number' ? fallbackIndex * LINE_ITEM_SCROLL_ESTIMATE : 0;
-    const offset = Math.max(0, fallbackY - 8);
+    const offset = Math.max(0, editorItemsNoticeHeight.current + fallbackY - 8);
     if (typeof editorItemsScrollRef.current?.scrollToOffset === 'function') {
       editorItemsScrollRef.current.scrollToOffset({ offset, animated: true });
       return;
@@ -1920,7 +2001,6 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
 
   const openProductEditorForProduct = React.useCallback((product: ClientOrderProduct) => {
     if (workspace.readOnly || workspace.mutationLocked) return;
-    tracePickerAction('editor_open');
     const existingIndex = workspace.draft.items.findIndex((line: any) => line.productGuid === product.guid && !isCancelledDraftItem(line));
     const existingKey = existingIndex >= 0 ? workspace.draft.items[existingIndex]?.key : null;
     setSection('items');
@@ -1945,16 +2025,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
     setEditingItemKey(null);
     setPendingProductItem({ ...buildNewItem(product), quantity: '0' });
-  }, [requestScrollToLineItem, tracePickerAction, workspace]);
-
-  React.useEffect(() => {
-    if (!pendingProductItem || !hasPositiveQuantity(pendingProductItem)) return;
-    const targetIndex = workspace.draft.items.length;
-    const nextKey = workspace.addDraftItem(pendingProductItem);
-    setPendingProductItem(null);
-    setEditingItemKey(nextKey);
-    requestScrollToLineItem(nextKey, targetIndex);
-  }, [pendingProductItem, requestScrollToLineItem, workspace]);
+  }, [requestScrollToLineItem, setPendingProductItem, workspace]);
 
   const productEditorWorkspace = React.useMemo(() => {
     if (!pendingProductItem) return workspace;
@@ -1962,10 +2033,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       ...workspace,
       readOnly: !!workspace.mutationLocked,
       setItemPatch: (lineKey: string, patch: Partial<DraftItem>) => {
-        setPendingProductItem((prev) => {
-          if (!prev || prev.key !== lineKey) return prev;
-          return { ...prev, ...patch };
-        });
+        const pending = pendingProductRef.current;
+        if (!pending || pending.key !== lineKey || workspace.mutationLocked || workspace.readOnly) return;
+        const updated = { ...pending, ...patch };
+        if (!hasPositiveQuantity(updated)) return setPendingProductItem(updated);
+        const nextKey = workspace.addDraftItem(updated);
+        setPendingProductItem(null);
+        setEditingItemKey(nextKey);
+        requestScrollToLineItem(nextKey, workspace.draft.items.length);
       },
       resetItemPriceType: (lineKey: string) => {
         setPendingProductItem((prev) => {
@@ -1991,7 +2066,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         });
       },
     };
-  }, [pendingProductItem, workspace]);
+  }, [pendingProductItem, requestScrollToLineItem, setPendingProductItem, workspace]);
 
   const selectPickerItem = React.useCallback(async (item: any, address?: ClientOrderDeliveryAddressOption) => {
     const selectedKind = pickerKind;
@@ -1999,11 +2074,11 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
 
     if (deliveryChoice) {
       setAddressSelectionNotice(null);
-      workspace.setDeliveryMethod(item ? 'ДоКлиента' : 'Самовывоз');
-      if (item) workspace.setDeliveryAddress(item);
+      workspace.patchDraft({ deliveryMethod: item ? 'ДоКлиента' : 'Самовывоз' });
+      workspace.setDeliveryAddress(item);
       return;
     }
-    if (sidePicker && item?.guid === selectedPickerGuid &&
+    if (sidePicker && item.guid && item.guid === selectedPickerGuid &&
       (!address || address.guid === workspace.draft.deliveryAddressGuid)) return;
     if (!sidePicker && selectedKind !== 'product' && selectedKind !== newOrder.step) closePicker();
 
@@ -2011,21 +2086,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       setFilterCounterparty(item);
       workspace.setFilters((prev) => ({ ...prev, counterpartyGuid: item.guid }));
     } else if (selectedKind === 'organization') await workspace.setOrganization(item);
-    else if (selectedKind === 'counterparty') {
-      // Start the change first so its dependent defaults honor the manual selection below.
-      const defaults = workspace.setCounterparty(item);
-      if (address && (!address.counterpartyGuid || address.counterpartyGuid === item.guid)) {
-        setAddressSelectionNotice(null);
-        workspace.setDeliveryMethod('ДоКлиента');
-        workspace.setDeliveryAddress(address);
-      }
-      await defaults;
-    }
+    else if (selectedKind === 'counterparty') await workspace.setCounterparty(item, address);
     else if (selectedKind === 'agreement') await workspace.setAgreement(item);
     else if (selectedKind === 'contract') await workspace.setContract(item);
     else if (selectedKind === 'warehouse') workspace.setWarehouse(item);
     else if (selectedKind === 'deliveryAddress') {
       setAddressSelectionNotice(null);
+      if (item && !workspace.draft.deliveryMethod) workspace.patchDraft({ deliveryMethod: 'ДоКлиента' });
       workspace.setDeliveryAddress(item);
     }
     else if (selectedKind === 'priceType') {
@@ -2045,11 +2112,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, [closePicker, deliveryChoice, linePriceTarget, pickerKind, selectedPickerGuid, sidePicker, newOrder.step, workspace]);
 
   const togglePickerProductSelection = React.useCallback((item: ClientOrderProduct) => {
-    if (workspace.readOnly || workspace.mutationLocked || isProductAlreadyInOrder(item, workspace.draft.items)) return;
+    if (workspace.readOnly || workspace.mutationLocked) return;
+    if (workspace.draft.items.some(line => line.productGuid === item.guid)) return;
     selection.toggle(item);
   }, [selection, workspace.draft.items, workspace.mutationLocked, workspace.readOnly]);
 
-  const handleProductPickerPress = React.useCallback((item: ClientOrderProduct) => {
+  const handleProductPickerPress = useOrderAction((item: ClientOrderProduct) => {
     if (workspace.readOnly || workspace.mutationLocked) return;
     if (workspace.draft.items.some(line => line.productGuid === item.guid && !isCancelledDraftItem(line))) {
       closePicker();
@@ -2059,7 +2127,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const action = resolveProductPickerPressAction({
       product: item,
       orderItems: workspace.draft.items,
-      selectedCount: remainingSelection(selection.snapshot(), workspace.draft.items).size,
+      selectedCount: selectedProducts.size,
       readOnly: workspace.readOnly,
       mutationLocked: workspace.mutationLocked,
     });
@@ -2071,33 +2139,19 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       closePicker();
       openProductEditorForProduct(item);
     }
-  }, [
-    closePicker,
-    openProductEditorForProduct,
-    selection,
-    togglePickerProductSelection,
-    workspace.draft.items,
-    workspace.mutationLocked,
-    workspace.readOnly,
-  ]);
+  });
 
-  const handleProductPickerLongPress = React.useCallback((item: ClientOrderProduct) => {
+  const handleProductPickerLongPress = useOrderAction((item: ClientOrderProduct) => {
     const action = resolveProductPickerPressAction({
       product: item,
       orderItems: workspace.draft.items,
-      selectedCount: remainingSelection(selection.snapshot(), workspace.draft.items).size,
+      selectedCount: selectedProducts.size,
       readOnly: workspace.readOnly,
       mutationLocked: workspace.mutationLocked,
       longPress: true,
     });
     if (action === 'toggleSelection') togglePickerProductSelection(item);
-  }, [
-    selection,
-    togglePickerProductSelection,
-    workspace.draft.items,
-    workspace.mutationLocked,
-    workspace.readOnly,
-  ]);
+  });
 
   const clearPickerProductSelection = React.useCallback(() => selection.remove([...selectedProducts.keys()]), [selectedProducts, selection]);
 
@@ -2147,98 +2201,17 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       finishSelectionTransfer(selection, ids, complete);
     } catch (error) {
       if (!isCurrent()) return;
-      const status = (error as {status?: number})?.status;
-      if (status === 401 || status === 403) {
-        denyProductAccess(productPickerReadError(status, 0));
-      }
-      Alert.alert('Не удалось перенести товары', toUserErrorMessage(error, 'Повторите перенос.'));
+      Alert.alert('Не удалось перенести товары', normalizeClientOrderUserErrorMessage(error instanceof Error ? error.message : error, 'Повторите перенос.'));
     } finally {
       if (transferInFlight.current === selection) transferInFlight.current = null;
       if (activeSelection.current === selection) setTransferringSelection(null);
     }
   });
 
-  const createDocument = React.useCallback(async () => {
-    if (ordersOpenBusyRef.current || openingOrderGuid || openingDocument) return;
-    ordersOpenBusyRef.current = true;
-    setOpeningDocument('new');
-    setEditorMounted(true);
-    editorPagerTargetRef.current = 0;
-    editorPagerPosition.setValue(0);
-    editorPagerOffset.setValue(0);
-    setSection('header');
-    setMode('editor');
-    try {
-      await waitForUiPaint();
-      const opened = await workspace.createDocument();
-      if (!opened) {
-        setOpeningDocument(null);
-        setMode('orders');
-        return;
-      }
-      if (guidedOrder) newOrder.begin();
-      setOpeningDocument(null);
-    } catch (error) {
-      setOpeningDocument(null);
-      setMode('orders');
-      throw error;
-    } finally {
-      ordersOpenBusyRef.current = false;
-    }
-  }, [editorPagerOffset, editorPagerPosition, guidedOrder, newOrder.begin, openingDocument, openingOrderGuid, workspace]);
-
-  const selectOrderByGuid = React.useCallback(async (guid: string) => {
-    if (ordersOpenBusyRef.current || openingOrderGuid || openingDocument) return false;
-    const requestId = ++openingOrderRequestIdRef.current;
-    ordersOpenBusyRef.current = true;
-    setOpeningOrderGuid(guid);
-    setOpeningDocument('existing');
-    setEditorMounted(true);
-    editorPagerTargetRef.current = 1;
-    editorPagerPosition.setValue(1);
-    editorPagerOffset.setValue(0);
-    setSection('items');
-    setMode('editor');
-    try {
-      await waitForUiPaint();
-      const opened = await workspace.selectOrder(guid);
-      if (openingOrderRequestIdRef.current !== requestId) return false;
-      if (!opened) {
-        setOpeningOrderGuid(null);
-        setOpeningDocument(null);
-        setMode('orders');
-        return false;
-      }
-      setOpeningOrderGuid(null);
-      setOpeningDocument(null);
-      return true;
-    } catch (error) {
-      if (openingOrderRequestIdRef.current === requestId) {
-        setOpeningOrderGuid(null);
-        setOpeningDocument(null);
-        setMode('orders');
-      }
-      throw error;
-    } finally {
-      if (openingOrderRequestIdRef.current === requestId) {
-        ordersOpenBusyRef.current = false;
-      }
-    }
-  }, [editorPagerOffset, editorPagerPosition, openingDocument, openingOrderGuid, workspace.selectOrder]);
-
-  const orderSharing = useOrderShareActions(workspace);
-  const openOrderShare = React.useCallback(() => { setActionsMenuOpen(false); orderSharing.open(); }, [orderSharing.open]);
-
   const selectOrder = React.useCallback(
     (order: ClientOrder) => selectOrderByGuid(order.guid),
     [selectOrderByGuid]
   );
-
-  React.useEffect(() => {
-    if (!startOrderGuid || handledStartOrderGuidRef.current === startOrderGuid) return;
-    handledStartOrderGuidRef.current = startOrderGuid;
-    void selectOrderByGuid(startOrderGuid);
-  }, [selectOrderByGuid, startOrderGuid]);
 
   const removeOrCancel = useOrderAction(() => {
     if (workspace.selectedOrderQueued) {
@@ -2314,8 +2287,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setActionsMenuOpen(false);
     const pendingCount = remainingSelection(selection.snapshot(), workspace.draft.items).size;
     if (pendingCount) {
-      setConfirmDialog({ title: 'В подборе остались товары', message: 'Отмечено позиций: ' + pendingCount + '. Перенесите их в заказ или очистите подборку перед отправкой.',
-        confirmLabel: 'Открыть подбор', onConfirm: () => openPicker('product') });
+      setConfirmDialog({
+        title: 'В подборе остались товары',
+        message: `Отмечено позиций: ${pendingCount}. Перенесите их в заказ или очистите подборку перед отправкой.`,
+        confirmLabel: 'Открыть подбор',
+        onConfirm: () => openPicker('product'),
+      });
       return;
     }
     if (hasPriceReview(workspace.selectedOrder)) {
@@ -2380,28 +2357,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         title: 'Скопировать с изменениями?',
         message: 'Будет создан отдельный редактируемый черновик. Ошибки исходного документа не помешают копированию.',
         confirmLabel: 'Скопировать',
-        onConfirm: async () => {
-          const copied = await workspace.copyOrder();
-          if (copied) {
-            setMode('editor');
-          }
-        },
+        onConfirm: () => { void openDocumentCopy(); },
       });
       return;
     }
-    setConfirmDialog({
-      title: 'Скопировать документ?',
-      message: '',
-      confirmLabel: 'Скопировать',
-      onConfirm: async () => {
-        const copied = await workspace.copyOrder();
-        if (copied) {
-          setMode('editor');
-        }
-      },
-    });
+    void openDocumentCopy();
   });
-  const confirmResetHeaderPriceType = React.useCallback(() => {
+  const confirmResetHeaderPriceType = useOrderAction(() => {
     if (workspace.readOnly || workspace.mutationLocked) return;
     setConfirmDialog({
       title: 'Сбросить вид цены?',
@@ -2409,7 +2371,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       confirmLabel: 'Сбросить',
       onConfirm: () => workspace.resetHeaderPriceTypeToDefault(),
     });
-  }, [workspace.mutationLocked, workspace.readOnly, workspace.resetHeaderPriceTypeToDefault]);
+  });
 
   const documentNumber = workspace.draftMode
     ? 'Новый заказ'
@@ -2420,14 +2382,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           ? getClientOrderDisplayNumber({ guid: workspace.draft.guid, clientOrderId: workspace.draft.clientOrderId })
           : `${getClientOrderDisplayNumber({ guid: workspace.draft.guid, clientOrderId: workspace.draft.clientOrderId })} от ${formatDateOnly(workspace.draft.deliveryDate)}`)
         : 'Без номера';
-  const documentStatusFullText = workspace.draftMode
-    ? 'Черновик'
-    : getOrderDisplayStatusLabelWithQueue(workspace.selectedOrder);
-  const documentStatusCode = workspace.draftMode
-    ? 'DRAFT'
-    : workspace.selectedOrder
-      ? getOrderDisplayStatus(workspace.selectedOrder)
-      : 'DRAFT';
+  const documentStatusOrder = workspace.draftMode ? null : workspace.selectedOrder;
   const documentDisplayTitle = workspace.dirty ? `${documentNumber}*` : documentNumber;
   const hasOrganizationValue = !!(workspace.draft.organizationGuid || workspace.selections.organization?.guid || workspace.selections.organization?.name);
   const hasCounterpartyValue = !!(workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid || workspace.selections.counterparty?.name);
@@ -2474,238 +2429,43 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     || Object.keys(workspace.validation.itemMessages || {}).length > 0
   );
   const filteredItems = workspace.draft.items;
-  const handleItemsSearchFocus = React.useCallback(() => {
-    if (itemsSearchBlurTimerRef.current) clearTimeout(itemsSearchBlurTimerRef.current);
-    setItemsSearchFocused(true);
-  }, []);
-  const handleItemsSearchBlur = React.useCallback(() => {
-    if (itemsSearchBlurTimerRef.current) clearTimeout(itemsSearchBlurTimerRef.current);
-    itemsSearchBlurTimerRef.current = setTimeout(() => setItemsSearchFocused(false), 160);
-  }, []);
-  const dismissItemsSearch = React.useCallback(() => {
-    if (itemsSearchBlurTimerRef.current) {
-      clearTimeout(itemsSearchBlurTimerRef.current);
-      itemsSearchBlurTimerRef.current = null;
-    }
-    Keyboard.dismiss();
-    setItemsSearchFocused(false);
-  }, []);
-  React.useEffect(() => {
-    const search = itemsSearch.trim();
-    const requestId = ++itemsSearchRequestIdRef.current;
-    itemsSearchRequestRef.current?.abort();
-    itemsSearchRequestRef.current = null;
-    const hasOrderContext = !!workspace.draft.organizationGuid && !!workspace.draft.counterpartyGuid;
-    if (!search || !hasOrderContext) {
-      setItemsSearchResults([]);
-      setItemsSearchLoading(false);
-      setItemsSearchLoadingMore(false);
-      itemsSearchLoadingMoreRef.current = false;
-      setItemsSearchHasMore(false);
-      setItemsSearchOffset(0);
-      setItemsSearchError(null);
-      return undefined;
-    }
-    const controller = new AbortController();
-    itemsSearchRequestRef.current = controller;
-    let refreshedPageGuids = new Set<string>();
-    setItemsSearchError(null);
-    const loadingTimer = setTimeout(() => {
-      if (itemsSearchRequestIdRef.current === requestId) setItemsSearchLoading(true);
-    }, 320);
-    const requestTimer = setTimeout(() => {
-      void workspace.searchProducts({
-        search,
-        organizationGuid: workspace.draft.organizationGuid || undefined,
-        counterpartyGuid: workspace.draft.counterpartyGuid,
-        agreementGuid: workspace.draft.agreementGuid || undefined,
-        warehouseGuid: workspace.draft.warehouseGuid || undefined,
-        priceTypeGuid: workspace.draft.priceTypeGuid || undefined,
-        inStockOnly,
-        limit: ITEMS_SEARCH_PAGE_SIZE,
-        offset: 0,
-      }, { signal: controller.signal, onRefresh: (fresh) => {
-        if (controller.signal.aborted || itemsSearchRequestIdRef.current !== requestId) return;
-        if (fresh.meta.accessDenied) { setItemsSearchResults([]); setItemsSearchHasMore(false); return; }
-        const previousPage = refreshedPageGuids;
-        refreshedPageGuids = new Set(fresh.items.map(item => item.guid));
-        setItemsSearchResults(current => mergeRefreshedProductPage(current, previousPage, fresh.items));
-      } }).then((result) => {
-        if (itemsSearchRequestIdRef.current !== requestId) return;
-        const items = Array.isArray(result.items) ? result.items : [];
-        refreshedPageGuids = new Set(items.map(item => item.guid));
-        const total = result?.meta?.total;
-        setItemsSearchResults(items);
-        setItemsSearchOffset(Number.isFinite(result.meta.nextOffset) && result.meta.nextOffset! > 0 ? result.meta.nextOffset! : items.length);
-        setItemsSearchHasMore(typeof result.meta.hasMore === 'boolean' ? result.meta.hasMore
-          : hasMorePage(items.length, ITEMS_SEARCH_PAGE_SIZE, 0, total));
-      }).catch((error) => {
-        if (itemsSearchRequestIdRef.current !== requestId) return;
-        setItemsSearchResults([]);
-        setItemsSearchOffset(0);
-        setItemsSearchHasMore(false);
-        setItemsSearchError(normalizeClientOrderUserErrorMessage(error instanceof Error ? error.message : error, 'Не удалось выполнить поиск.'));
-      }).finally(() => {
-        if (itemsSearchRequestIdRef.current === requestId) setItemsSearchLoading(false);
-      });
-    }, 650);
-    return () => {
-      clearTimeout(loadingTimer);
-      clearTimeout(requestTimer);
-      itemsSearchRequestIdRef.current += 1;
-      controller.abort();
-    };
-  }, [
-    inStockOnly,
-    itemsSearch,
-    workspace.draft.agreementGuid,
-    workspace.draft.counterpartyGuid,
-    workspace.draft.organizationGuid,
-    workspace.draft.priceTypeGuid,
-    workspace.draft.warehouseGuid,
-    workspace.searchProducts,
-  ]);
-  const loadMoreItemsSearchResults = React.useCallback(() => {
-    const search = itemsSearch.trim();
-    if (!search || !workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid || itemsSearchLoading || itemsSearchLoadingMore || itemsSearchLoadingMoreRef.current || !itemsSearchHasMore) return;
-    const requestId = itemsSearchRequestIdRef.current;
-    const signal = itemsSearchRequestRef.current?.signal;
-    if (!signal || signal.aborted) return;
-    const offset = itemsSearchOffset;
-    itemsSearchLoadingMoreRef.current = true;
-    setItemsSearchLoadingMore(true);
-    void workspace.searchProducts({
-      search,
+  const pickerImageContext = React.useMemo(() => {
+    const userId = Number(workspace.offlineUserId);
+    if (pickerKind !== 'product' || mode !== 'editor' || !screenFocused || routeLeaving || openingDocument
+      || !workspace.online || !(userId > 0) || !workspace.draft.counterpartyGuid) return null;
+    return {
+      userId,
       organizationGuid: workspace.draft.organizationGuid || undefined,
       counterpartyGuid: workspace.draft.counterpartyGuid,
       agreementGuid: workspace.draft.agreementGuid || undefined,
       warehouseGuid: workspace.draft.warehouseGuid || undefined,
       priceTypeGuid: workspace.draft.priceTypeGuid || undefined,
-      inStockOnly,
-      limit: ITEMS_SEARCH_PAGE_SIZE,
-      offset,
-    }, { signal }).then((result) => {
-      if (itemsSearchRequestIdRef.current !== requestId) return;
-      const items = Array.isArray(result.items) ? result.items : [];
-      const total = result?.meta?.total;
-      if (!items.length && !(result.meta.hasMore === true && Number.isFinite(result.meta.nextOffset) && result.meta.nextOffset! > offset)) {
-        setItemsSearchHasMore(false);
-        return;
+    };
+  }, [mode, screenFocused, routeLeaving, openingDocument, pickerKind, workspace.online, workspace.offlineUserId,
+    workspace.draft.organizationGuid, workspace.draft.counterpartyGuid, workspace.draft.agreementGuid,
+    workspace.draft.warehouseGuid, workspace.draft.priceTypeGuid]);
+  const applyVisibleProducts = React.useCallback((products: ClientOrderProduct[]) => {
+    setPickerItems(rows => patchPickerProducts(rows, products));
+    selection.hydratePage(products);
+  }, [selection]);
+  const applyPickerImages = React.useCallback((products: PickerImage[]) => {
+    const byGuid = new Map(products.filter(product => productThumbnailUri(product)).map(product => [product.guid, product]));
+    if (!byGuid.size) return;
+    setPickerItems(current => {
+      let next = current;
+      for (let i = 0; i < current.length; i++) {
+        const item = current[i];
+        const source = byGuid.get(item.guid);
+        if (!source || productThumbnailUri(item)) continue;
+        if (next === current) next = current.slice();
+        next[i] = mergeProductImageData(item, source);
       }
-      setItemsSearchResults((prev) => {
-        const known = new Set(prev.map((item) => item.guid));
-        const merged = [...prev, ...items.filter((item) => !known.has(item.guid))];
-        setItemsSearchOffset(Number.isFinite(result.meta.nextOffset) && result.meta.nextOffset! > offset
-          ? result.meta.nextOffset! : offset + items.length);
-        setItemsSearchHasMore(typeof result.meta.hasMore === 'boolean' ? result.meta.hasMore
-          : hasMorePage(items.length, ITEMS_SEARCH_PAGE_SIZE, offset, total));
-        return merged;
-      });
-    }).catch((error) => {
-      if (itemsSearchRequestIdRef.current !== requestId) return;
-      setItemsSearchError(error instanceof Error ? error.message : 'Не удалось загрузить ещё товары.');
-    }).finally(() => {
-      if (itemsSearchRequestIdRef.current === requestId) setItemsSearchLoadingMore(false);
-      itemsSearchLoadingMoreRef.current = false;
+      return next;
     });
-  }, [
-    inStockOnly,
-    itemsSearch,
-    itemsSearchHasMore,
-    itemsSearchLoading,
-    itemsSearchLoadingMore,
-    itemsSearchOffset,
-    workspace.draft.agreementGuid,
-    workspace.draft.counterpartyGuid,
-    workspace.draft.organizationGuid,
-    workspace.draft.priceTypeGuid,
-    workspace.draft.warehouseGuid,
-    workspace.searchProducts,
-  ]);
-  const productImageRefreshCandidates = useProductImageRefreshCandidates(
-    pickerKind === 'product' ? pickerItems : null, itemsSearchResults, pendingProductItem, workspace.draft.items);
-  const productImageRefreshSignature = productImageRefreshCandidates.join('|');
-  React.useEffect(() => {
-    if (!productImageRefreshCandidates.length || !workspace.draft.counterpartyGuid) return undefined;
-    let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    const refreshImages = async () => {
-      try {
-        const products = await getClientOrderProductsBatch({
-          productGuids: productImageRefreshCandidates,
-          organizationGuid: workspace.draft.organizationGuid || undefined,
-          counterpartyGuid: workspace.draft.counterpartyGuid,
-          agreementGuid: workspace.draft.agreementGuid || undefined,
-          warehouseGuid: workspace.draft.warehouseGuid || undefined,
-          priceTypeGuid: workspace.draft.priceTypeGuid || undefined,
-        });
-        if (cancelled) return;
-        const byGuid = new Map(products.map((product) => [product.guid, product]));
-        setPickerItems((prev) => (
-          pickerKind === 'product'
-            ? prev.map((item) => mergeProductImageData(item, byGuid.get(item.guid)))
-            : prev
-        ));
-        setItemsSearchResults((prev) => prev.map((item) => mergeProductImageData(item, byGuid.get(item.guid))));
-        setPendingProductItem((prev) => {
-          if (!prev) return prev;
-          return mergeProductImageData(prev, byGuid.get(prev.productGuid));
-        });
-        const metadataPatches: Array<{ lineKey: string; patch: Partial<DraftItem> }> = [];
-        workspace.draft.items.forEach((item: DraftItem) => {
-          const patch = productImagePatchFromSource(byGuid.get(item.productGuid));
-          if (!patch) return;
-          metadataPatches.push({ lineKey: item.key, patch });
-        });
-        workspace.setItemMetadataPatches(metadataPatches);
-      } catch {
-        // Image availability is opportunistic; product search must remain usable.
-      }
-    };
-    const runAttempt = async (attempt: number) => {
-      await refreshImages();
-      if (cancelled || attempt >= 1) return;
-      retryTimer = setTimeout(() => void runAttempt(attempt + 1), 3400);
-    };
-    const initialTimer = setTimeout(() => void runAttempt(0), 1600);
-    return () => {
-      cancelled = true;
-      clearTimeout(initialTimer);
-      if (retryTimer) clearTimeout(retryTimer);
-    };
-  }, [
-    productImageRefreshSignature,
-    workspace.draft.agreementGuid,
-    workspace.draft.counterpartyGuid,
-    workspace.draft.organizationGuid,
-    workspace.draft.priceTypeGuid,
-    workspace.draft.warehouseGuid,
-    workspace.setItemMetadataPatches,
-    pickerKind,
-  ]);
-  const resetItemsSearch = React.useCallback(() => {
-    itemsSearchRequestIdRef.current += 1;
-    if (itemsSearchBlurTimerRef.current) {
-      clearTimeout(itemsSearchBlurTimerRef.current);
-      itemsSearchBlurTimerRef.current = null;
-    }
-    setItemsSearch('');
-    setItemsSearchFocused(false);
-    setItemsSearchResults([]);
-    setItemsSearchError(null);
-    setItemsSearchLoading(false);
-    setItemsSearchLoadingMore(false);
-    itemsSearchLoadingMoreRef.current = false;
-    setItemsSearchHasMore(false);
-    setItemsSearchOffset(0);
-  }, []);
-  const addProductFromItemsSearch = React.useCallback((product: ClientOrderProduct) => {
-    if (workspace.readOnly || workspace.mutationLocked) return;
-    Keyboard.dismiss();
-    resetItemsSearch();
-    openProductEditorForProduct(product);
-  }, [openProductEditorForProduct, resetItemsSearch, workspace.mutationLocked, workspace.readOnly]);
-  const requestLineMetadata = React.useCallback((lineKey: string) => {
+    setPendingProductItem(item => item && !productThumbnailUri(item)
+      ? mergeProductImageData(item, byGuid.get(item.productGuid)) : item);
+  }, [setPendingProductItem]);
+  const openLineEditor = useOrderAction((lineKey: string) => {
     if (!lineKey) return;
     setMetadataLoadingItemKeys((prev) => {
       const next = new Set(prev);
@@ -2720,19 +2480,20 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         return next;
       });
     });
-  }, [workspace.enrichItemMetadata]);
-  const openLineEditor = React.useCallback((lineKey: string) => {
-    tracePickerAction('editor_open');
-    requestLineMetadata(lineKey);
     setEditingItemKey(lineKey);
-  }, [requestLineMetadata, tracePickerAction]);
-  const editingItem = React.useMemo(() => workspace.draft.items.find((item) => item.key === editingItemKey) || null, [editingItemKey, workspace.draft.items]);
-  const editingItemIndex = React.useMemo(() => editingItem ? workspace.draft.items.findIndex((item) => item.key === editingItem.key) : -1, [editingItem, workspace.draft.items]);
+  });
+  const editingItemIndex = React.useMemo(() => editingItemKey
+    ? workspace.draft.items.findIndex(item => item.key === editingItemKey) : -1, [editingItemKey, workspace.draft.items]);
+  const editingItem = workspace.draft.items[editingItemIndex] ?? null;
+  React.useLayoutEffect(() => {
+    // Release the previous draft only on normal close. Error recovery needs
+    // the reader during an unexpected unmount with a pending quantity/price.
+    if (!editingItem && !pendingProductItem) pendingLineInput.current = null;
+  }, [editingItem, pendingProductItem]);
   React.useEffect(() => {
     if (editingItemKey && !editingItem && !pendingProductItem) setEditingItemKey(null);
   }, [editingItem, editingItemKey, pendingProductItem]);
   const documentContentLoading = mode === 'editor' && (!!openingDocument || workspace.loadingDetail);
-  const hasDraftHistory = !!workspace.archivedDrafts?.length;
   const documentActionsWorkspace = React.useMemo(() => ({
     selectedOrderQueued: workspace.selectedOrderQueued,
     selectedOrderSynced: workspace.selectedOrderSynced,
@@ -2746,10 +2507,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     mutationLocked: workspace.mutationLocked,
     validation: { canSave: workspace.validation.canSave },
     submitting: workspace.submitting,
+    canSaveOrder: workspace.canSaveOrder,
     canSubmitOrder: workspace.canSubmitOrder,
     copying: workspace.copying,
     hasEditableDocument: workspace.hasEditableDocument,
   }), [
+    workspace.canSaveOrder,
     workspace.canSubmitOrder,
     workspace.copying,
     workspace.dirty,
@@ -2769,14 +2532,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     if (documentContentLoading) {
       return (
         <View style={styles.documentHeaderRightActions}>
-          <View style={styles.documentTopActionSkeleton} />
+          <View style={[styles.documentTopActionSkeleton, { backgroundColor: listColors.panel }]} />
         </View>
       );
     }
     return (
       <View style={styles.documentHeaderRightActions}>
         {!isReachable ? (
-          <MaterialCommunityIcons name="wifi-off" size={22} color="#64748B" accessibilityLabel="Нет соединения" />
+          <MaterialCommunityIcons name="wifi-off" size={18} color={listColors.muted} accessibilityLabel="Нет соединения" />
         ) : null}
         <DocumentActionsMenu
           styles={styles}
@@ -2795,14 +2558,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           invoiceActionBusy={!!invoiceSharingId || invoiceListLoading}
           onDownloadInvoice={() => { void openInvoiceActions('download'); }}
           onShareInvoice={() => { void openInvoiceActions('share'); }}
-          canRequestInvoice={!!workspace.readOnly && !invoiceDownloadAvailable}
+          canRequestInvoice={documentActionsWorkspace.readOnly && !!selectedInvoiceOrderGuid && !invoiceDownloadAvailable}
           invoiceRequestBusy={invoiceRequesting || invoiceGenerationPending || selectedInvoiceRequestPending}
           onRequestInvoice={() => { void requestInvoiceNow(); }}
-          compact
         />
       </View>
     );
-  }, [actionsMenuOpen, copyFromMenu, deleteDocumentFromMenu, documentActionsWorkspace, documentContentLoading, downloadableInvoices.length, hasDraftHistory, invoiceDownloadAvailable, invoiceGenerationPending, invoiceListLoading, selectedInvoiceRequestPending, invoiceRequesting, invoiceSharingId, isReachable, mode, openInvoiceActions, openOrderShare, removeOrCancel, requestInvoiceNow, saveDraftFromMenu, selectedInvoiceOrderGuid, submitFromMenu]);
+  }, [actionsMenuOpen, copyFromMenu, deleteDocumentFromMenu, documentActionsWorkspace, documentContentLoading, downloadableInvoices.length, hasDraftHistory, invoiceDownloadAvailable, invoiceGenerationPending, invoiceListLoading, invoiceRequesting, invoiceSharingId, isReachable, listColors.muted, listColors.panel, mode, openInvoiceActions, openOrderShare, removeOrCancel, requestInvoiceNow, saveDraftFromMenu, selectedInvoiceOrderGuid, selectedInvoiceRequestPending, submitFromMenu]);
   const handleEditorSectionChange = React.useCallback((nextSection: EditorSection) => {
     const nextTarget = nextSection === 'items' ? 1 : 0;
     const sectionChanged = nextTarget !== editorPagerTargetRef.current;
@@ -2812,16 +2574,18 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setEditorKeyboardVisible(false);
 
     editorPagerTargetRef.current = nextTarget;
-    if (editorPagerRef.current) {
+    setBothPagesMounted(true);
+    if (editorPagerRef.current && !reducedMotion) {
       // Keep the native page animation isolated from the expensive document
       // render. React state is committed by onPageSelected after the motion.
       editorPagerRef.current.setPage(nextTarget);
     } else {
+      editorPagerRef.current?.setPageWithoutAnimation(nextTarget);
       editorPagerPosition.setValue(nextTarget);
       editorPagerOffset.setValue(0);
       setSection(nextSection);
     }
-  }, [editorPagerOffset, editorPagerPosition]);
+  }, [editorPagerOffset, editorPagerPosition, reducedMotion]);
   const handleEditorPageSelected = React.useCallback((event: PagerViewOnPageSelectedEvent) => {
     const nextTarget: 0 | 1 = event.nativeEvent.position >= 1 ? 1 : 0;
     const sectionChanged = editorPagerTargetRef.current !== nextTarget;
@@ -2887,6 +2651,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   ]);
   const documentHeaderTitleSlot = React.useMemo(() => {
     if (mode !== 'editor') return null;
+    if (openingDocument === 'copy') return <Text style={[styles.documentTopTitle, { color: listColors.text }]} numberOfLines={1}>Новый заказ</Text>;
     return (
       <DocumentHeaderTitleSlot
         styles={styles}
@@ -2895,14 +2660,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         onCopyLink={openOrderShare}
         copyingLink={!!orderSharing.working}
         copyLinkDisabled={workspace.mutationLocked}
-        status={documentStatusCode}
-        statusText={documentStatusFullText}
-        queuePosition={workspace.selectedOrder?.queuePosition}
-        queuedAt={workspace.selectedOrder?.queuedAt}
-        exportAttempts={workspace.selectedOrder?.exportAttempts}
-        lastExportError={workspace.selectedOrder?.lastExportError}
-        last1cError={workspace.selectedOrder?.last1cError}
-        syncState={workspace.selectedOrder?.syncState}
+        statusOrder={documentStatusOrder}
+        online={isReachable}
         visible={statusMenuOpen}
         onOpen={() => setStatusMenuOpen(true)}
         onClose={() => setStatusMenuOpen(false)}
@@ -2914,16 +2673,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     orderSharing.working,
     workspace.mutationLocked,
     documentContentLoading,
-    documentStatusCode,
-    documentStatusFullText,
+    documentStatusOrder,
+    isReachable,
+    listColors.text,
     mode,
+    openingDocument,
     statusMenuOpen,
-    workspace.selectedOrder?.exportAttempts,
-    workspace.selectedOrder?.last1cError,
-    workspace.selectedOrder?.lastExportError,
-    workspace.selectedOrder?.queuePosition,
-    workspace.selectedOrder?.queuedAt,
-    workspace.selectedOrder?.syncState,
   ]);
   const headerDraft = React.useMemo(() => ({
     organizationGuid: workspace.draft.organizationGuid,
@@ -2938,10 +2693,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     warehouseGuid: workspace.draft.warehouseGuid,
     deliveryAddressGuid: workspace.draft.deliveryAddressGuid,
     deliveryDate: workspace.draft.deliveryDate,
-    comment: workspace.draft.comment,
   }), [
     workspace.draft.agreementGuid,
-    workspace.draft.comment,
     workspace.draft.contractGuid,
     workspace.draft.counterpartyGuid,
     workspace.draft.deliveryAddressGuid,
@@ -2979,6 +2732,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.selectedOrder,
     workspace.selections,
   ]);
+  const isCounterpartyPicker = pickerKind === 'counterparty' || pickerKind === 'filterCounterparty';
   const pickerMissingOrderContext = pickerNeedsOrderContext(pickerKind) && (!workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid);
   const pickerResetLoading = pickerLoading && !pickerAppendLoading;
   const pickerSearchLoading = pickerResetLoading && !pickerMissingOrderContext;
@@ -2986,83 +2740,60 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const renderReferencePickerItem = React.useCallback(({ item }: { item: any }) => {
     if (isWarehousePickerGroupRow(item)) {
       return (
-        <View style={styles.warehouseGroupHeader} accessibilityRole="header">
-          <MaterialCommunityIcons name="map-marker-outline" size={16} color="#475569" />
-          <Text style={styles.warehouseGroupHeaderText}>{item.name}</Text>
+        <View style={[styles.warehouseGroupHeader, { backgroundColor: listColors.panel }]} accessibilityRole="header">
+          <Text style={[styles.warehouseGroupHeaderText, { color: listColors.muted }]}>{item.name}</Text>
         </View>
       );
     }
-    const isSelected = !pickupSelected && !!selectedPickerGuid && selectedPickerGuid === item.guid;
-    const description = getPickerItemMeta(pickerKind, item) || '';
-    const showAddressActions = pickerKind === 'deliveryAddress' && !!deliveryAddressIdentity(item)
+    const isAddress = pickerKind === 'deliveryAddress';
+    const isSelected = !pickupSelected && ((!!selectedPickerGuid && selectedPickerGuid === item.guid)
+      || (isAddress && sameDeliveryAddress(workspace.selections.deliveryAddress, item)));
+    const addressId = isAddress ? deliveryAddressIdentity(item) : null;
+    const showAddressActions = !!addressId && !addressActionBusy
       && (workspace.online ? item.canManage === true : canDraftAddress);
-    const title = getPickerItemTitle(item);
-    const content = (
-      <>
-        <View style={styles.pickerFlatTextWrap}>
-          <View style={styles.pickerFlatTitleRow}>
-            <Text style={[styles.pickerFlatTitle, item.shipmentProhibited && styles.pickerFlatTitleDebt]} numberOfLines={2}>{title}</Text>
-            {item.shipmentProhibited ? <Text style={styles.pickerDebtBadge}>Долг</Text> : null}
-          </View>
-          {description ? <Text style={styles.pickerFlatMeta} numberOfLines={2}>{description}</Text> : null}
-        </View>
-        {isSelected
-          ? <MaterialCommunityIcons name="check-circle" size={21} color="#16A34A" />
-          : <MaterialCommunityIcons name="chevron-right" size={22} color="#94A3B8" />}
-      </>
-    );
-    if (showAddressActions) {
+    const row = {
+      title: getPickerItemTitle(item),
+      detail: getPickerItemMeta(pickerKind, item),
+      selected: isSelected,
+      onPress: () => void selectPickerItem(item),
+      warning: item.shipmentProhibited ? 'Долг' : undefined,
+    };
+    if (isAddress) {
+      const addressActions: ContextMenuItem[] = [
+        { key: 'edit-address', label: 'Редактировать', icon: 'pencil-outline', onSelect: () => openAddressEditor(item) },
+        {
+          key: 'delete-address',
+          label: 'Удалить',
+          icon: 'trash-outline',
+          destructive: true,
+          visible: workspace.online,
+          onSelect: () => deleteAddress(item),
+        },
+      ];
       return (
-        <View style={[styles.pickerFlatRow, isSelected && styles.pickerFlatRowSelected]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ selected: isSelected }}
-            onPress={() => void selectPickerItem(item)}
-            style={({ pressed }) => [styles.pickerAddressChoice, pressed && styles.flatPressed]}
-          >
-            {content}
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Редактировать адрес ${title}`}
-            disabled={addressActionBusy}
-            onPress={() => openAddressEditor(item)}
-            style={[styles.pickerAddressAction, addressActionBusy && styles.disabled]}
-          >
-            <MaterialCommunityIcons name="pencil-outline" size={21} color="#2563EB" />
-          </Pressable>
-          {workspace.online ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Удалить адрес ${title}`}
-              disabled={addressActionBusy}
-              onPress={() => deleteAddress(item)}
-              style={[styles.pickerAddressAction, addressActionBusy && styles.disabled]}
-            >
-              <MaterialCommunityIcons name="trash-can-outline" size={21} color="#B91C1C" />
-            </Pressable>
-          ) : null}
-        </View>
+        <ContextMenuTrigger key={addressId ?? row.title} items={addressActions} disabled={!showAddressActions}>
+          {(triggerProps) => (
+            <AppPickerListRow
+              {...triggerProps}
+              {...row}
+              selectedBackgroundColor={withColorOpacity(listColors.green, 0.15)}
+              trailingIcon={sidePicker ? undefined : null}
+              accessibilityHint={showAddressActions ? 'Удерживайте, чтобы открыть действия с адресом' : undefined}
+            />
+          )}
+        </ContextMenuTrigger>
       );
     }
-    return (
-      <Pressable
-        onPress={() => void selectPickerItem(item)}
-        style={({ pressed }) => [
-          styles.pickerFlatRow,
-          isSelected && styles.pickerFlatRowSelected,
-          pressed && styles.flatPressed,
-        ]}
-      >
-        {content}
-      </Pressable>
-    );
-  }, [addressActionBusy, canDraftAddress, deleteAddress, openAddressEditor, pickerKind, pickupSelected, selectPickerItem, selectedPickerGuid, workspace.online]);
+    return <AppPickerListRow {...row} />;
+  }, [addressActionBusy, canDraftAddress, deleteAddress, listColors, openAddressEditor, pickerKind, pickupSelected, selectPickerItem, selectedPickerGuid, sidePicker, workspace.online, workspace.selections.deliveryAddress]);
   const referencePickerHeader = React.useMemo(() => (
     pickerMissingOrderContext
       ? <InfoText styles={styles} text="Сначала выберите организацию и контрагента." />
-      : null
-  ), [pickerMissingOrderContext]);
+      : deliveryChoice ? (
+        <AppPickerListRow title="Самовывоз" icon="warehouse" selected={pickupSelected}
+          onPress={() => void selectPickerItem(null)} />
+      ) : null
+  ), [pickerMissingOrderContext, deliveryChoice, pickupSelected, selectPickerItem]);
   const referencePickerEmpty = React.useMemo(() => {
     if (pickerResetLoading || pickerMissingOrderContext) return null;
     if (pickerKind === 'priceType') {
@@ -3096,63 +2827,82 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     };
   }, [closeDiscardConfirm, discardConfirm.mode, discardConfirm.open]);
 
-  // The document header is taller than the list header because it contains
-  // the section tabs. Reserve that height synchronously; onLayout replaces it
-  // with the exact offset on the next render. Without this reserve the first
-  // skeleton frame briefly appeared underneath the header.
-  const editorTopPadding = Math.max(safeTop + MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT, headerBottomOffset || 0);
-  const frameWidth = width;
+  // Keep the initial space inside each scroll view so the rows can move
+  // underneath the stationary header and its blur.
+  const editorTopPadding = Math.max(
+    (Platform.OS === 'web' ? 0 : safeTop) + MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT,
+    headerBottomOffset,
+  );
+  const showDocumentOpenLoader = documentContentLoading || !!workspace.pendingDetail;
+  const defaultsNotice = !workspace.readOnly && workspace.draft.counterpartyGuid
+    && !workspace.loadingDefaults && workspace.defaultsRefreshStatus !== 'waiting'
+    ? defaultsUnavailableMessage(workspace.defaultsReadState) || (workspace.defaultsRefreshStatus === 'retry'
+      ? 'Условия клиента пока не удалось уточнить. Уже выбранные значения сохранены.'
+      : null)
+    : null;
+  const selectedProductsCount = selectedProducts.size;
+  const editorNotices = React.useMemo(() => defaultsNotice || selectedProductsCount ? (
+    <>
+      {defaultsNotice ? <OrderEditorNotice
+        text={defaultsNotice}
+        action={workspace.defaultsPending ? { label: 'Повторить проверку', onPress: workspace.retryDefaults, disabled: workspace.loadingDefaults } : undefined}
+      /> : null}
+      {selectedProductsCount ? <OrderEditorNotice
+        text={`В подборе осталось позиций: ${selectedProductsCount}`}
+        action={{ label: 'Открыть подбор', onPress: () => openPicker('product'), disabled: workspace.readOnly || workspace.mutationLocked }}
+      /> : null}
+    </>
+  ) : null, [defaultsNotice, selectedProductsCount, openPicker, workspace.defaultsPending, workspace.loadingDefaults, workspace.mutationLocked, workspace.readOnly, workspace.retryDefaults]);
+  React.useLayoutEffect(() => {
+    if (!editorNotices) editorItemsNoticeHeight.current = 0;
+  }, [editorNotices]);
+  const showDocumentDeleteOverlay = mode === 'editor' && deleteDocumentOverlayVisible;
+  const [measuredTray, setMeasuredTray] = React.useState(0);
+  const trayHeight = measuredTray || 96 + safeBottom;
+  const trayInset = mode === 'editor' && !showDocumentOpenLoader ? trayHeight : 0;
+  const frameWidth = wideOrders ? ordersWidth : Math.min(ordersWidth, 760);
+  const frameMargin = Math.max(0, (width - frameWidth) / 2);
   const formWidth = Math.min(680, Math.round(frameWidth * 0.6), frameWidth - 360);
-  const formMotion = React.useMemo(() => wideEditor ? {
+  const formMotion = React.useMemo(() => wideOrders ? {
     width: formWidth, alignSelf: 'center' as const,
     transform: [{ translateX: Animated.multiply(paneProgress, (frameWidth - formWidth) / 2) }],
-  } : undefined, [wideEditor, formWidth, frameWidth, paneProgress]);
-  const ordersTopPadding = Platform.OS === 'web' ? 10 : Math.max(8, safeTop + 6);
-  const pageTopPadding = mode === 'editor' ? editorTopPadding : ordersTopPadding;
-  const ordersBottomPanelReserve = Math.max(safeBottom, 8) + 166 + (workspace.todaySummary?.stale ? 14 : 0);
-  const showItemsSearchOverlay = mode === 'editor' && !workspace.readOnly && !workspace.mutationLocked && section === 'items' && !!itemsSearch.trim() && itemsSearchFocused;
-  const itemsSearchOverlayTop = Math.max(topInset + 96, headerBottomOffset + 6);
-  const showDocumentOpenLoader = documentContentLoading || !!workspace.pendingDetail;
-  const showDocumentDeleteOverlay = mode === 'editor' && deleteDocumentOverlayVisible;
-  const productPickerBottomInset = !workspace.readOnly && !workspace.mutationLocked ? 50 : 0;
-  const editorHeaderBottomPadding = editorKeyboardVisible
-    ? Math.max(16, editorKeyboardPadding)
-    : 16;
-  const editorItemsBottomPadding = productPickerBottomInset + 16;
-  const wideOrders = width >= 900;
-  const ordersListContentStyle = React.useMemo(() => [
-    styles.ordersContent,
-    width >= 720 && styles.contentTablet,
-    {
-      paddingHorizontal: ui.pageX,
-      paddingTop: 4,
-      paddingBottom: ordersBottomPanelReserve,
-      maxWidth: width >= 900 ? 1440 : layoutTier === 'tablet' ? 760 : undefined,
-    },
-  ], [layoutTier, ordersBottomPanelReserve, ui.pageX, width]);
+  } : undefined, [wideOrders, formWidth, frameWidth, paneProgress]);
+  const productPickerBottomInset = !workspace.readOnly && !workspace.mutationLocked ? DOCUMENT_PICKER_HEIGHT : 0;
+  const editorHeaderBottomPadding = trayInset + (editorKeyboardVisible ? Math.max(16, editorKeyboardPadding) : 16);
+  const editorItemsBottomPadding = trayInset + productPickerBottomInset + 16;
+  const editorScrollProps = React.useMemo(() => ({
+    contentInsetAdjustmentBehavior: 'never' as const,
+    automaticallyAdjustContentInsets: false,
+    automaticallyAdjustsScrollIndicatorInsets: false,
+    scrollIndicatorInsets: { top: editorTopPadding },
+  }), [editorTopPadding]);
+  const editorItemsScrollProps = React.useMemo(() => ({
+    ...editorScrollProps,
+    ListHeaderComponent: editorNotices ? (
+      <View onLayout={(event) => { editorItemsNoticeHeight.current = event.nativeEvent.layout.height; }}>
+        {editorNotices}
+      </View>
+    ) : undefined,
+  }), [editorNotices, editorScrollProps]);
   const editorHeaderContentStyle = React.useMemo(() => [
     styles.content,
-    width >= 720 && styles.contentTablet,
     {
-      paddingHorizontal: ui.pageX,
-      paddingTop: 8,
+      paddingHorizontal: wideOrders ? APP_TOOLBAR_LAYOUT.inset : ui.pageX,
+      paddingTop: editorTopPadding + 8,
       paddingBottom: editorHeaderBottomPadding,
       gap: 6,
-      maxWidth: layoutTier === 'tablet' ? 760 : undefined,
     },
-  ], [editorHeaderBottomPadding, layoutTier, ui.pageX, width]);
+  ], [editorHeaderBottomPadding, editorTopPadding, wideOrders, ui.pageX]);
   const editorItemsContentStyle = React.useMemo(() => [
     styles.content,
     styles.editorItemsContent,
-    width >= 720 && styles.contentTablet,
     {
       paddingHorizontal: ui.pageX,
-      paddingTop: 0,
+      paddingTop: editorTopPadding,
       paddingBottom: editorItemsBottomPadding,
       gap: 0,
-      maxWidth: layoutTier === 'tablet' ? 760 : undefined,
     },
-  ], [editorItemsBottomPadding, layoutTier, ui.pageX, width]);
+  ], [editorItemsBottomPadding, editorTopPadding, ui.pageX]);
   const editorPagerScrollEnabled = !pickerKind
     && !editingItemKey
     && !pendingProductItem
@@ -3161,6 +2911,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     && !referenceOpen
     && !filtersOpen
     && !inspectorOpen
+    && !draftHistoryOpen
     && !confirmDialog;
   const editorPageSwipeGesture = React.useMemo(() => Gesture.Pan()
     .enabled(editorPagerScrollEnabled)
@@ -3186,10 +2937,125 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       }
     })
     .runOnJS(true), [editorPagerScrollEnabled, handleEditorSectionChange]);
-  const handleOrderListItemPress = React.useCallback((order: ClientOrder) => {
+  // Keep native pager pages intact during picker searches, menu animations and
+  // background polling. The hidden page mounts only after its first visit.
+  const renderEditor = mode === 'editor' && !showDocumentOpenLoader;
+  const renderHeaderPage = renderEditor && (bothPagesMounted || section === 'header');
+  const renderItemsPage = renderEditor && (bothPagesMounted || section === 'items');
+  const editorHeaderPage = React.useMemo(() => !renderHeaderPage ? null : (
+    <Animated.View style={[styles.editorPageScroll, formMotion]}>
+    <ScrollView
+      {...editorScrollProps}
+      ref={editorScrollRef}
+      showsVerticalScrollIndicator={!wideOrders}
+      style={styles.editorPageScroll}
+      contentContainerStyle={editorHeaderContentStyle}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      scrollsChildToFocus={false}
+    >
+      {editorNotices}
+      <HeaderSection
+        wide={wideOrders}
+        activePicker={sidePicker ? pickerKind : null}
+        horizontalInset={wideOrders ? APP_TOOLBAR_LAYOUT.inset : ui.pageX}
+        workspace={headerWorkspace}
+        comment={workspace.draft.comment}
+        pickerVisible={!!pickerKind && !sidePicker}
+        openPicker={openPicker}
+        openDetails={openReferenceDetails}
+        onCommentFocus={handleHeaderCommentFocus}
+        onResetHeaderPriceType={confirmResetHeaderPriceType}
+        onDownloadInvoice={downloadInvoiceFromDocument}
+        onShareInvoice={shareInvoiceFromDocument}
+        onRequestInvoice={requestInvoiceFromDocument}
+        invoiceDownloadBusy={(invoiceSharingAction === 'download' && !!invoiceSharingId) || (invoiceListLoading && invoiceListLoadingAction === 'download')}
+        invoiceShareBusy={(invoiceSharingAction === 'share' && !!invoiceSharingId) || (invoiceListLoading && invoiceListLoadingAction === 'share')}
+        invoiceRequesting={invoiceRequesting}
+        invoiceRequestPending={invoiceGenerationPending || selectedInvoiceRequestPending}
+      />
+    </ScrollView>
+    </Animated.View>
+  ), [
+    formMotion, renderHeaderPage, editorScrollProps, editorHeaderContentStyle, editorNotices, ui.pageX, wideOrders, sidePicker,
+    headerWorkspace, workspace.draft.comment, pickerKind, openPicker, openReferenceDetails,
+    handleHeaderCommentFocus, confirmResetHeaderPriceType, downloadInvoiceFromDocument,
+    shareInvoiceFromDocument, requestInvoiceFromDocument, invoiceSharingAction, invoiceSharingId,
+    invoiceListLoading, invoiceListLoadingAction, invoiceRequesting, invoiceGenerationPending,
+    selectedInvoiceRequestPending,
+  ]);
+  const editorItemsPage = React.useMemo(() => !renderItemsPage ? null : (
+    <ItemsSection
+      listRef={editorItemsScrollRef}
+      listScrollProps={editorItemsScrollProps}
+      onVisibleItems={section === 'items' ? workspace.enrichVisibleItems : undefined}
+      contentContainerStyle={editorItemsContentStyle}
+      filteredItems={filteredItems}
+      generalDiscountPercent={workspace.draft.generalDiscountPercent}
+      currency={workspace.draft.currency}
+      readOnly={!!workspace.readOnly}
+      mutationLocked={!!workspace.mutationLocked}
+      pendingItemPriceKeys={workspace.pendingItemPriceKeys}
+      pendingItemMetadataKeys={workspace.pendingItemMetadataKeys}
+      itemMessages={workspace.validation.itemMessages}
+      itemWarnings={workspace.validation.itemWarnings}
+      onEditItem={openLineEditor}
+      onRemoveItem={workspace.removeItem}
+      onOpenImages={openProductGallery}
+    />
+  ), [
+    renderItemsPage, editorItemsScrollProps, section, workspace.enrichVisibleItems,
+    editorItemsContentStyle, filteredItems, workspace.draft.generalDiscountPercent, workspace.draft.currency,
+    workspace.readOnly, workspace.mutationLocked, workspace.pendingItemPriceKeys, workspace.pendingItemMetadataKeys,
+    workspace.validation.itemMessages, workspace.validation.itemWarnings,
+    openLineEditor, workspace.removeItem, openProductGallery,
+  ]);
+  const editorPages = React.useMemo(() => !renderEditor ? null : (
+    <GestureDetector gesture={editorPageSwipeGesture}>
+      <NativeAnimatedPagerView
+        ref={editorPagerRef as any}
+        style={styles.editorPager}
+        initialPage={section === 'items' ? 1 : 0}
+        orientation="horizontal"
+        layoutDirection="ltr"
+        pageMargin={0}
+        offscreenPageLimit={1}
+        overScrollMode="never"
+        keyboardDismissMode="on-drag"
+        scrollEnabled={false}
+        onPageScroll={editorPagerScrollHandler}
+        onPageSelected={handleEditorPageSelected}
+      >
+        <View
+          key="header"
+          collapsable={false}
+          accessibilityElementsHidden={section !== 'header'}
+          importantForAccessibility={section === 'header' ? 'auto' : 'no-hide-descendants'}
+          style={styles.editorPagerPage}
+        >
+          {editorHeaderPage}
+        </View>
+        <View
+          key="items"
+          collapsable={false}
+          accessibilityElementsHidden={section !== 'items'}
+          importantForAccessibility={section === 'items' ? 'auto' : 'no-hide-descendants'}
+          style={styles.editorPagerPage}
+        >
+          {editorItemsPage}
+        </View>
+      </NativeAnimatedPagerView>
+    </GestureDetector>
+  ), [renderEditor, editorPageSwipeGesture, section, editorPagerScrollHandler,
+    handleEditorPageSelected, editorHeaderPage, editorItemsPage]);
+  // Keep the latest committed handlers without invalidating every recycled
+  // card when the editor, invoice polling or list pagination changes state.
+  const handleOrderListItemPress = useOrderAction((order: ClientOrder) => {
+    if (modeRef.current !== 'orders' || navigationBusy()) return;
     void selectOrder(order);
-  }, [selectOrder]);
-  const handleOrderListContextAction = React.useCallback((order: ClientOrder, action: OrderListContextAction) => {
+  });
+  const handleOrderListContextAction = useOrderAction((order: ClientOrder, action: OrderListContextAction) => {
+    if (modeRef.current !== 'orders' || navigationBusy()) return;
     if (action === 'order-share') {
       orderSharing.open(order.guid);
       return;
@@ -3227,7 +3093,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
 
     if (action === 'copy') {
-      void workspace.copyOrderFromList(order);
+      void openDocumentCopy(order);
       return;
     }
 
@@ -3242,318 +3108,287 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     }
 
     void requestInvoiceNow(order);
-  }, [orderSharing.open, openInvoiceActions, requestInvoiceNow, workspace.copyOrderFromList, workspace.submitOrderFromList, workspace.syncDeviceDrafts, workspace.unqueueOrder]);
-  const orderListContextMenuDisabled = !!openingOrderGuid
-    || !!openingDocument
+  });
+  // The whole hidden stage already blocks touches and accessibility. Don't
+  // toggle each row's opacity and spinner while opening a document above it.
+  const listOpeningGuid = mode === 'orders' ? openingOrderGuid : null;
+  const listOpening = mode === 'orders' && (!!openingOrderGuid || !!openingDocument);
+  const orderListContextMenuDisabled = listOpening
     || workspace.submitting
     || workspace.copying
     || workspace.cancelling
-    || invoiceRequesting
+    || invoiceRequestingGuids.size > 0
     || invoiceListLoading
     || !!invoiceSharingId;
-  const renderOrderListItem = React.useCallback(({ item }: { item: ClientOrder }) => (
-    <OrderCard
-      wide={wideOrders}
-      order={item}
-      loading={openingOrderGuid === item.guid}
-      disabled={orderListContextMenuDisabled}
-      onPressOrder={handleOrderListItemPress}
-      onContextAction={handleOrderListContextAction}
-    />
-  ), [handleOrderListContextAction, handleOrderListItemPress, openingOrderGuid, orderListContextMenuDisabled, wideOrders]);
-  const orderListKeyExtractor = React.useCallback((item: ClientOrder) => item.guid, []);
-  const orderListEmptyComponent = React.useMemo(() => (
-    showOrdersInitialLoading
-      ? <OrdersInitialLoadingState styles={styles} />
-      : showOrdersEmptyState && (workspace.ordersMeta.pending || workspace.ordersMeta.incomplete)
-        ? <Text accessibilityLiveRegion="polite" style={{padding: 24}}>{workspace.ordersMeta.readState?.refreshPending ? 'Список заказов проверяется в 1С.' : 'Данные списка неполные. Повторите обновление.'} Можно создать локальный черновик.</Text>
-      : showOrdersEmptyState
-        ? <OrdersEmptyState styles={styles} filtered={hasActiveOrderFilters} />
-        : null
-  ), [hasActiveOrderFilters, showOrdersEmptyState, showOrdersInitialLoading, workspace.ordersMeta.pending, workspace.ordersMeta.incomplete, workspace.ordersMeta.readState?.refreshPending]);
+  const showingSavedOrderSnapshot = workspace.showingSavedOrders || !workspace.online;
+  const shipmentFrom = getShipmentDay(workspace.filters.deliveryDateFrom);
+  const shipmentTo = getShipmentDay(workspace.filters.deliveryDateTo);
+  const selectedShipmentDay = shipmentFrom === shipmentTo ? shipmentFrom : null;
+  const goToShipmentDay = React.useCallback((day: string) => {
+    ordersScrollRestoreRequestRef.current += 1;
+    ordersScrollRestoredOnceRef.current = true;
+    if (loadedShipmentDays.includes(day) && (!workspace.online || workspace.canScrollToVerifiedShipmentDay(day))) {
+      workspace.cancelShipmentDayJump();
+      jumpToShipmentDay(day);
+      return;
+    }
+    const currentDay = visibleShipmentDay.getSnapshot();
+    ordersWindowDirection.current = currentDay && day > currentDay ? -1 : 1;
+    void workspace.jumpToShipmentDay(day, false, () => shipmentDateIndex.excludeCandidate(day));
+  }, [jumpToShipmentDay, loadedShipmentDays, shipmentDateIndex.excludeCandidate, visibleShipmentDay,
+    workspace.canScrollToVerifiedShipmentDay, workspace.cancelShipmentDayJump, workspace.jumpToShipmentDay, workspace.online]);
+  const renderOrderListItem = React.useCallback(({ item: { order, day, heading } }: { item: ShipmentOrderRow }) => (
+    <>
+      {heading ? <OrdersShipmentDateHeading day={day} today={workspace.todayDateKey} /> : null}
+      <OrderListCard
+        wide={wideOrders}
+        order={order}
+        loading={listOpeningGuid === order.guid}
+        disabled={orderListContextMenuDisabled}
+        savedSnapshot={showingSavedOrderSnapshot}
+        onPressOrder={handleOrderListItemPress}
+        onContextAction={handleOrderListContextAction}
+      />
+    </>
+  ), [wideOrders, handleOrderListContextAction, handleOrderListItemPress, listOpeningGuid, orderListContextMenuDisabled, showingSavedOrderSnapshot, workspace.todayDateKey]);
+  const orderListEmptyComponent = React.useMemo(() => {
+    if (showOrdersInitialLoading) return <OrdersInitialLoadingState styles={styles} />;
+    if (!showOrdersEmptyState || workspace.ordersMeta.readState?.refreshPending) return null;
+    if (workspace.ordersMeta.pending || workspace.ordersMeta.incomplete) {
+      return <Text accessibilityLiveRegion="polite" style={{padding: 24}}>Данные списка неполные. Повторите обновление.</Text>;
+    }
+    return <OrdersEmptyState styles={styles} filtered={hasActiveOrderFilters} selectedShipmentDay={selectedShipmentDay} online={workspace.online} />;
+  }, [hasActiveOrderFilters, selectedShipmentDay, showOrdersEmptyState, showOrdersInitialLoading, workspace.online, workspace.ordersMeta.pending, workspace.ordersMeta.incomplete, workspace.ordersMeta.readState?.refreshPending]);
   const orderListFooterComponent = React.useMemo(() => (
     <>
-      {workspace.orders.length > 0 && workspace.ordersMeta.readState?.stale ? <Text accessibilityLiveRegion="polite" style={{padding: 12}}>{workspace.ordersMeta.readState.refreshPending ? 'Данные списка уточняются в 1С…' : 'Данные списка неполные или устарели. Повторите обновление.'}</Text> : null}
-      {showOrdersFooter ? (
-        <OrdersPaginationFooter
-          styles={styles}
-          loading={workspace.loadingMoreOrders}
-          error={workspace.ordersAppendError}
-          onRetry={() => void workspace.loadMoreOrders()}
-        />
-      ) : null}
+      {!workspace.showingSavedOrders && workspace.orders.length > 0 && workspace.ordersMeta.readState?.stale && !workspace.ordersMeta.readState.refreshPending ? <Text accessibilityLiveRegion="polite" style={{padding: 12}}>Данные списка неполные или устарели. Повторите обновление.</Text> : null}
       <TabBarSpacer />
     </>
-  ), [showOrdersFooter, workspace.loadMoreOrders, workspace.loadingMoreOrders, workspace.ordersAppendError, workspace.orders.length, workspace.ordersMeta.readState]);
+  ), [workspace.orders.length, workspace.ordersMeta.readState, workspace.showingSavedOrders]);
+  const orderListHeaderComponent = React.useMemo(() => workspace.showingSavedOrders ? (
+    <Text accessibilityLiveRegion="polite" style={{ paddingHorizontal: 16, paddingVertical: 6, color: listColors.muted, fontSize: 12 }}>
+      Сохранённый список заказов
+    </Text>
+  ) : null, [listColors.muted, workspace.showingSavedOrders]);
 
   return (
-    <View style={[styles.screen, { backgroundColor: background, paddingTop: pageTopPadding }]}>
-      <View
-        pointerEvents={mode === 'orders' ? 'auto' : 'none'}
-        accessibilityElementsHidden={mode !== 'orders'}
-        importantForAccessibility={mode === 'orders' ? 'auto' : 'no-hide-descendants'}
-        style={[styles.ordersStage, mode !== 'orders' && styles.ordersStageHidden]}
-      >
-          {Platform.OS !== 'web' ? <OfflineDataBanner
-            online={workspace.online}
-            ready={workspace.offlineDataReady}
-            syncedAt={workspace.offlineDataLoadedAt}
-            loading={workspace.syncingOfflineData}
-            progress={workspace.offlineDataProgress}
-            transfer={workspace.offlineDataTransfer}
-            error={workspace.offlineDataError}
-            disabled={!!openingOrderGuid || !!openingDocument}
-            onRefresh={() => void workspace.refreshOfflineData(true)}
-            trailingAction={<SendDeviceOrdersButton
-              compact
-              remind={screenFocused && mode === 'orders'}
-              count={workspace.queuedDeviceDraftsCount}
-              online={workspace.online}
-              sending={workspace.syncingDeviceDrafts}
-              disabled={!!openingOrderGuid || !!openingDocument || workspace.submitting}
-              onPress={() => void workspace.syncDeviceDrafts({ force: true })}
-            />}
-          /> : null}
-          <View style={[styles.ordersStickyToolbar, width >= 720 && styles.contentTablet, { paddingHorizontal: ui.pageX, maxWidth: wideOrders ? 1440 : layoutTier === 'tablet' ? 760 : undefined }]}>
-            <OrdersToolbar
-              styles={styles}
-              workspace={workspace}
-              disabled={!!openingOrderGuid || !!openingDocument}
-              refreshing={ordersRefreshing}
-              onBack={closeOrdersService}
-              onOpenFilters={() => setFiltersOpen(true)}
-            />
-          </View>
-          <FlatList
-            ref={ordersScrollRef}
-            data={workspace.orders}
-            renderItem={renderOrderListItem}
-            keyExtractor={orderListKeyExtractor}
-            contentContainerStyle={ordersListContentStyle}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-            scrollEventThrottle={16}
-            onScroll={handleOrdersScroll}
-            onLayout={handleOrdersListLayout}
-            onContentSizeChange={handleOrdersContentSizeChange}
-            onEndReached={prefetchMoreOrders}
-            onEndReachedThreshold={0.55}
-            ListEmptyComponent={orderListEmptyComponent}
-            ListFooterComponent={orderListFooterComponent}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-            initialNumToRender={10}
-            maxToRenderPerBatch={8}
-            updateCellsBatchingPeriod={40}
-            windowSize={7}
-            removeClippedSubviews={Platform.OS === 'android'}
-            refreshControl={
-              <RefreshControl
+    <View pointerEvents={routeLeaving ? 'none' : 'auto'}
+      style={[styles.screen, { backgroundColor: listColors.background }]}>
+      <OrdersListStage key={workspace.offlineUserId} visible={mode === 'orders'}>
+        <OrdersListPanel {...getOrdersListBackdropProps(lightweight)} active={screenFocused && mode === 'orders' && !filtersOpen && !ordersCatalogOpen} scrollRef={ordersScrollRef} scrollId={ordersScrollId}
+          headerKey={`${showShipmentDays ? 'orders-with-dates' : 'orders-without-dates'}:${Boolean(workspace.ordersError)}`}
+          topInset={safeTop} bottomInset={safeBottom} initialHeaderHeight={ordersInitialHeaderHeight} onHeaderHeight={measureOrdersHeader}
+          ids={{ header: 'orders-list-header', backdrop: 'orders-list-header-backdrop' }}
+          header={(
+            <View style={ordersFrame}>
+              <OrdersListHeader
+                workspace={workspace}
+                activeFilters={activeOrderFilters}
+                disabled={listOpening}
                 refreshing={ordersRefreshing}
-                onRefresh={refreshOrdersList}
-                tintColor="#2563EB"
-                colors={['#2563EB']}
-                progressBackgroundColor="#FFFFFF"
+                onBack={onExit}
+                onOpenFilters={() => setFiltersOpen(true)}
+                onOpenCatalog={canOpenDesignTest ? () => setDesignTestUserId(workspace.offlineUserId) : undefined}
               />
-            }
-          />
-          {showOrdersBottomBar ? (
-            <OrdersBottomBar
-              styles={styles}
+              <OrdersShipmentDateStrip
+                days={shipmentDateIndex.days}
+                today={workspace.todayDateKey}
+                activeDay={visibleShipmentDay}
+                loadingDays={shipmentDateIndex.loading}
+                busyDay={workspace.jumpingToShipmentDay}
+                disabled={!workspace.filtersHydrated || listOpening}
+                onSelect={goToShipmentDay}
+              />
+              {workspace.ordersError ? (
+                <OrdersListError key={`${workspace.offlineUserId}:${workspace.ordersErrorDiagnostic?.occurredAt ?? workspace.ordersError}`}
+                  error={workspace.ordersError} diagnostic={workspace.ordersErrorDiagnostic} userId={Number(workspace.offlineUserId) || undefined}
+                  onClose={() => workspace.setOrdersError(null)} />
+              ) : null}
+            </View>
+          )}
+          footerHorizontalInset={8}
+          footerContentHeight={ordersDockContentHeight || getOrdersDockContentMinHeight(ordersMetricsExpanded === true)}
+          footer={(
+            <OrdersListDock
+              wide={wideOrders}
               entranceProgress={ordersBottomBarEntrance}
-              safeBottom={safeBottom}
+              onHeight={setOrdersDockContentHeight}
               summary={workspace.todaySummary}
               loadingMetrics={ordersBottomMetricsLoading}
               calculatingProfit={workspace.calculatingTodayProfit}
-              disabled={!!openingOrderGuid || !!openingDocument}
+              disabled={listOpening || workspace.mutationLocked}
+              expanded={ordersMetricsExpanded}
+              onToggle={toggleOrdersMetrics}
               onCalculateProfit={() => void workspace.refreshTodaySummary({ force: true })}
               onCreate={() => void createDocument()}
             />
-          ) : null}
-      </View>
-      {editorMounted ? (
-        <BlurTargetView ref={editorBlurTarget}
-          pointerEvents={mode === 'editor' && (!pickerKind || sidePicker) ? 'auto' : 'none'}
-          accessibilityElementsHidden={mode !== 'editor' || (!!pickerKind && !sidePicker)}
-          importantForAccessibility={mode === 'editor' && (!pickerKind || sidePicker) ? 'auto' : 'no-hide-descendants'}
-          style={[styles.editorStage, mode !== 'editor' && styles.editorStageHidden]}
-        >
-          {!workspace.readOnly && workspace.draft.counterpartyGuid && workspace.defaultsPending ? <View style={{paddingHorizontal: 16, paddingVertical: 8}}>
-            <Text accessibilityLiveRegion="polite">{workspace.defaultsRefreshStatus === 'retry'
-              ? 'Условия клиента пока не удалось уточнить. Уже выбранные значения сохранены.'
-              : 'Уточняем условия клиента в 1С. Можно продолжать заполнять заказ.'}</Text>
-            <PaperButton compact onPress={workspace.retryDefaults} disabled={workspace.loadingDefaults}>Повторить проверку условий</PaperButton>
-          </View> : null}
-          {workspace.verificationRequired && !workspace.pendingDetail ? <Pressable accessibilityRole="button" onPress={workspace.retryDetailVerification} style={{paddingHorizontal: 16, paddingVertical: 8}}><Text>Состояние заказа проверяется в 1С. Изменения сохраняются локально. Проверить снова</Text></Pressable> : null}
-          {showDocumentOpenLoader ? (
-            <ScrollView
-              style={styles.editorPageScroll}
-              contentContainerStyle={[
-                styles.content,
-                width >= 720 && styles.contentTablet,
-                {
-                  paddingHorizontal: ui.pageX,
-                  paddingTop: 0,
-                  paddingBottom: 16,
-                  gap: 6,
-                  maxWidth: layoutTier === 'tablet' ? 760 : undefined,
-                },
-              ]}
-            >
-              {workspace.pendingDetail ? <View accessibilityRole="summary" style={{padding: 20, gap: 12}}>
-                <Text accessibilityLiveRegion="polite">{!isReachable ? 'Состав заказа будет доступен после подключения.' : workspace.pendingDetail.readState.refreshPending ? 'Загружаем заказ из 1С…' : 'Данные заказа пока недоступны. Повторите проверку.'}</Text>
-                {isReachable ? <Pressable accessibilityRole="button" onPress={workspace.retryDetailVerification}><Text>Проверить снова</Text></Pressable> : null}
-              </View> : <DocumentOpenSkeleton styles={styles} section={section} />}
-            </ScrollView>
-          ) : (
-            <CoveredOrderEditor covered={pickerKind === 'product'} userId={workspace.offlineUserId}
-              documentId={workspace.draft.clientOrderId || workspace.draft.guid} readOnly={!!workspace.readOnly}>
-            <GestureDetector gesture={editorPageSwipeGesture}>
-              <NativeAnimatedPagerView
-                ref={editorPagerRef as any}
-                style={styles.editorPager}
-                initialPage={section === 'items' ? 1 : 0}
-                orientation="horizontal"
-                layoutDirection="ltr"
-                pageMargin={0}
-                offscreenPageLimit={1}
-                overScrollMode="never"
-                keyboardDismissMode="on-drag"
-                scrollEnabled={false}
-                onPageScroll={editorPagerScrollHandler}
-                onPageSelected={handleEditorPageSelected}
-              >
-                <View
-                  key="header"
-                  collapsable={false}
-                  accessibilityElementsHidden={section !== 'header'}
-                  importantForAccessibility={section === 'header' ? 'auto' : 'no-hide-descendants'}
-                  style={styles.editorPagerPage}
-                >
-                  <Animated.View style={[styles.editorPageScroll, formMotion]}>
-                  <ScrollView
-                    ref={editorScrollRef}
-                    showsVerticalScrollIndicator={!wideEditor}
-                    style={styles.editorPageScroll}
-                    contentContainerStyle={editorHeaderContentStyle}
+          )}
+          renderList={({ paddingTop, paddingBottom }) => (
+            <View style={styles.ordersStage}>
+              <OrdersShipmentViewport windowKey={workspace.shipmentWindowKey ?? 'latest-orders'}
+                enabled={Boolean(workspace.shipmentWindowDay) && mode === 'orders' && screenFocused && !routeLeaving}
+                reducedMotion={reducedMotion}
+                direction={ordersWindowDirection.current}
+                list={(
+                  <FlashList
+                    ref={ordersScrollRef}
+                    nativeID={ordersScrollId}
+                    data={groupedOrders}
+                    renderItem={renderOrderListItem}
+                    keyExtractor={shipmentOrderRowKey}
+                    getItemType={shipmentOrderRowType}
+                    initialScrollIndex={ordersWindowAnchorIndex >= 0 ? ordersWindowAnchorIndex : undefined}
+                    initialScrollIndexParams={{ viewOffset: -paddingTop }}
+                    ItemSeparatorComponent={ShipmentOrderSeparator}
+                    style={ordersFrame}
+                    contentContainerStyle={{ paddingTop, paddingBottom: ordersWindowAnchorIndex > 0
+                      ? getAnchoredOrdersBottomPadding(height, paddingTop, paddingBottom,
+                        groupedOrders.length - ordersWindowAnchorIndex, ORDERS_LIST_CARD_MIN_HEIGHT)
+                      : paddingBottom }}
+                    scrollEnabled={mode === 'orders'}
                     keyboardShouldPersistTaps="handled"
                     keyboardDismissMode="on-drag"
-                    scrollEventThrottle={16}
-                    onScroll={(event) => {
-                      editorScrollYRef.current = Math.max(0, event.nativeEvent.contentOffset.y);
-                    }}
-                  >
-                    <HeaderSection
-                      workspace={headerWorkspace}
-                      pickerVisible={!!pickerKind && !sidePicker}
-                      activePicker={sidePicker ? pickerKind : null}
-                      openPicker={openPicker}
-                      openDetails={openReferenceDetails}
-                      onCommentFocus={handleHeaderCommentFocus}
-                      onResetHeaderPriceType={confirmResetHeaderPriceType}
-                      onDownloadInvoice={downloadInvoiceFromDocument}
-                      onShareInvoice={shareInvoiceFromDocument}
-                      onRequestInvoice={requestInvoiceFromDocument}
-                      invoiceDownloadBusy={(invoiceSharingAction === 'download' && !!invoiceSharingId) || (invoiceListLoading && invoiceListLoadingAction === 'download')}
-                      invoiceShareBusy={(invoiceSharingAction === 'share' && !!invoiceSharingId) || (invoiceListLoading && invoiceListLoadingAction === 'share')}
-                      invoiceRequesting={invoiceRequesting}
-                      invoiceRequestPending={invoiceGenerationPending || selectedInvoiceRequestPending}
-                    />
-                  </ScrollView>
-                  </Animated.View>
-                </View>
-                <View
-                  key="items"
-                  collapsable={false}
-                  accessibilityElementsHidden={section !== 'items'}
-                  importantForAccessibility={section === 'items' ? 'auto' : 'no-hide-descendants'}
-                  style={styles.editorPagerPage}
-                >
-                  <ItemsSection
-                    listRef={editorItemsScrollRef}
-                    contentContainerStyle={editorItemsContentStyle}
-                    filteredItems={filteredItems}
-                    generalDiscountPercent={workspace.draft.generalDiscountPercent}
-                    currency={workspace.draft.currency}
-                    readOnly={!!workspace.readOnly}
-                    mutationLocked={!!workspace.mutationLocked}
-                    pendingItemPriceKeys={workspace.pendingItemPriceKeys}
-                    itemMessages={workspace.validation.itemMessages}
-                    itemWarnings={workspace.validation.itemWarnings}
-                    onEditItem={openLineEditor}
-                    onRemoveItem={workspace.removeItem}
-                    onOpenImages={openProductGallery}
+                    scrollEventThrottle={32}
+                    onScroll={handleOrdersScroll}
+                    onScrollBeginDrag={handleOrdersBeginDrag}
+                    onScrollEndDrag={handleOrdersEndDrag}
+                    onTouchStart={handleOrdersTouchStart}
+                    onTouchEnd={handleOrdersTouchEnd}
+                    onTouchCancel={() => { ordersTopGesture.current = null; }}
+                    onLoad={handleOrdersListLoaded}
+                    onLayout={handleOrdersListLayout}
+                    onContentSizeChange={handleOrdersContentSizeChange}
+                    ListEmptyComponent={orderListEmptyComponent}
+                    ListHeaderComponent={orderListHeaderComponent}
+                    ListFooterComponent={orderListFooterComponent}
+                    drawDistance={480}
+                    refreshControl={workspace.shipmentWindowDay || workspace.hasNewerOrders ? undefined : (
+                      <RefreshControl
+                        refreshing={ordersRefreshing}
+                        onRefresh={refreshOrdersList}
+                        progressViewOffset={paddingTop}
+                        tintColor={listColors.accentText}
+                        colors={[listColors.accentText]}
+                        progressBackgroundColor={listColors.panel}
+                      />
+                    )}
                   />
-                </View>
-              </NativeAnimatedPagerView>
-            </GestureDetector>
-            </CoveredOrderEditor>
-          )}
-        </BlurTargetView>
-      ) : null}
+                )}
+              />
+              <OrdersListPageStatus direction="newer" edgeOffset={paddingTop + 4}
+                loading={workspace.loadingNewerOrders} error={workspace.ordersPrependError} onRetry={loadNewerOrders} />
+              {!showOrdersInitialLoading && groupedOrders.length > 0 ? (
+                <OrdersListPageStatus direction="older" edgeOffset={paddingBottom}
+                  loading={workspace.loadingMoreOrders} error={workspace.ordersAppendError}
+                  onRetry={() => void workspace.loadMoreOrders()} />
+              ) : null}
+            </View>
+          )} />
+      </OrdersListStage>
+      <View pointerEvents={editorInteractive ? 'box-none' : 'none'}
+        accessibilityElementsHidden={!editorInteractive}
+        importantForAccessibility={editorInteractive ? 'auto' : 'no-hide-descendants'}
+        style={[styles.documentFrame, { left: frameMargin, right: frameMargin }]}>
+        {editorMounted ? (
+          <BlurTargetView
+            ref={editorBlurTarget}
+            testID="mobile-order-document-viewport"
+            pointerEvents={mode === 'editor' ? 'auto' : 'none'}
+            accessibilityElementsHidden={mode !== 'editor'}
+            importantForAccessibility={mode === 'editor' ? 'auto' : 'no-hide-descendants'}
+            style={[styles.editorStage, mode !== 'editor' && styles.editorStageHidden]}
+          >
+            <EditorBody active={mode === 'editor'}>
+            {openingDocument === 'copy' ? (
+              <View testID="mobile-order-copy-loading" style={[styles.documentCopyLoading, { paddingTop: editorTopPadding }]}
+                accessible accessibilityRole="progressbar" accessibilityLabel="Копирование заказа" accessibilityState={{ busy: true }}>
+                <ActivityIndicator size={24} color={listColors.accentText} />
+                <Text style={[styles.documentCopyLoadingLabel, { color: listColors.muted }]}>Копирование…</Text>
+              </View>
+            ) : showDocumentOpenLoader ? (
+              <ScrollView
+                {...editorScrollProps}
+                style={styles.editorPageScroll}
+                contentContainerStyle={section === 'items' ? editorItemsContentStyle : editorHeaderContentStyle}
+              >
+                {editorNotices}
+                {workspace.pendingDetail && !workspace.pendingDetail.readState.refreshPending ? (
+                  <OrderEditorNotice text="Данные заказа пока недоступны."
+                    action={{ label: 'Проверить снова', onPress: workspace.retryDetailVerification }} />
+                ) : <DocumentOpenSkeleton section={section} />}
+              </ScrollView>
+            ) : (
+              editorPages ? (
+                <CoveredOrderEditor covered={pickerKind === 'product'} userId={workspace.offlineUserId}
+                  documentId={workspace.draft.clientOrderId || workspace.draft.guid}
+                  readOnly={workspace.readOnly}>
+                  {editorPages}
+                </CoveredOrderEditor>
+              ) : null
+            )}
+            </EditorBody>
+          </BlurTargetView>
+        ) : null}
 
-      <MobileOrderDocumentHeader
-        visible={screenFocused && mode === 'editor' && (!pickerKind || sidePicker) && !productGallery}
-        inactive={sidePicker}
-        blurTarget={editorBlurTarget}
-        onBack={closeDocumentToOrders}
-        titleSlot={documentHeaderTitleSlot}
-        rightSlot={documentHeaderRightSlot}
-        bottomSlot={documentHeaderSlot}
-      />
-      <ItemsSearchResultsOverlay
-        styles={styles}
-        visible={showItemsSearchOverlay}
-        topOffset={itemsSearchOverlayTop}
-        sideOffset={Math.max(12, ui.pageX)}
-        workspace={workspace}
-        searchResults={itemsSearchResults}
-        searchLoading={itemsSearchLoading}
-        searchLoadingMore={itemsSearchLoadingMore}
-        searchHasMore={itemsSearchHasMore}
-        searchError={itemsSearchError}
-        onSelectSearchResult={addProductFromItemsSearch}
-        onLoadMoreSearchResults={loadMoreItemsSearchResults}
-        onDismiss={dismissItemsSearch}
-      />
-
-      {mode === 'editor' && !showDocumentOpenLoader ? (
-        <Animated.View pointerEvents={sidePicker ? 'none' : 'box-none'}
-          accessibilityElementsHidden={sidePicker}
-          importantForAccessibility={sidePicker ? 'no-hide-descendants' : 'auto'}
-          style={wideEditor ? { opacity: paneProgress.interpolate({ inputRange: [0, 0.65], outputRange: [1, 0], extrapolate: 'clamp' }) } : undefined}>
-        <DocumentBottomBar
-          wide={wideEditor}
-          styles={styles}
-          workspace={workspace}
-          section={section}
-          pagerProgress={editorPagerProgress}
-          safeBottom={safeBottom}
-          layout={documentBottomBarLayout}
-          pendingSelectionCount={selectedProducts.size}
-          onAddProduct={() => openPicker('product')}
-          onSave={saveDraftImmediately}
-          onSubmit={submitFromMenu}
+        <MobileOrderDocumentHeader
+          visible={screenFocused && editorInteractive && !productGallery}
+          inactive={sidePicker}
+          onBack={closeDocumentToOrders}
+          titleSlot={documentHeaderTitleSlot}
+          rightSlot={documentHeaderRightSlot}
+          bottomSlot={documentHeaderSlot}
+          blurTarget={editorBlurTarget}
         />
-        </Animated.View>
-      ) : null}
+        {mode === 'editor' && !showDocumentOpenLoader ? (
+          <Animated.View pointerEvents={sidePicker ? 'none' : 'box-none'}
+            accessibilityElementsHidden={sidePicker}
+            importantForAccessibility={sidePicker ? 'no-hide-descendants' : 'auto'}
+            style={[styles.documentDock, wideOrders && {
+            opacity: paneProgress.interpolate({ inputRange: [0, 0.65], outputRange: [1, 0], extrapolate: 'clamp' }),
+          }]}
+            onLayout={({nativeEvent}) => {
+              const next = Math.ceil(nativeEvent.layout.height) - DOCUMENT_PICKER_HEIGHT;
+              if (next > 0) setMeasuredTray(previous => previous === next ? previous : next);
+            }}>
+            {screenFocused && (!pickerKind || sidePicker) && !productGallery ? (
+              <View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+                top: DOCUMENT_PICKER_HEIGHT - PANEL_BLUR_EXTENSION - (section === 'items' ? productPickerBottomInset : 0),
+              }]}>
+                <AppEdgeBlur target={editorBlurTarget} edge="top" dark={listColors.dark}
+                  backgroundColor={listColors.background} {...PANEL_BLUR} />
+              </View>
+            ) : null}
+            <DocumentBottomBar
+              wide={wideOrders}
+              styles={styles}
+              workspace={workspace}
+              section={section}
+              pagerProgress={editorPagerProgress}
+              safeBottom={safeBottom}
+              layout={documentBottomBarLayout}
+              onAddProduct={() => openPicker('product')}
+              onSave={saveDraftImmediately}
+              onSubmit={submitFromMenu}
+            />
+          </Animated.View>
+        ) : null}
+      </View>
 
       {showDocumentDeleteOverlay ? (
         <DocumentBusyOverlay styles={styles} label="Удаляю черновик" />
       ) : null}
 
-      <OrdersFiltersFullscreen
-        styles={styles}
-        visible={filtersOpen}
-        topOffset={Math.max(88, topInset + 12)}
+      {filtersOpen ? <OrdersFiltersFullscreen
         filters={workspace.filters}
         statusLabels={workspace.statusLabels}
-        syncLabels={workspace.syncLabels}
         organizations={workspace.settings?.organizations || []}
         filterOrganization={filterOrganization}
         filterCounterparty={filterCounterparty}
         filterWarehouse={filterWarehouse}
         filterPriceType={filterPriceType}
         searchCounterparties={workspace.searchCounterparties}
+        customerUserId={Number(workspace.offlineUserId) || undefined}
+        customerOnline={workspace.online}
         searchWarehouses={workspace.searchWarehouses}
         searchPriceTypes={workspace.searchPriceTypes}
         onApply={(next) => {
@@ -3572,10 +3407,11 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           workspace.clearFilters();
         }}
         onClose={() => setFiltersOpen(false)}
-      />
+      /> : null}
 
       {pickerKind === 'product' ? (
         <ProductPickerFullscreenPanel
+          autoFocus={!wideOrders}
           styles={styles}
           visible
           topInset={safeTop}
@@ -3585,41 +3421,36 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           onSearchChange={handlePickerSearchChange}
           searchInputRef={pickerSearchInputRef}
           listRef={pickerListRef}
+          anchor={pickerAnchor}
           loading={pickerLoading}
           appendLoading={pickerAppendLoading}
           hasLoadedOnce={pickerHasLoadedOnce}
-          loadError={productReadError}
-          onRetryProducts={() => {
-            const offset = productReadError?.retryOffset ?? 0;
-            pickerLoadSignatureRef.current = '';
-            void loadPickerPage('product', pickerSearch, offset, offset > 0);
-          }}
-          onReviewOrderContext={() => {
-            closePicker();
-            handleEditorSectionChange('header');
-          }}
+          loadError={pickerLoadError}
+          edgeErrors={edgeErrors}
+          onRetryProducts={retryProductPage}
+          onInvalidPage={invalidateProductPage}
+          onPaused={pauseVisibleProducts}
           inStockOnly={inStockOnly}
-          onToggleInStockOnly={() => setInStockOnly((prev) => !prev)}
+          onToggleInStockOnly={toggleInStockOnly}
           purchasedOnly={purchasedOnly}
-          onTogglePurchasedOnly={() => setPurchasedOnly(prev => !prev)}
-          purchaseDates={purchaseHistory.dates}
+          onTogglePurchasedOnly={togglePurchasedOnly}
           purchaseHistoryReady={purchaseHistory.ready}
-          historyNotice={purchaseHistory.loading && !purchaseHistory.ready ? 'Загружается история покупок…'
-            : !purchaseHistory.ready ? 'История покупок ещё не загружена'
-              : null}
           onRetryHistory={workspace.online && purchaseHistory.error ? purchaseHistory.refresh : undefined}
-          items={visiblePickerItems as ClientOrderProduct[]}
+          items={previewItems ?? visiblePickerItems as ClientOrderProduct[]}
           selectedProducts={selectedProducts}
+          purchaseDates={purchaseHistory.dates}
+          imageContext={previewItems ? null : pickerImageContext}
+          refreshVisible={refreshVisible}
+          onImages={applyPickerImages}
+          onVisibleProducts={applyVisibleProducts}
           orderItems={workspace.draft.items}
           hasOrderContext={!!workspace.draft.organizationGuid && !!workspace.draft.counterpartyGuid}
           hasPriceType={!!workspace.draft.priceTypeGuid}
           hasWarehouse={!!workspace.draft.warehouseGuid}
-          offlineDataSyncedAt={workspace.offlineDataSyncedAt}
-          online={isReachable}
           onPressProduct={handleProductPickerPress}
           onLongPressProduct={handleProductPickerLongPress}
-          onChangeQuantity={changePickerQuantity}
-          mutationLocked={workspace.readOnly || workspace.mutationLocked}
+          onChangeQuantity={workspace.changePickerQuantity}
+          mutationLocked={!!previewItems || workspace.readOnly || workspace.mutationLocked}
           onOpenImages={openProductGallery}
           onScroll={handlePickerScroll}
           onMomentumScrollEnd={handlePickerScroll}
@@ -3627,134 +3458,106 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           onContentSizeChange={handlePickerContentSizeChange}
           onEndReached={handlePickerEndReached}
           onScrollBeginDrag={suppressPickerAutoFocus}
-          transferring={transferringSelection === selection}
           selectedCount={selectedProducts.size}
+          transferringSelection={transferringSelection === selection}
           onTransfer={transferSelectedProducts}
           onClearSelection={clearPickerProductSelection}
         />
       ) : pickerKind ? (
-        <View style={styles.referenceOverlay} accessibilityViewIsModal={!sidePicker} pointerEvents={sidePicker ? 'box-none' : 'auto'}>
+        <View style={styles.referenceOverlay} accessibilityViewIsModal={!sidePicker}
+          pointerEvents={sidePicker ? 'box-none' : 'auto'}>
           <Animated.View testID="order-reference-pane" style={sidePicker ? [styles.referencePane, {
-            backgroundColor: editorColors.background, borderRightColor: editorColors.line,
-            width: frameWidth - formWidth, opacity: paneProgress,
+            backgroundColor: listColors.background, borderRightColor: listColors.line,
+            width: frameWidth - formWidth, left: frameMargin, opacity: paneProgress,
             transform: [{ translateX: paneProgress.interpolate({ inputRange: [0, 1], outputRange: [-frameWidth * 0.16, 0] }) }],
             top: height - editorTopPadding - safeBottom >= 240 ? editorTopPadding - 4 : safeTop,
           }] : StyleSheet.absoluteFill}>
-        {isCounterpartyDirectory ? (
-          <CounterpartyPicker
-            sidePane={sidePicker}
-            organizationGuid={workspace.draft.organizationGuid || undefined}
-            topInset={sidePicker ? 0 : safeTop}
-            bottomInset={safeBottom}
-            selectedGuid={selectedPickerGuid}
-            addressGuid={workspace.draft.deliveryAddressGuid}
-            search={workspace.searchCounterparties}
-            active={screenFocused}
-            online={workspace.online}
-            userId={Number(workspace.offlineUserId) || undefined}
-            managerOnly={counterpartyManagerOnly}
-            toggleManagerOnly={() => setCounterpartyManagerOnly((current) => !current)}
-            searchInputRef={pickerSearchInputRef}
-            onClose={requestClosePicker}
-            onSelect={selectPickerItem}
-          />
-        ) : (
-        <OrderDirectoryPickerScreen<any>
-          visible
-          sidePane={sidePicker}
-          pickerKey={pickerKind}
-          topInset={sidePicker ? 0 : safeTop}
-          bottomInset={safeBottom}
-          title={pickerTitle(pickerKind)}
-          titleIcon={pickerIcon(pickerKind)}
-          onClose={requestClosePicker}
-          search={pickerSearch}
-          onSearchChange={handlePickerSearchChange}
-          searchPlaceholder="Поиск"
-          searchAccessibilityLabel={`Поиск: ${pickerTitle(pickerKind)}`}
-          searchInputRef={pickerSearchInputRef}
-          autoFocus={!wideEditor && pickerShouldAutofocusSearch(pickerKind) && !pickerMissingOrderContext}
-          searchLoading={pickerSearchLoading}
-          data={visiblePickerItems}
-          extraData={`${pickerKind}:${pickupSelected}:${selectedPickerGuid || ''}:${addressActionBusy}:${workspace.online}`}
-          keyExtractor={(item, index) => String(item?.__warehouseGroupKey || item?.guid || item?.id || item?.name || item?.fullAddress || `${pickerKind}-${index}`)}
-          renderItem={renderReferencePickerItem}
-          listRef={pickerListRef}
-          contentContainerStyle={[styles.pickerListContent, { paddingBottom: Math.max(safeBottom, 10) + 22 }]}
-          ListHeaderComponent={deliveryChoice && !pickerMissingOrderContext ? (
-            <AppPickerListRow title="Самовывоз" icon="warehouse" selected={pickupSelected}
-              onPress={() => void selectPickerItem(null)} />
-          ) : referencePickerHeader}
-          ListEmptyComponent={referencePickerEmpty}
-          ListFooterComponent={referencePickerFooter}
-          footer={pickerKind === 'deliveryAddress' && !pickerMissingOrderContext && (
-            addressSelectionNotice?.scope === addressScope || addressOperation.message || addressOperation.pending
-            || (workspace.online ? canAddAddress : canDraftAddress)
-          ) ? (
-            <Surface elevation={2} style={[styles.pickerAddressFooter, { paddingBottom: Math.max(safeBottom, 10) }]}>
-              {addressSelectionNotice?.scope === addressScope ? (
-                <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressSelectionNotice.message}</Text>
-              ) : null}
-              {addressOperation.message ? (
-                <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressOperation.message}</Text>
-              ) : null}
-              {addressOperation.pending ? (
-                <PaperButton
-                  mode="outlined"
-                  disabled={!workspace.online || addressOperation.working}
-                  onPress={addressOperation.canRetry ? addressOperation.retry : addressOperation.check}
-                >
-                  {addressOperation.canRetry ? 'Повторить отправку' : 'Проверить подтверждение 1С'}
-                </PaperButton>
-              ) : null}
-              {(workspace.online ? canAddAddress : canDraftAddress) && (
-                <PaperButton
-                  mode="contained"
-                  icon="map-marker-plus-outline"
-                  buttonColor="#2563EB"
-                  textColor="#FFFFFF"
-                  disabled={addressActionBusy}
-                  onPress={() => openAddressEditor(null)}
-                >
-                  Добавить адрес
-                </PaperButton>
-              )}
-            </Surface>
-          ) : null}
-          onScroll={handlePickerScroll}
-          onMomentumScrollEnd={handlePickerScroll}
-          onLayout={handlePickerListLayout}
-          onContentSizeChange={handlePickerContentSizeChange}
-          onScrollBeginDrag={suppressPickerAutoFocus}
-          onEndReached={handlePickerEndReached}
-          listProps={{
-            initialNumToRender: 18,
-            maxToRenderPerBatch: 12,
-            windowSize: 7,
-            removeClippedSubviews: Platform.OS === 'android',
-            nestedScrollEnabled: true,
-          }}
-        />
-        )}
-        </Animated.View>
+            {isCounterpartyPicker ? (
+              <CounterpartyPicker sidePane={sidePicker} organizationGuid={workspace.draft.organizationGuid || undefined} topInset={sidePicker ? 0 : safeTop} bottomInset={safeBottom} selectedGuid={selectedPickerGuid}
+                addressGuid={workspace.draft.deliveryAddressGuid} search={workspace.searchCounterparties}
+                active={screenFocused && !routeLeaving} online={workspace.online}
+                userId={Number(workspace.offlineUserId) || undefined}
+                managerOnly={counterpartyManagerOnly} toggleManagerOnly={toggleManagerOnly}
+                searchInputRef={pickerSearchInputRef} onClose={requestClosePicker} onSelect={selectPickerItem} />
+            ) : (
+              <SearchPickerScreen<any>
+                visible={!!pickerKind}
+                sidePane={sidePicker}
+                pickerKey={pickerKind || 'reference'}
+                topInset={sidePicker ? 0 : safeTop}
+                bottomInset={safeBottom}
+                title={pickerTitle(pickerKind)}
+                titleIcon={pickerIcon(pickerKind)}
+                onClose={requestClosePicker}
+                search={pickerSearch}
+                onSearchChange={handlePickerSearchChange}
+                searchPlaceholder="Поиск"
+                searchAccessibilityLabel={`Поиск: ${pickerTitle(pickerKind)}`}
+                searchInputRef={pickerSearchInputRef}
+                autoFocus={!wideOrders && pickerShouldAutofocusSearch(pickerKind) && !pickerMissingOrderContext}
+                searchLoading={pickerSearchLoading}
+                data={visiblePickerItems}
+                extraData={`${pickerKind}:${pickupSelected}:${selectedPickerGuid || ''}:${addressActionBusy}:${workspace.online}`}
+                keyExtractor={(item, index) => String(item?.__warehouseGroupKey || item?.guid || item?.id || item?.name || item?.fullAddress || `${pickerKind}-${index}`)}
+                renderItem={renderReferencePickerItem}
+                listRef={pickerListRef}
+                contentContainerStyle={styles.pickerListContent}
+                ListHeaderComponent={referencePickerHeader}
+                ListEmptyComponent={referencePickerEmpty}
+                ListFooterComponent={referencePickerFooter}
+                footer={pickerKind === 'deliveryAddress' && !pickerMissingOrderContext && (
+                  addressSelectionNotice?.scope === addressScope || addressOperation.message || addressOperation.pending
+                  || (workspace.online ? canAddAddress : canDraftAddress)
+                ) ? (
+                  <View style={styles.pickerAddressFooter}>
+                    {addressSelectionNotice?.scope === addressScope ? (
+                      <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressSelectionNotice.message}</Text>
+                    ) : null}
+                    {addressOperation.message ? (
+                      <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressOperation.message}</Text>
+                    ) : null}
+                    {addressOperation.pending ? (
+                      <PaperButton
+                        mode="outlined"
+                        disabled={!workspace.online || addressOperation.working}
+                        onPress={addressOperation.canRetry ? addressOperation.retry : addressOperation.check}
+                      >
+                        {addressOperation.canRetry ? 'Повторить отправку' : 'Проверить подтверждение 1С'}
+                      </PaperButton>
+                    ) : null}
+                    {(workspace.online ? canAddAddress : canDraftAddress) && (
+                      <AppListPanelActionButton text="Добавить адрес" disabled={addressActionBusy} onPress={() => openAddressEditor(null)} />
+                    )}
+                  </View>
+                ) : null}
+                onScroll={handlePickerScroll}
+                onMomentumScrollEnd={handlePickerScroll}
+                onLayout={handlePickerListLayout}
+                onContentSizeChange={handlePickerContentSizeChange}
+                onScrollBeginDrag={suppressPickerAutoFocus}
+                onEndReached={handlePickerEndReached}
+                listProps={{ nestedScrollEnabled: true }}
+              />
+            )}
+          </Animated.View>
         </View>
       ) : null}
 
       {pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope ? (
         <DeliveryAddressEditor
+          sidePanel={guidedOrder}
           key={`${addressScope}:${deliveryAddressIdentity(addressEditor.address) || 'new'}`}
           userId={workspace.offlineUserId}
           counterpartyGuid={workspace.draft.counterpartyGuid}
           existing={addressEditor.address}
           online={workspace.online}
           operation={addressOperation}
-          sidePanel={width >= 720}
           onCoordinatesSaved={applyAddressCoordinates}
           onClose={() => setAddressEditor(null)}
         />
       ) : null}
 
-      <PickerBottomSheet
+      {invoicePickerOpen ? <PickerBottomSheet
         styles={styles}
         visible={invoicePickerOpen}
         topOffset={Math.max(topInset + 12, Math.round(height * 0.36))}
@@ -3809,19 +3612,24 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
             </View>
           ))}
         </View>
-      </PickerBottomSheet>
+      </PickerBottomSheet> : null}
 
       <SheetModal styles={styles} visible={inspectorOpen} onClose={() => setInspectorOpen(false)} title="Инспектор">
         <Text style={styles.orderMeta}>Revision: {workspace.draft.revision || '—'}</Text>
         <Text style={styles.orderMeta}>Статус: {workspace.selectedOrder ? getOrderDisplayStatusLabelWithQueue(workspace.selectedOrder) : '—'}</Text>
         <Text style={styles.orderMeta}>Sync state: {workspace.syncLabels[workspace.selectedOrder?.syncState || ''] || workspace.selectedOrder?.syncState || '—'}</Text>
         <Text style={styles.orderMeta}>Документ 1С: {workspace.selectedOrder?.number1c || 'Еще не создан'}</Text>
+        {workspace.selectedOrder?.queuedAt ? <Text style={styles.orderMeta}>Поставлен в очередь: {formatDateTime(workspace.selectedOrder.queuedAt)}</Text> : null}
+        {workspace.selectedOrder?.exportAttempts ? <Text style={styles.orderMeta}>Попыток отправки: {workspace.selectedOrder.exportAttempts}</Text> : null}
+        {persistedOrderSubmissionError(workspace.selectedOrder)
+          ? <Text style={styles.orderMeta}>{normalizeClientOrderUserErrorMessage(persistedOrderSubmissionError(workspace.selectedOrder))}</Text>
+          : null}
       </SheetModal>
       <SheetModal styles={styles} visible={draftHistoryOpen && hasDraftHistory && mode === 'editor'} onClose={() => setDraftHistoryOpen(false)} title="Неотправленные правки">
         <ScrollView style={{maxHeight: 420}}>
-          {workspace.archivedDrafts?.map((order, index) => (
+          {workspace.archivedDrafts?.map((order: ClientOrder, index: number) => (
             <View key={`${order.clientRevision}-${order.updatedAt}-${index}`} style={{paddingVertical: 8, gap: 6}}>
-              <Text style={styles.orderTitle}>{formatMoney(order.totalAmount || 0, order.currency)}</Text>
+              <Text style={styles.documentTopTitle}>{formatMoney(order.totalAmount || 0, order.currency)}</Text>
               {order.comment ? <Text style={styles.orderMeta}>{order.comment}</Text> : null}
               {getClientOrderItems(order).map((item, line) => (
                 <Text key={item.lineGuid || line} style={styles.orderMeta}>
@@ -3837,7 +3645,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           ))}
         </ScrollView>
       </SheetModal>
-      <PickerBottomSheet
+      {referenceOpen ? <PickerBottomSheet
         styles={styles}
         visible={referenceOpen}
         topOffset={Math.max(88, topInset + 12)}
@@ -3858,28 +3666,34 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           {referenceDetails?.subtitle ? <Text style={styles.orderMeta}>{referenceDetails.subtitle}</Text> : null}
           {referenceDetails?.sections.map((section) => <View key={section.title} style={styles.referenceSection}><Text style={styles.orderTitle}>{section.title}</Text>{section.rows.map((row) => <View key={`${section.title}-${row.label}`} style={styles.referenceRow}><Text style={styles.referenceLabel}>{row.label}</Text><Text style={styles.referenceValue}>{String(row.value ?? '—')}</Text></View>)}</View>)}
         </SheetScrollView>
-      </PickerBottomSheet>
+      </PickerBottomSheet> : null}
 
-      <ProductLineEditorSheet
+      {pendingProductItem || editingItem ? <ProductLineEditorSheet
+        key={(pendingProductItem || editingItem)?.key}
         pendingLineInput={pendingLineInput}
         styles={styles}
-        visible={!!(pendingProductItem || editingItem)}
+        visible
         topOffset={Math.max(topInset + 6, Math.round(height * 0.3))}
         item={pendingProductItem || editingItem}
         rowNumber={pendingProductItem ? workspace.draft.items.length + 1 : editingItemIndex >= 0 ? editingItemIndex + 1 : 0}
         workspace={productEditorWorkspace}
         allowZeroQuantity={!!pendingProductItem}
         metadataLoading={!!editingItemKey && metadataLoadingItemKeys.has(editingItemKey)}
-        onClose={closeLineEditor}
+        onClose={() => {
+          setPendingProductItem(null);
+          setEditingItemKey(null);
+        }}
         onOpenImages={openProductGallery}
-      />
+      /> : null}
 
-      <ProductImageGalleryModal
-        styles={styles}
+      {productGallery ? <ProductImageGalleryModal
         gallery={productGallery}
         onClose={() => setProductGallery(null)}
-      />
+      /> : null}
 
+      {ordersCatalogOpen ? (
+        <OrdersListCatalog onClose={() => setDesignTestUserId(null)} />
+      ) : null}
       {orderSharing.dialogOpen ? <OrderShareSheet online={workspace.online} sharing={orderSharing} /> : null}
       <ConfirmDialog
         styles={styles}
@@ -3909,8 +3723,7 @@ export type ClientOrderReadOnlyViewProps = {
   onScrollOffsetChange?: (offset: number) => void;
 };
 export function ClientOrderReadOnlyView({order,ScrollComponent=ScrollView,ListComponent,contentTopInset=0,scrollOffset=0,onScrollOffsetChange}: ClientOrderReadOnlyViewProps) {
-  const background=useThemeColor({},'background'),text=useThemeColor({},'text'),muted=useThemeColor({},'secondaryText');
-  const card=useThemeColor({},'cardBackground'),accent=useThemeColor({},'tint'),border=useThemeColor({},'inputBorder');
+  const colors=useAppSurfaceTheme();
   const [section,setSection]=React.useState<'header'|'items'>('items');
   const listRef=React.useRef<any>(null);
   const draft=React.useMemo(()=>clientOrderReadOnlyDraft(order),[order]);
@@ -3931,39 +3744,78 @@ export function ClientOrderReadOnlyView({order,ScrollComponent=ScrollView,ListCo
     selections:{organization:order.organization??null,counterparty:order.counterparty??null,agreement:order.agreement??null,
       contract:order.contract??null,warehouse:order.warehouse??null,deliveryAddress:order.deliveryAddress??null},
   }),[draft,order,noop]);
-  return <View testID="client-order-readonly-view" style={{flex:1,marginTop:contentTopInset,backgroundColor:background}}>
-    <View style={{paddingHorizontal:16,paddingTop:8,gap:8}}>
-      <Text selectable style={{fontSize:13,color:muted}}>{order.date1c?formatDateTime(order.date1c):''}</Text>
-      <View accessibilityRole="tablist" style={{flexDirection:'row',gap:8}}>
+  return <View testID="client-order-readonly-view" style={{flex:1,marginTop:contentTopInset,backgroundColor:colors.background}}>
+    <View style={{paddingHorizontal:APP_TOOLBAR_LAYOUT.inset,paddingTop:8,gap:8}}>
+      {order.date1c ? <Text selectable style={{fontSize:12,color:colors.muted}}>{formatDateTime(order.date1c)}</Text> : null}
+      <OrderDocumentSegmentedTrack accessibilityRole="tablist" count={2} selectedIndex={section==='items'?1:0}>
         {(['header','items'] as const).map(key=><Pressable key={key} accessibilityRole="tab" accessibilityState={{selected:section===key}}
-          onPress={()=>changeSection(key)} style={{flex:1,minHeight:42,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:section===key?withColorOpacity(accent,0.14):card}}>
-          <Text style={{fontSize:15,fontWeight:'600',color:section===key?accent:muted}}>{key==='header'?'Шапка':`Товары (${draft.items.length})`}</Text>
+          onPress={()=>changeSection(key)} style={styles.flatSegmentedOption}>
+          <Text numberOfLines={1} style={[styles.flatSegmentedOptionText,{color:section===key?colors.accentText:colors.muted}]}>{key==='header'?'Шапка':`Товары (${draft.items.length})`}</Text>
         </Pressable>)}
-      </View>
+      </OrderDocumentSegmentedTrack>
     </View>
-    {(order.sourceTruncated||order.commentTruncated)?<Text testID="client-order-source-truncated" style={{paddingHorizontal:16,paddingTop:8,color:muted}}>{order.readOnlyReason||(order.commentTruncated?'Комментарий сокращён.':'Показана часть строк заказа.')}</Text>:null}
+    {(order.sourceTruncated||order.commentTruncated)?<Text testID="client-order-source-truncated" style={{paddingHorizontal:16,paddingTop:8,color:colors.muted}}>{order.readOnlyReason||(order.commentTruncated?'Комментарий сокращён.':'Показана часть строк заказа.')}</Text>:null}
     {section==='header'?<ScrollComponent testID="client-order-readonly-header" style={{flex:1}} keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:16,paddingBottom:32}}
       contentOffset={{x:0,y:Math.max(0,scrollOffset)}} onScroll={onScroll} scrollEventThrottle={16} showsVerticalScrollIndicator={false}>
-      <HeaderSection workspace={workspace} pickerVisible={false} openPicker={noop} openDetails={noop} onCommentFocus={noop} onResetHeaderPriceType={noop}
+      <HeaderSection horizontalInset={16} workspace={workspace} comment={draft.comment} pickerVisible={false} openPicker={noop} openDetails={noop} onCommentFocus={noop} onResetHeaderPriceType={noop}
         onDownloadInvoice={noop} onShareInvoice={noop} onRequestInvoice={noop} invoiceDownloadBusy={false} invoiceShareBusy={false} invoiceRequesting={false} invoiceRequestPending={false} readOnlyPresentation />
     </ScrollComponent>:<ItemsSection listRef={listRef} ListComponent={ListComponent}
       listScrollProps={{testID:'client-order-readonly-items',contentOffset:{x:0,y:Math.max(0,scrollOffset)},onScroll,scrollEventThrottle:16,showsVerticalScrollIndicator:false}}
       contentContainerStyle={{padding:16,paddingBottom:32}} filteredItems={draft.items}
       generalDiscountPercent={draft.generalDiscountPercent} currency={draft.currency} readOnly mutationLocked itemMessages={{}} itemWarnings={{}}
       onEditItem={noop} onRemoveItem={noop} onOpenImages={noop}/>}
-    <View style={{paddingHorizontal:16,paddingVertical:12,borderTopWidth:StyleSheet.hairlineWidth,borderColor:border}}>
-      <Text style={{fontSize:16,fontWeight:'700',color:text}}>Итого: {formatMoney(order.totalAmount,currency)}</Text>
+    <View style={{paddingHorizontal:16,paddingVertical:12,borderTopWidth:StyleSheet.hairlineWidth,borderColor:colors.line}}>
+      <Text style={{fontSize:16,fontWeight:'600',color:colors.text}}>Итого: {formatMoney(order.totalAmount,currency)}</Text>
     </View>
   </View>;
 }
 
+type HeaderFieldsProps = {
+  wide?: boolean;
+  activePicker?: PickerKind | null;
+  readOnlyPresentation?: boolean;
+  workspace: any;
+  openPicker: (kind: PickerKind, lineKey?: string) => void;
+  openDetails: (kind: ClientOrderReferenceKind, guid?: string | null) => void;
+  onResetHeaderPriceType: () => void;
+  onDownloadInvoice: () => void;
+  onShareInvoice: () => void;
+  onRequestInvoice: () => void;
+  invoiceDownloadBusy: boolean;
+  invoiceShareBusy: boolean;
+  invoiceRequesting: boolean;
+  invoiceRequestPending: boolean;
+};
+
+// Deliver edits directly to the input without invalidating the memoized reference fields.
+const HeaderCommentSlot = React.createContext<React.ReactNode>(null);
 const HeaderSection = React.memo(function HeaderSection({
+  horizontalInset, comment, pickerVisible, onCommentFocus, ...fields
+}: HeaderFieldsProps & {
+  horizontalInset: number;
+  comment: string;
+  pickerVisible: boolean;
+  onCommentFocus: (targetOrEvent: any) => void;
+}) {
+  // Keep the gutter inside each row so its press surface reaches both edges.
+  const fieldStyle = React.useMemo(() => [styles.flatField, { paddingHorizontal: horizontalInset }], [horizontalInset]);
+  const { workspace, wide } = fields;
+  return <View style={[styles.cardStack, !wide && { marginHorizontal: -horizontalInset }]}>
+    <HeaderCommentSlot.Provider value={
+      <HeaderCommentField fieldStyle={fieldStyle} comment={comment || ''} patchDraft={workspace.patchDraft}
+        readOnly={!!workspace.readOnly || !!workspace.mutationLocked} pickerVisible={pickerVisible} onCommentFocus={onCommentFocus} />
+    }>
+      <HeaderFields {...fields} fieldStyle={fieldStyle} />
+    </HeaderCommentSlot.Provider>
+  </View>;
+});
+
+// The native input and its focus timer update independently of the selectors.
+const HeaderFields = React.memo(function HeaderFields({
+  activePicker, fieldStyle,
   workspace,
-  pickerVisible,
-  activePicker = null,
   openPicker,
   openDetails,
-  onCommentFocus,
   onResetHeaderPriceType,
   onDownloadInvoice,
   onShareInvoice,
@@ -3973,35 +3825,13 @@ const HeaderSection = React.memo(function HeaderSection({
   invoiceRequesting,
   invoiceRequestPending,
   readOnlyPresentation = false,
-}: {
-  readOnlyPresentation?: boolean;
-  workspace: any;
-  pickerVisible: boolean;
-  activePicker?: PickerKind | null;
-  openPicker: (kind: PickerKind, lineKey?: string) => void;
-  openDetails: (kind: ClientOrderReferenceKind, guid?: string | null) => void;
-  onCommentFocus: (targetOrEvent: any) => void;
-  onResetHeaderPriceType: () => void;
-  onDownloadInvoice: () => void;
-  onShareInvoice: () => void;
-  onRequestInvoice: () => void;
-  invoiceDownloadBusy: boolean;
-  invoiceShareBusy: boolean;
-  invoiceRequesting: boolean;
-  invoiceRequestPending: boolean;
-}) {
+}: HeaderFieldsProps & { fieldStyle: StyleProp<ViewStyle> }) {
   const today = React.useMemo(() => {
     const next = new Date();
     next.setHours(0, 0, 0, 0);
     return next;
   }, []);
-  const maxDate = React.useMemo(() => { const next = new Date(); next.setMonth(next.getMonth() + 2); return next; }, []);
-  const [commentHeight, setCommentHeight] = React.useState(58);
-  const [commentFocusReleaseBlocked, setCommentFocusReleaseBlocked] = React.useState(false);
-  const commentFocusedRef = React.useRef(false);
-  const commentTargetRef = React.useRef<unknown>(null);
-  const commentInputRef = React.useRef<any>(null);
-  const commentFocusBlocked = pickerVisible || commentFocusReleaseBlocked;
+  const maxDate = React.useMemo(orderMaxDate, []);
   const readOnly = !!workspace.readOnly || !!workspace.mutationLocked;
   const missingOrderContext = !workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid;
   const showRequiredErrors = !readOnly;
@@ -4023,11 +3853,97 @@ const HeaderSection = React.memo(function HeaderSection({
   const showCounterpartyDebt = workspace.hasDebt
     && !workspace.selectedOrder?.isPostedIn1c;
   const deliveryAddressComment = workspace.selections.deliveryAddress?.deliveryComment || workspace.selections.deliveryAddress?.comment || '';
+  const checking = workspace.loadingDefaults || Object.values(workspace.documentHeaderLoadingState).some(Boolean);
+  const logistics = <>
+      <FlatDocumentField fieldStyle={fieldStyle} label="Склад" value={workspace.selections.warehouse?.name || 'Выбрать'} icon="warehouse" selected={activePicker === 'warehouse'} onPress={() => openPicker('warehouse')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasWarehouseValue} loading={workspace.documentHeaderLoadingState.warehouse} onDetails={() => openDetails('warehouse', workspace.draft.warehouseGuid || workspace.selections.warehouse?.guid)} />
+      {getClientOrderDeliveryType(workspace.draft.deliveryMethod) !== 'pickup' && (
+        <FlatDocumentField fieldStyle={fieldStyle} label="Адрес доставки" value={workspace.selections.deliveryAddress?.fullAddress || workspace.selections.deliveryAddress?.name || 'Выбрать'} helperText={deliveryAddressComment} icon="map-marker-outline" selected={activePicker === 'deliveryAddress'} onPress={() => openPicker('deliveryAddress')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasDeliveryAddressValue} loading={workspace.documentHeaderLoadingState.deliveryAddress} onDetails={() => openDetails('delivery-address', workspace.draft.deliveryAddressGuid || workspace.selections.deliveryAddress?.guid)} />
+      )}
+  </>;
+  return <FieldLoadingGroup active={!!checking}>
+        <FlatDocumentField fieldStyle={fieldStyle} label="Организация" value={workspace.selections.organization?.name || 'Выбрать'} icon="office-building-outline" selected={activePicker === 'organization'} onPress={() => openPicker('organization')} disabled={readOnly} invalid={showRequiredErrors && !hasOrganizationValue} loading={workspace.documentHeaderLoadingState.organization} onDetails={() => openDetails('organization', workspace.draft.organizationGuid || workspace.selections.organization?.guid)} />
+        <FlatDocumentField fieldStyle={fieldStyle} label="Контрагент" value={workspace.selections.counterparty?.name || 'Выбрать'} labelBadgeText={showCounterpartyDebt ? 'долг' : null} icon="account-outline" selected={activePicker === 'counterparty'} onPress={() => openPicker('counterparty')} disabled={readOnly} invalid={(showRequiredErrors && !hasCounterpartyValue) || showCounterpartyDebt} loading={workspace.documentHeaderLoadingState.counterparty} detailsVisible={hasCounterpartyValue && !readOnlyPresentation} onDetails={() => openDetails('counterparty', workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid)} />
+        <FlatDocumentField fieldStyle={fieldStyle} label="Соглашение" value={workspace.selections.agreement?.name || 'Выбрать'} icon="file-document-outline" selected={activePicker === 'agreement'} onPress={() => openPicker('agreement')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasAgreementValue} loading={workspace.documentHeaderLoadingState.agreement} onDetails={() => openDetails('agreement', workspace.draft.agreementGuid || workspace.selections.agreement?.guid)} />
+        <FlatDocumentField fieldStyle={fieldStyle} label="Договор" value={workspace.selections.contract?.name || workspace.selections.contract?.number || 'Выбрать'} icon="file-sign" selected={activePicker === 'contract'} onPress={() => openPicker('contract')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasContractValue} loading={workspace.documentHeaderLoadingState.contract} onDetails={() => openDetails('contract', workspace.draft.contractGuid || workspace.selections.contract?.guid)} />
+        <FlatDocumentField
+          fieldStyle={fieldStyle}
+          label="Вид цены"
+          value={workspace.draft.priceTypeName || workspace.selections.agreement?.priceType?.name || 'Выбрать'}
+          icon="tag-outline"
+          selected={activePicker === 'priceType'} onPress={() => openPicker('priceType')}
+          disabled={readOnly}
+          invalid={showDependentRequiredErrors && !hasPriceTypeValue}
+          loading={workspace.documentHeaderLoadingState.priceType}
+          onDetails={() => openDetails('price-type', workspace.draft.priceTypeGuid || workspace.selections.agreement?.priceType?.guid)}
+          onReset={workspace.isHeaderPriceTypeCustom ? onResetHeaderPriceType : undefined}
+        />
+        {!readOnlyPresentation ? <InvoiceRequestField
+          fieldStyle={fieldStyle}
+          workspace={workspace}
+          readOnly={readOnly}
+          onDownload={onDownloadInvoice}
+          onShare={onShareInvoice}
+          onRequestInvoice={onRequestInvoice}
+          downloadBusy={invoiceDownloadBusy}
+          shareBusy={invoiceShareBusy}
+          requestBusy={invoiceRequesting}
+          requestPending={invoiceRequestPending}
+        /> : null}
+        <FlatSegmentedField
+          fieldStyle={fieldStyle}
+          label="Форма оплаты"
+          value={workspace.draft.paymentForm}
+          choices={PAYMENT_FORM_CHOICES}
+          icon="cash-multiple"
+          disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
+          loading={workspace.documentHeaderLoadingState.paymentForm}
+          onChange={(value) => workspace.patchDraft({ paymentForm: value })}
+        />
+        <FlatSegmentedField
+          fieldStyle={fieldStyle}
+          label="Способ доставки"
+          invalid={showRequiredErrors && !workspace.draft.deliveryMethod?.trim()}
+          value={workspace.draft.deliveryMethod}
+          choices={DELIVERY_METHOD_CHOICES}
+          icon="truck-delivery-outline"
+          disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
+          loading={workspace.documentHeaderLoadingState.deliveryMethod}
+          onChange={(value) => workspace.patchDraft({ deliveryMethod: value })}
+        />
+        {logistics}
+        <FlatDateField
+          fieldStyle={fieldStyle}
+          label="Дата отгрузки"
+          value={workspace.draft.deliveryDate || undefined}
+          disabled={readOnly}
+          loading={workspace.documentHeaderLoadingState.deliveryDate}
+          invalid={showRequiredErrors && !workspace.draft.deliveryDate && !workspace.documentHeaderLoadingState.deliveryDate}
+          minDate={today}
+          maxDate={maxDate}
+          onChange={(iso) => workspace.patchDraft({ deliveryDate: iso })}
+        />
+        <HeaderCommentSlot.Consumer>{input => input}</HeaderCommentSlot.Consumer>
+  </FieldLoadingGroup>;
+});
 
+const HeaderCommentField = React.memo(function HeaderCommentField({
+  fieldStyle, comment, patchDraft, readOnly, pickerVisible, onCommentFocus,
+}: {
+  fieldStyle: StyleProp<ViewStyle>;
+  comment: string;
+  patchDraft: (patch: { comment: string }) => void;
+  readOnly: boolean;
+  pickerVisible: boolean;
+  onCommentFocus: (targetOrEvent: any) => void;
+}) {
+  const colors = useAppSurfaceTheme();
+  const [commentFocusReleaseBlocked, setCommentFocusReleaseBlocked] = React.useState(false);
+  const commentTargetRef = React.useRef<number | null>(null);
+  const commentInputRef = React.useRef<TextInput>(null);
+  const commentFocusBlocked = pickerVisible || commentFocusReleaseBlocked;
   React.useEffect(() => {
     if (pickerVisible) {
       setCommentFocusReleaseBlocked(true);
-      commentFocusedRef.current = false;
       commentTargetRef.current = null;
       commentInputRef.current?.blur?.();
       return undefined;
@@ -4037,153 +3953,122 @@ const HeaderSection = React.memo(function HeaderSection({
     return () => clearTimeout(timer);
   }, [commentFocusReleaseBlocked, pickerVisible]);
 
-  return <View style={styles.cardStack}>
-    <FlatDocumentField label="Организация" value={workspace.selections.organization?.name || 'Выбрать'} icon="office-building-outline" selected={activePicker === 'organization'} onPress={() => openPicker('organization')} disabled={readOnly} invalid={showRequiredErrors && !hasOrganizationValue} loading={workspace.documentHeaderLoadingState.organization} onDetails={() => openDetails('organization', workspace.draft.organizationGuid || workspace.selections.organization?.guid)} />
-    <FlatDocumentField label="Контрагент" value={workspace.selections.counterparty?.name || 'Выбрать'} labelBadgeText={showCounterpartyDebt ? 'долг' : null} icon="account-outline" selected={activePicker === 'counterparty'} onPress={() => openPicker('counterparty')} disabled={readOnly} invalid={(showRequiredErrors && !hasCounterpartyValue) || showCounterpartyDebt} loading={workspace.documentHeaderLoadingState.counterparty} detailsVisible={hasCounterpartyValue && !readOnlyPresentation} onDetails={() => openDetails('counterparty', workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid)} />
-    <FlatDocumentField label="Соглашение" value={workspace.selections.agreement?.name || 'Выбрать'} icon="file-document-outline" selected={activePicker === 'agreement'} onPress={() => openPicker('agreement')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasAgreementValue} loading={workspace.documentHeaderLoadingState.agreement} onDetails={() => openDetails('agreement', workspace.draft.agreementGuid || workspace.selections.agreement?.guid)} />
-    <FlatDocumentField label="Договор" value={workspace.selections.contract?.name || workspace.selections.contract?.number || 'Выбрать'} icon="file-sign" selected={activePicker === 'contract'} onPress={() => openPicker('contract')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasContractValue} loading={workspace.documentHeaderLoadingState.contract} onDetails={() => openDetails('contract', workspace.draft.contractGuid || workspace.selections.contract?.guid)} />
-    <FlatDocumentField
-      label="Вид цены"
-      value={workspace.draft.priceTypeName || workspace.selections.agreement?.priceType?.name || 'Выбрать'}
-      icon="tag-outline"
-      selected={activePicker === 'priceType'} onPress={() => openPicker('priceType')}
-      disabled={readOnly}
-      invalid={showDependentRequiredErrors && !hasPriceTypeValue}
-      loading={workspace.documentHeaderLoadingState.priceType}
-      onDetails={() => openDetails('price-type', workspace.draft.priceTypeGuid || workspace.selections.agreement?.priceType?.guid)}
-      onReset={workspace.isHeaderPriceTypeCustom ? onResetHeaderPriceType : undefined}
-    />
-    {!readOnlyPresentation ? <InvoiceRequestField
-      styles={styles}
-      workspace={workspace}
-      readOnly={readOnly}
-      onDownload={onDownloadInvoice}
-      onShare={onShareInvoice}
-      onRequestInvoice={onRequestInvoice}
-      downloadBusy={invoiceDownloadBusy}
-      shareBusy={invoiceShareBusy}
-      requestBusy={invoiceRequesting}
-      requestPending={invoiceRequestPending}
-    /> : null}
-    <FlatSegmentedField
-      label="Форма оплаты"
-      value={workspace.draft.paymentForm}
-      choices={PAYMENT_FORM_CHOICES}
-      icon="cash-multiple"
-      disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
-      loading={workspace.loadingDefaults}
-      onChange={(value) => workspace.patchDraft({ paymentForm: value })}
-    />
-    <FlatSegmentedField
-      label="Способ доставки"
-      emptyLabel="Способ доставки не указан"
-      value={workspace.draft.deliveryMethod}
-      choices={DELIVERY_METHOD_CHOICES}
-      icon="truck-delivery-outline"
-      disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
-      loading={workspace.loadingDefaults}
-      onChange={workspace.setDeliveryMethod}
-    />
-    <FlatDocumentField label="Склад" value={workspace.selections.warehouse?.name || 'Выбрать'} icon="warehouse" selected={activePicker === 'warehouse'} onPress={() => openPicker('warehouse')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasWarehouseValue} loading={workspace.documentHeaderLoadingState.warehouse} onDetails={() => openDetails('warehouse', workspace.draft.warehouseGuid || workspace.selections.warehouse?.guid)} />
-    {getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'delivery' && (
-      <FlatDocumentField label="Адрес доставки" value={workspace.selections.deliveryAddress?.fullAddress || workspace.selections.deliveryAddress?.name || 'Выбрать'} helperText={deliveryAddressComment} icon="map-marker-outline" selected={activePicker === 'deliveryAddress'} onPress={() => openPicker('deliveryAddress')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasDeliveryAddressValue} loading={workspace.documentHeaderLoadingState.deliveryAddress} onDetails={() => openDetails('delivery-address', workspace.draft.deliveryAddressGuid || workspace.selections.deliveryAddress?.guid)} />
-    )}
-    <FlatDateField
-      label="Дата отгрузки"
-      value={workspace.draft.deliveryDate || undefined}
-      disabled={readOnly}
-      invalid={showRequiredErrors && !workspace.draft.deliveryDate}
-      minDate={today}
-      maxDate={maxDate}
-      onChange={(iso) => workspace.patchDraft({ deliveryDate: iso })}
-    />
-    <PaperTextInput
-      ref={commentInputRef}
-      mode="flat"
-      placeholder="Комментарий"
-      placeholderTextColor="#64748B"
-      value={workspace.draft.comment || ''}
-      onChangeText={(value) => workspace.patchDraft({ comment: value })}
-      multiline
-      scrollEnabled={false}
-      dense
-      editable={!readOnly && !commentFocusBlocked}
-      onFocus={(event) => {
-        if (commentFocusBlocked) {
-          commentInputRef.current?.blur?.();
-          Keyboard.dismiss();
-          return;
-        }
-        commentFocusedRef.current = true;
-        commentTargetRef.current = event.nativeEvent.target;
-        onCommentFocus(event.nativeEvent.target);
-      }}
-      onBlur={() => {
-        commentFocusedRef.current = false;
-      }}
-      onContentSizeChange={(event) => {
-        const nextHeight = Math.max(58, Math.ceil(event.nativeEvent.contentSize.height));
-        setCommentHeight((current) => (nextHeight > current + 2 ? nextHeight : current));
-        if (commentFocusedRef.current && commentTargetRef.current) {
-          onCommentFocus(commentTargetRef.current);
-        }
-      }}
-      style={[styles.flatCommentInput, readOnly && styles.readOnlyFieldSurface, { height: commentHeight }]}
-      contentStyle={[styles.flatCommentInputContent, readOnly && styles.readOnlyInputContent]}
-      textColor={readOnly ? 'rgba(15, 23, 42, 0.62)' : '#0F172A'}
-      underlineColor={readOnly ? 'rgba(203, 213, 225, 0.72)' : '#E2E8F0'}
-      activeUnderlineColor={readOnly ? 'rgba(203, 213, 225, 0.72)' : '#94A3B8'}
-    />
-  </View>;
-}, areHeaderSectionPropsEqual);
+  return (
+    <View testID="client-order-comment-field" style={[fieldStyle, { borderBottomColor: colors.line }]}>
+      <View style={styles.flatFieldIcon}>
+        <MaterialCommunityIcons name="comment-text-outline" size={20} color={colors.muted} />
+      </View>
+      <View style={styles.flatFieldTextWrap}>
+        <Text style={[styles.flatFieldLabel, { color: colors.muted }]}>Комментарий</Text>
+        {readOnly ? (
+          <NativeText selectable={!!comment} style={[styles.flatCommentText, { color: comment ? colors.text : colors.muted }]}>
+            {comment || '—'}
+          </NativeText>
+        ) : (
+          <View onLayout={() => {
+            if (commentTargetRef.current !== null) onCommentFocus(commentTargetRef.current);
+          }}>
+            {/* Let the text determine the height independently of the native input viewport. */}
+            <NativeText accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+              numberOfLines={4} textBreakStrategy="simple" style={[styles.flatCommentText, styles.flatCommentMeasure]}>{`${comment}\u200B`}</NativeText>
+            <TextInput
+              ref={commentInputRef}
+              accessibilityLabel="Комментарий"
+              placeholder="Добавить"
+              placeholderTextColor={colors.muted}
+              value={comment}
+              multiline
+              textBreakStrategy="simple"
+              underlineColorAndroid="transparent"
+              editable={!commentFocusBlocked}
+              onChangeText={(value) => patchDraft({ comment: value })}
+              onFocus={(event) => {
+                if (commentFocusBlocked) {
+                  commentInputRef.current?.blur();
+                  Keyboard.dismiss();
+                  return;
+                }
+                commentTargetRef.current = event.nativeEvent.target;
+                onCommentFocus(event.nativeEvent.target);
+              }}
+              onBlur={() => { commentTargetRef.current = null; }}
+              style={[styles.flatCommentText, styles.flatCommentInput, { color: colors.text }]}
+            />
+          </View>
+        )}
+      </View>
+    </View>
+  );
+});
 
-function areHeaderSectionPropsEqual(previous: any, next: any) {
-  const a = previous.workspace;
-  const b = next.workspace;
-  return previous.activePicker === next.activePicker
-    && previous.pickerVisible === next.pickerVisible
-    && previous.openPicker === next.openPicker
-    && previous.openDetails === next.openDetails
-    && previous.onCommentFocus === next.onCommentFocus
-    && previous.onResetHeaderPriceType === next.onResetHeaderPriceType
-    && previous.onDownloadInvoice === next.onDownloadInvoice
-    && previous.onShareInvoice === next.onShareInvoice
-    && previous.onRequestInvoice === next.onRequestInvoice
-    && previous.invoiceDownloadBusy === next.invoiceDownloadBusy
-    && previous.invoiceShareBusy === next.invoiceShareBusy
-    && previous.invoiceRequesting === next.invoiceRequesting
-    && previous.invoiceRequestPending === next.invoiceRequestPending
-    && previous.readOnlyPresentation === next.readOnlyPresentation
-    && a.draft === b.draft
-    && a.selections === b.selections
-    && a.selectedOrder === b.selectedOrder
-    && a.documentHeaderLoadingState === b.documentHeaderLoadingState
-    && a.loadingDefaults === b.loadingDefaults
-    && a.defaultsPending === b.defaultsPending
-    && a.hasDebt === b.hasDebt
-    && a.readOnly === b.readOnly
-    && a.mutationLocked === b.mutationLocked
-    && a.isHeaderPriceTypeCustom === b.isHeaderPriceTypeCustom
-    && a.patchDraft === b.patchDraft;
+const FieldPulse = React.createContext<Animated.Value | number>(0.6);
+
+function FieldLoadingGroup({active, children}: React.PropsWithChildren<{active: boolean}>) {
+  const reduced = useHelpReducedMotion();
+  const [opacity] = React.useState(() => new Animated.Value(0.55));
+  React.useEffect(() => {
+    if (!active || reduced) return;
+    const fade = (toValue: number) => Animated.timing(opacity, {
+      toValue, duration: 760, useNativeDriver: Platform.OS !== 'web', isInteraction: false,
+    });
+    const animation = Animated.loop(Animated.sequence([fade(0.92), fade(0.55)]));
+    const timer = setTimeout(() => animation.start(), 180);
+    return () => {
+      clearTimeout(timer);
+      animation.stop();
+      opacity.setValue(0.55);
+    };
+  }, [active, reduced, opacity]);
+  return <FieldPulse.Provider value={reduced ? 0.75 : opacity}>{children}</FieldPulse.Provider>;
+}
+
+function FieldLoader({label, kind = 'hint'}: {label:string; kind?: 'hint' | 'value' | 'switch'}) {
+  const colors = useAppSurfaceTheme();
+  const opacity = React.useContext(FieldPulse);
+  const width = label === 'Договор' || label === 'Дата отгрузки' ? '32%'
+    : label === 'Вид цены' ? '44%' : '64%';
+  return (
+    <Animated.View accessible accessibilityRole="progressbar" accessibilityLabel={`Загрузка: ${label}`}
+      pointerEvents="none" style={[{opacity}, kind === 'value' && styles.fieldLoadingValue]}>
+      {kind === 'hint' ? (
+        <View style={[styles.fieldLoadingHint, {backgroundColor: colors.accentText}]} />
+      ) : kind === 'switch' ? (
+        <View style={[styles.fieldLoadingSwitch, {backgroundColor: colors.line}]} />
+      ) : (
+        <View style={[styles.fieldLoadingBar, {width, backgroundColor: colors.line}]} />
+      )}
+    </Animated.View>
+  );
+}
+
+function orderMaxDate() {
+  const next = new Date();
+  next.setMonth(next.getMonth() + 2);
+  return next;
 }
 
 function FlatDateField({
+  fieldStyle,
   label,
   value,
   disabled,
   invalid,
+  loading,
   minDate,
   maxDate,
   onChange,
 }: {
+  fieldStyle: StyleProp<ViewStyle>;
   label: string;
   value?: string;
   disabled?: boolean;
   invalid?: boolean;
+  loading?: boolean;
   minDate?: Date;
   maxDate?: Date;
   onChange: (iso: string) => void;
 }) {
+  const colors = useAppSurfaceTheme();
   return (
     <DateTimeInput
       value={value}
@@ -4197,20 +4082,24 @@ function FlatDateField({
       renderTrigger={({ open, displayValue }) => (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={label}
+          accessibilityLabel={displayValue ? `${label}: ${displayValue}` : label}
           disabled={disabled}
           onPress={open}
-          style={({ pressed }) => [styles.flatField, disabled && styles.readOnlyFieldSurface, invalid && styles.flatFieldInvalid, pressed && !disabled && styles.flatPressed]}
+          style={({ pressed }) => [fieldStyle, {
+            borderBottomColor: invalid ? colors.danger : colors.line,
+            backgroundColor: pressed && !disabled ? colors.soft : 'transparent',
+          }]}
         >
           <View style={styles.flatFieldIcon}>
-            <MaterialCommunityIcons name="calendar-month-outline" size={20} color={disabled ? 'rgba(71, 85, 105, 0.48)' : '#475569'} />
+            <MaterialCommunityIcons name="calendar-month-outline" size={20} color={invalid ? colors.danger : colors.muted} />
           </View>
           <View style={styles.flatFieldTextWrap}>
-            <Text style={[styles.flatFieldLabel, disabled && styles.readOnlyFieldLabel]}>{label}</Text>
-            <Text style={[styles.flatFieldValue, disabled && styles.readOnlyFieldValue]} numberOfLines={1}>{displayValue || 'Выбрать'}</Text>
-          </View>
-          <View style={styles.flatFieldAction}>
-            <MaterialCommunityIcons name="calendar" size={19} color={disabled ? 'rgba(71, 85, 105, 0.48)' : '#475569'} />
+            <View style={styles.flatFieldLabelRow}>
+              <Text style={[styles.flatFieldLabel, { color: colors.muted }]}>{label}</Text>
+              {loading && !!displayValue ? <FieldLoader label={label} /> : null}
+            </View>
+            {loading && !displayValue ? <FieldLoader label={label} kind="value" /> :
+              <Text style={[styles.flatFieldValue, { color: disabled ? colors.muted : colors.text }]} numberOfLines={1}>{displayValue || 'Выбрать'}</Text>}
           </View>
         </Pressable>
       )}
@@ -4219,6 +4108,8 @@ function FlatDateField({
 }
 
 function FlatDocumentField({
+  selected = false,
+  fieldStyle,
   label,
   value,
   helperText,
@@ -4233,8 +4124,8 @@ function FlatDocumentField({
   loading,
   danger,
   labelBadgeText,
-  selected,
 }: {
+  fieldStyle: StyleProp<ViewStyle>;
   label: string;
   value: string;
   helperText?: string | null;
@@ -4248,43 +4139,45 @@ function FlatDocumentField({
   resetIcon?: React.ComponentProps<typeof MaterialCommunityIcons>['name'];
   loading?: boolean;
   danger?: boolean;
-  labelBadgeText?: string | null;
   selected?: boolean;
+  labelBadgeText?: string | null;
 }) {
   const colors = useAppSurfaceTheme();
+  const placeholder = loading && (!value || value === 'Выбрать');
   const showDetailsAction = Boolean(detailsVisible && onDetails);
+  const valueColor = danger || labelBadgeText ? colors.danger : disabled ? colors.muted : colors.text;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: !!selected, disabled: !!disabled && !showDetailsAction }}
+      accessibilityState={{ busy: loading }}
       disabled={disabled && !showDetailsAction}
       onPress={() => {
         if (!disabled) onPress();
       }}
-      style={({ pressed }) => [styles.flatField, selected && { backgroundColor: colors.soft }, disabled && styles.readOnlyFieldSurface, invalid && styles.flatFieldInvalid, pressed && !disabled && styles.flatPressed]}
+      style={({ pressed }) => [fieldStyle, {
+        borderBottomColor: invalid ? colors.danger : colors.line,
+        backgroundColor: selected || (pressed && !disabled) ? colors.soft : 'transparent',
+      }]}
     >
       <View style={styles.flatFieldIcon}>
-        <MaterialCommunityIcons name={icon} size={20} color={disabled ? 'rgba(71, 85, 105, 0.48)' : '#475569'} />
+        <MaterialCommunityIcons name={icon} size={20} color={invalid ? colors.danger : colors.muted} />
       </View>
       <View style={styles.flatFieldTextWrap}>
         <View style={styles.flatFieldLabelRow}>
-          <Text style={[styles.flatFieldLabel, disabled && styles.readOnlyFieldLabel, danger && styles.flatFieldDebtText]}>{label}</Text>
-          {labelBadgeText ? <Text style={styles.flatFieldLabelDebtBadge}>{labelBadgeText}</Text> : null}
+          <Text style={[styles.flatFieldLabel, { color: colors.muted }]}>{label}</Text>
+          {loading && !placeholder ? <FieldLoader label={label} /> : null}
+          {labelBadgeText ? <Text style={[styles.flatFieldLabelDebtBadge, { color: colors.danger }]}>{labelBadgeText}</Text> : null}
         </View>
-        <Text style={[styles.flatFieldValue, disabled && styles.readOnlyFieldValue, danger && styles.flatFieldDebtText]} numberOfLines={2}>{value}</Text>
+        {placeholder ? <FieldLoader label={label} kind="value" /> :
+          <Text style={[styles.flatFieldValue, { color: valueColor }]} numberOfLines={2}>{value}</Text>}
         {helperText ? (
-          <Text style={[styles.flatFieldHelper, disabled && styles.readOnlyFieldLabel, danger && styles.flatFieldDebtText]} numberOfLines={2}>
+          <Text style={[styles.flatFieldHelper, { color: colors.muted }]} numberOfLines={2}>
             {helperText}
           </Text>
         ) : null}
       </View>
-      {loading || onReset || showDetailsAction ? (
+      {onReset || showDetailsAction ? (
         <View style={styles.flatFieldActions}>
-          {loading ? (
-            <View style={styles.flatFieldAction}>
-              <ActivityIndicator size={17} color="#2563EB" />
-            </View>
-          ) : null}
           {onReset ? (
             <Pressable
               accessibilityRole="button"
@@ -4295,9 +4188,9 @@ function FlatDocumentField({
                 onReset();
               }}
               hitSlop={8}
-              style={({ pressed }) => [styles.flatFieldAction, pressed && !disabled && styles.flatPressed]}
+              style={({ pressed }) => [styles.flatFieldAction, { backgroundColor: colors.panel }, pressed && !disabled && styles.flatPressed]}
             >
-              <MaterialCommunityIcons name={resetIcon || 'refresh'} size={18} color={disabled ? 'rgba(37, 99, 235, 0.42)' : '#2563EB'} />
+              <MaterialCommunityIcons name={resetIcon || 'refresh'} size={18} color={disabled ? colors.muted : colors.accentText} />
             </Pressable>
           ) : null}
           {showDetailsAction ? (
@@ -4309,9 +4202,9 @@ function FlatDocumentField({
                 onDetails?.();
               }}
               hitSlop={8}
-              style={({ pressed }) => [styles.flatFieldAction, pressed && styles.flatPressed]}
+              style={({ pressed }) => [styles.flatFieldAction, { backgroundColor: colors.panel }, pressed && styles.flatPressed]}
             >
-              <MaterialCommunityIcons name="magnify" size={20} color="#2563EB" />
+              <MaterialCommunityIcons name="magnify" size={19} color={colors.accentText} />
             </Pressable>
           ) : null}
         </View>
@@ -4321,71 +4214,67 @@ function FlatDocumentField({
 }
 
 function FlatSegmentedField({
+  fieldStyle,
   label,
-  emptyLabel,
   value,
   choices,
   icon,
+  invalid,
   disabled,
   loading,
   onChange,
 }: {
+  fieldStyle: StyleProp<ViewStyle>;
   label: string;
-  emptyLabel?: string;
   value?: string | null;
   choices: SegmentedChoice[];
   icon: React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+  invalid?: boolean;
   disabled?: boolean;
   loading?: boolean;
   onChange: (value: string | null) => void;
 }) {
+  const colors = useAppSurfaceTheme();
   const unsupported = unsupportedChoiceValue(choices, value);
-  const currentKey = choiceKey(value);
+  const selectedIndex = unsupported ? -1 : choices.findIndex(choice => choiceKey(choice.value) === choiceKey(value));
 
   return (
-    <View style={[styles.flatSegmentedField, disabled && styles.readOnlyFieldSurface]}>
+    <View style={[fieldStyle, styles.flatSegmentedField, { borderBottomColor: invalid ? colors.danger : colors.line }]}>
       <View style={styles.flatFieldIcon}>
-        <MaterialCommunityIcons name={icon} size={20} color={disabled ? 'rgba(71, 85, 105, 0.48)' : '#475569'} />
+        <MaterialCommunityIcons name={icon} size={20} color={invalid ? colors.danger : colors.muted} />
       </View>
       <View style={styles.flatSegmentedContent}>
-        <View style={styles.flatSegmentedHeader}>
-          <Text style={[styles.flatFieldLabel, disabled && styles.readOnlyFieldLabel]}>{label}</Text>
+        <View style={styles.flatFieldLabelRow}>
+          <Text style={[styles.flatFieldLabel, { color: invalid ? colors.danger : colors.muted }]}>{label}</Text>
+          {loading ? <FieldLoader label={label} /> : null}
         </View>
-        <View style={styles.flatSegmentedControl}>
+        <OrderDocumentSegmentedTrack accessibilityRole="radiogroup" accessibilityLabel={label} count={choices.length}
+          selectedIndex={selectedIndex} disabled={disabled}>
           {choices.map((choice, index) => {
-            const selected = choiceKey(choice.value) === currentKey && !unsupported;
+            const selected = index === selectedIndex;
             return (
               <Pressable
                 key={choiceKey(choice.value) || '__default__'}
-                accessibilityRole="button"
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected, disabled }}
                 disabled={disabled}
                 onPress={() => onChange(choice.value)}
                 style={({ pressed }) => [
                   styles.flatSegmentedOption,
-                  index === choices.length - 1 && styles.flatSegmentedOptionLast,
-                  disabled && styles.flatSegmentedOptionDisabled,
-                  selected && styles.flatSegmentedOptionActive,
-                  selected && disabled && styles.flatSegmentedOptionActiveReadOnly,
                   pressed && !disabled && styles.flatPressed,
                 ]}
               >
-                <Text style={[styles.flatSegmentedOptionText, disabled && styles.readOnlyFieldValue, selected && styles.flatSegmentedOptionTextActive, selected && disabled && styles.flatSegmentedOptionTextActiveReadOnly]} numberOfLines={1}>
+                <Text style={[styles.flatSegmentedOptionText, {
+                  color: !disabled && selected ? colors.accentText : colors.muted,
+                }]} numberOfLines={1}>
                   {choice.label}
                 </Text>
               </Pressable>
             );
           })}
-        </View>
-        {unsupported ? <Text style={styles.flatSegmentedUnsupported} numberOfLines={2}>Текущее из 1С: {unsupported}</Text> : null}
-        {!value?.trim() && emptyLabel && !loading ? <Text style={styles.flatSegmentedUnsupported}>{emptyLabel}</Text> : null}
+        </OrderDocumentSegmentedTrack>
+        {unsupported ? <Text style={[styles.flatFieldHelper, { color: colors.muted }]} numberOfLines={2}>Текущее из 1С: {unsupported}</Text> : null}
       </View>
-      {loading ? (
-        <View style={styles.flatFieldActions}>
-          <View style={styles.flatFieldAction}>
-            <ActivityIndicator size={17} color="#2563EB" />
-          </View>
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -4410,7 +4299,6 @@ function DocumentActionsMenu({
   canRequestInvoice,
   invoiceRequestBusy,
   onRequestInvoice,
-  compact = false,
 }: {
   styles: any;
   workspace: any;
@@ -4431,8 +4319,8 @@ function DocumentActionsMenu({
   canRequestInvoice: boolean;
   invoiceRequestBusy: boolean;
   onRequestInvoice: () => void;
-  compact?: boolean;
 }) {
+  const colors = useAppSurfaceTheme();
   const hideSave = (workspace.selectedOrderQueued || workspace.selectedOrderSynced) && workspace.dirty;
   const status = workspace.selectedOrder?.status || '';
   const canDeleteLocal = workspace.draftMode || status === 'DRAFT' || status === 'QUEUED' || status === 'CANCELLED';
@@ -4451,26 +4339,21 @@ function DocumentActionsMenu({
     <Menu
       visible={actionsMenuOpen}
       onDismiss={() => setActionsMenuOpen(false)}
+      theme={{ colors: { onSurface: colors.text, onSurfaceVariant: colors.muted } }}
       anchor={(
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Действия с заказом"
-          onPress={() => setActionsMenuOpen(true)}
-          style={({ pressed }) => [
-            compact ? styles.documentHeaderTopMoreButton : styles.documentHeaderMoreButton,
-            pressed && styles.flatPressed,
-          ]}
-        >
-          <MaterialCommunityIcons name="dots-horizontal" size={compact ? 18 : 22} color="#0F172A" />
-        </Pressable>
+        <HelpIcon name={actionsMenuOpen ? 'close-outline' : 'ellipsis-horizontal'}
+          label={actionsMenuOpen ? 'Закрыть действия с заказом' : 'Действия с заказом'}
+          color={colors.text} size={22} style={{ backgroundColor: colors.panel }}
+          active={actionsMenuOpen} onPress={() => setActionsMenuOpen(!actionsMenuOpen)} />
       )}
-      contentStyle={styles.mobileMenuPaper}
+      contentStyle={[styles.documentMenu, { backgroundColor: colors.elevated, borderColor: colors.line }]}
     >
       {!hideSave ? (
-        <Menu.Item leadingIcon="content-save-outline" title={workspace.saving ? 'Сохраняю...' : 'Сохранить'} onPress={saveDraftFromMenu} disabled={workspace.readOnly || workspace.mutationLocked || !workspace.validation.canSave} />
+        <Menu.Item leadingIcon="content-save-outline" title={workspace.saving ? 'Сохраняю...' : 'Сохранить'} onPress={saveDraftFromMenu} disabled={!workspace.canSaveOrder || !workspace.validation.canSave} />
       ) : null}
+      {onOpenDraftHistory ? <Menu.Item leadingIcon="history" title="Неотправленные правки" onPress={onOpenDraftHistory} /> : null}
       <Menu.Item leadingIcon="cloud-upload-outline" title={workspace.submitting ? 'Отправляю...' : 'Отправить в 1С'} onPress={submitFromMenu} disabled={workspace.readOnly || workspace.mutationLocked || !workspace.canSubmitOrder} />
-      <Menu.Item leadingIcon="share-variant-outline" title="Поделиться с клиентом" onPress={onShareOrder} disabled={workspace.mutationLocked} />
+      <Menu.Item leadingIcon="link-variant" title="Поделиться с клиентом" onPress={onShareOrder} disabled={workspace.mutationLocked} />
       <Menu.Item leadingIcon="content-copy" title={workspace.copying ? 'Копирую...' : 'Копировать'} onPress={copyFromMenu} disabled={workspace.mutationLocked || !workspace.hasEditableDocument} />
       {invoiceCount > 0 ? (
         <>
@@ -4489,7 +4372,6 @@ function DocumentActionsMenu({
         <Menu.Item leadingIcon="trash-can-outline" title="Удалить документ" disabled={workspace.mutationLocked} onPress={deleteDocumentFromMenu} />
       ) : null}
       <Menu.Item leadingIcon="information-outline" title="Инспектор" onPress={() => { setActionsMenuOpen(false); setInspectorOpen(true); }} />
-      {onOpenDraftHistory ? <Menu.Item leadingIcon="history" title="Неотправленные правки" onPress={onOpenDraftHistory} /> : null}
       {showStateAction ? (
         <Menu.Item leadingIcon={dangerIcon} title={dangerTitle} disabled={workspace.mutationLocked} onPress={() => { setActionsMenuOpen(false); removeOrCancel(); }} />
       ) : null}
@@ -4504,14 +4386,8 @@ function DocumentHeaderTitleSlot({
   onCopyLink,
   copyingLink,
   copyLinkDisabled,
-  status,
-  statusText,
-  queuePosition,
-  queuedAt,
-  exportAttempts,
-  lastExportError,
-  last1cError,
-  syncState,
+  statusOrder,
+  online,
   visible,
   onOpen,
   onClose,
@@ -4522,95 +4398,35 @@ function DocumentHeaderTitleSlot({
   onCopyLink: () => void;
   copyingLink: boolean;
   copyLinkDisabled: boolean;
-  status: string;
-  statusText: string;
-  queuePosition?: number | null;
-  queuedAt?: string | null;
-  exportAttempts?: number | null;
-  lastExportError?: string | null;
-  last1cError?: string | null;
-  syncState?: string | null;
+  statusOrder: ClientOrder | null;
+  online: boolean;
   visible: boolean;
   onOpen: () => void;
   onClose: () => void;
 }) {
+  const colors = useAppSurfaceTheme();
   if (loading) {
     return (
-      <View style={styles.documentTopTitleRow} accessibilityLabel="Загрузка документа">
-        <View style={styles.documentTopStatusSkeleton} />
-        <View style={styles.documentTopNumberSkeleton} />
+      <View style={styles.documentTopTitleRow} accessible accessibilityRole="progressbar"
+        accessibilityLabel="Загрузка документа" accessibilityState={{ busy: true }}>
+        <View style={[styles.documentTopStatusSkeleton, { backgroundColor: colors.panel }]} />
+        <View style={[styles.documentTopNumberSkeleton, { backgroundColor: colors.line }]} />
       </View>
     );
   }
 
-  const statusIcon = orderStatusIcon(status);
-  const position = Number(queuePosition || 0);
-  const queueError = lastExportError || last1cError || null;
-  const queueDetails = [
-    position > 0 ? `В очереди: ${position}` : null,
-    queuedAt ? `Поставлен: ${formatDateTime(queuedAt)}` : null,
-    exportAttempts ? `Попыток отправки: ${exportAttempts}` : null,
-    syncState ? `Синхронизация: ${syncState}` : null,
-  ].filter(Boolean);
-
   return (
     <View style={styles.documentTopTitleRow}>
-      <Menu
-        visible={visible}
-        onDismiss={onClose}
-        anchor={(
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Статус документа: ${statusText}`}
-            onPress={onOpen}
-            style={({ pressed }) => [
-              styles.documentTopStatusButton,
-              pressed && styles.flatPressed,
-            ]}
-          >
-            <MaterialCommunityIcons name={statusIcon.name as any} size={21} color={statusIcon.color} />
-            {position > 0 ? (
-              <View style={styles.documentTopQueueBadge}>
-                <Text style={styles.documentTopQueueBadgeText}>{position > 99 ? '99+' : position}</Text>
-              </View>
-            ) : null}
-          </Pressable>
-        )}
-        contentStyle={styles.documentStatusMenuPaper}
-      >
-        <Menu.Item
-          leadingIcon={statusIcon.name as any}
-          title={statusText}
-          onPress={onClose}
-          titleStyle={[styles.documentStatusMenuText, { color: statusIcon.color }]}
-        />
-        {queueDetails.map((title) => (
-          <Menu.Item
-            key={title}
-            leadingIcon="format-list-numbered"
-            title={title}
-            onPress={onClose}
-            titleStyle={styles.documentStatusMenuText}
-          />
-        ))}
-        {queueError ? (
-          <Menu.Item
-            leadingIcon="alert-circle-outline"
-            title={normalizeClientOrderUserErrorMessage(queueError)}
-            onPress={onClose}
-            titleStyle={[styles.documentStatusMenuText, styles.documentStatusMenuErrorText]}
-          />
-        ) : null}
-      </Menu>
+      <MobileOrderStatus order={statusOrder} online={online} visible={visible} onOpen={onOpen} onClose={onClose} />
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${documentNumber}. Поделиться с клиентом`}
         accessibilityState={{ busy: copyingLink, disabled: copyLinkDisabled || copyingLink }}
         disabled={copyLinkDisabled || copyingLink}
         onPress={onCopyLink}
-        style={({ pressed }) => [{ flex: 1, minWidth: 0, minHeight: 40, justifyContent: 'center' }, pressed && styles.flatPressed]}
+        style={({ pressed }) => [styles.documentTopTitleButton, pressed && styles.flatPressed]}
       >
-        <Text style={[styles.documentTopTitle, { flex: 0 }]} numberOfLines={1} ellipsizeMode="tail">{copyingLink ? 'Копирую ссылку…' : documentNumber}</Text>
+        <Text style={[styles.documentTopTitle, { color: colors.text }]} numberOfLines={1} ellipsizeMode="tail">{documentNumber}</Text>
       </Pressable>
     </View>
   );
@@ -4671,7 +4487,7 @@ function DocumentHeaderSlot({
       ) : null}
       {!loading && error && onReview ? (
         <PaperButton compact disabled={reviewing} loading={reviewing} onPress={onReview}>
-          {reviewLabel || 'Проверить и отправить изменения'}
+          {reviewLabel}
         </PaperButton>
       ) : null}
       <OrderDocumentSegmentedTrack
@@ -4707,509 +4523,6 @@ function DocumentHeaderSlot({
   );
 }
 
-function ItemsToolbar({
-  workspace,
-  itemsSearch,
-  setItemsSearch,
-  searchFocused,
-  onSearchFocus,
-  onSearchBlur,
-  searchResults,
-  searchLoading,
-  searchLoadingMore,
-  searchHasMore,
-  searchError,
-  onSelectSearchResult,
-  onLoadMoreSearchResults,
-  openPicker,
-  onClearItems,
-  embedded = false,
-}: {
-  workspace: any;
-  itemsSearch: string;
-  setItemsSearch: (value: string) => void;
-  searchFocused: boolean;
-  onSearchFocus: () => void;
-  onSearchBlur: () => void;
-  searchResults: ClientOrderProduct[];
-  searchLoading: boolean;
-  searchLoadingMore: boolean;
-  searchHasMore: boolean;
-  searchError: string | null;
-  onSelectSearchResult: (product: ClientOrderProduct) => void;
-  onLoadMoreSearchResults: () => void;
-  openPicker: (kind: PickerKind, lineKey?: string) => void;
-  onClearItems: () => void;
-  embedded?: boolean;
-}) {
-  const hasSearch = !!itemsSearch.trim();
-  const showSearchResults = hasSearch && searchFocused;
-  const renderInlineResults = !embedded && showSearchResults;
-  const missingOrderContext = !workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid;
-  const handleSearchChange = React.useCallback((value: string) => {
-    if (missingOrderContext) return;
-    setItemsSearch(value);
-    if (value.trim()) onSearchFocus();
-  }, [missingOrderContext, onSearchFocus, setItemsSearch]);
-
-  return <View style={embedded ? styles.itemsToolbarHeaderWrap : styles.itemsToolbarWrap}>
-    <View style={styles.itemsFlatToolbar}>
-      <CompactSearchbar
-        style={styles.itemsSearchFlat}
-        inputStyle={styles.itemsSearchFlatInput}
-        value={itemsSearch}
-        onChangeText={handleSearchChange}
-        placeholder="Поиск товара"
-        onFocus={missingOrderContext ? undefined : onSearchFocus}
-        onBlur={onSearchBlur}
-        editable={!missingOrderContext}
-        loading={searchLoading}
-      />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Добавить товар"
-        disabled={missingOrderContext}
-        onPress={() => openPicker('product')}
-        style={({ pressed }) => [styles.itemsToolbarButton, styles.itemsToolbarButtonSuccess, missingOrderContext && styles.disabled, pressed && !missingOrderContext && styles.flatPressed]}
-      >
-        <MaterialCommunityIcons name="plus" size={18} color="#FFFFFF" />
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Очистить товары"
-        disabled={!workspace.draft.items.length}
-        onPress={onClearItems}
-        style={({ pressed }) => [styles.itemsToolbarButton, styles.itemsToolbarButtonDanger, !workspace.draft.items.length && styles.disabled, pressed && styles.flatPressed]}
-      >
-        <MaterialCommunityIcons name="trash-can-outline" size={17} color="#FFFFFF" />
-      </Pressable>
-    </View>
-    {renderInlineResults ? (
-      <View style={styles.itemsSearchResults}>
-        <ScrollView
-          nestedScrollEnabled
-          keyboardShouldPersistTaps="handled"
-          style={styles.itemsSearchResultsScroll}
-          onScroll={(event) => {
-            const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
-            if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 48) onLoadMoreSearchResults();
-          }}
-          scrollEventThrottle={16}
-        >
-          {searchError ? <Text style={styles.itemsSearchErrorText}>{searchError}</Text> : null}
-          {!searchLoading && !searchError && searchResults.map((product) => {
-            const disabled = workspace.draft.items.some((line: any) => line.productGuid === product.guid);
-            return (
-              <Pressable
-                key={product.guid}
-                accessibilityRole="button"
-                disabled={disabled}
-                onPress={() => onSelectSearchResult(product)}
-                style={({ pressed }) => [styles.itemsSearchResultRow, disabled && styles.disabled, pressed && styles.flatPressed]}
-              >
-                <InlineProductSearchThumb styles={styles} item={product} selected={disabled} />
-                <View style={styles.itemsSearchResultTextWrap}>
-                  <Text style={styles.itemsSearchResultTitle} numberOfLines={1}>{product.name || getPickerItemTitle(product)}</Text>
-                  <ProductPickerMetadata
-                    styles={styles}
-                    item={product}
-                    hasPriceType={!!workspace.draft.priceTypeGuid}
-                    hasWarehouse={!!workspace.draft.warehouseGuid}
-                    compact
-                  />
-                </View>
-              </Pressable>
-            );
-          })}
-          {!searchLoading && !searchError && !searchResults.length ? <Text style={styles.itemsSearchStateText}>Товары не найдены.</Text> : null}
-          {searchLoadingMore ? (
-            <View style={styles.itemsSearchStateRow}>
-              <ActivityIndicator size={12} color="#2563EB" />
-              <Text style={styles.itemsSearchStateText}>Загружаю ещё...</Text>
-            </View>
-          ) : null}
-          {!searchLoading && !searchLoadingMore && searchHasMore ? <View style={styles.itemsSearchLoadMoreSpacer} /> : null}
-        </ScrollView>
-      </View>
-    ) : null}
-  </View>;
-}
-
-function ItemsSearchResultsOverlay({
-  styles,
-  visible,
-  topOffset,
-  sideOffset,
-  workspace,
-  searchResults,
-  searchLoading,
-  searchLoadingMore,
-  searchHasMore,
-  searchError,
-  onSelectSearchResult,
-  onLoadMoreSearchResults,
-  onDismiss,
-}: {
-  styles: any;
-  visible: boolean;
-  topOffset: number;
-  sideOffset: number;
-  workspace: any;
-  searchResults: ClientOrderProduct[];
-  searchLoading: boolean;
-  searchLoadingMore: boolean;
-  searchHasMore: boolean;
-  searchError: string | null;
-  onSelectSearchResult: (product: ClientOrderProduct) => void;
-  onLoadMoreSearchResults: () => void;
-  onDismiss: () => void;
-}) {
-  if (!visible) return null;
-  return (
-    <Portal>
-      <View style={StyleSheet.absoluteFill}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Закрыть поиск товаров"
-          onPress={onDismiss}
-          style={StyleSheet.absoluteFill}
-        />
-        <View style={[styles.itemsSearchResultsPortal, { top: topOffset, left: sideOffset, right: sideOffset }]}>
-          <ScrollView
-            nestedScrollEnabled
-            keyboardShouldPersistTaps="handled"
-            style={styles.itemsSearchResultsScroll}
-            onScroll={(event) => {
-              const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
-              if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 48) onLoadMoreSearchResults();
-            }}
-            scrollEventThrottle={16}
-          >
-            {searchError ? <Text style={styles.itemsSearchErrorText}>{searchError}</Text> : null}
-            {!searchLoading && !searchError && searchResults.map((product) => {
-              const disabled = workspace.draft.items.some((line: any) => line.productGuid === product.guid);
-              return (
-                <Pressable
-                  key={product.guid}
-                  accessibilityRole="button"
-                  disabled={disabled}
-                  onPress={() => onSelectSearchResult(product)}
-                  style={({ pressed }) => [styles.itemsSearchResultRow, disabled && styles.disabled, pressed && styles.flatPressed]}
-                >
-                  <InlineProductSearchThumb styles={styles} item={product} selected={disabled} />
-                  <View style={styles.itemsSearchResultTextWrap}>
-                    <Text style={styles.itemsSearchResultTitle} numberOfLines={1}>{product.name || getPickerItemTitle(product)}</Text>
-                    <ProductPickerMetadata
-                      styles={styles}
-                      item={product}
-                      hasPriceType={!!workspace.draft.priceTypeGuid}
-                      hasWarehouse={!!workspace.draft.warehouseGuid}
-                      compact
-                    />
-                  </View>
-                </Pressable>
-              );
-            })}
-            {!searchLoading && !searchError && !searchResults.length ? <Text style={styles.itemsSearchStateText}>Товары не найдены.</Text> : null}
-            {searchLoadingMore ? (
-              <View style={styles.itemsSearchStateRow}>
-                <ActivityIndicator size={12} color="#2563EB" />
-                <Text style={styles.itemsSearchStateText}>Загружаю ещё...</Text>
-              </View>
-            ) : null}
-            {!searchLoading && !searchLoadingMore && searchHasMore ? <View style={styles.itemsSearchLoadMoreSpacer} /> : null}
-          </ScrollView>
-        </View>
-      </View>
-    </Portal>
-  );
-}
-
-function InlineProductSearchThumb({
-  styles,
-  item,
-  selected,
-}: {
-  styles: any;
-  item: ClientOrderProduct;
-  selected: boolean;
-}) {
-  return (
-    <View style={styles.itemsSearchResultThumbWrap}>
-      <ProductThumb
-        item={item}
-        style={styles.itemsSearchResultThumb}
-        iconSize={18}
-        iconColor="#2563EB"
-      />
-      <View style={[styles.itemsSearchResultThumbBadge, selected ? styles.itemsSearchResultThumbBadgeSelected : styles.itemsSearchResultThumbBadgeAdd]}>
-        <MaterialCommunityIcons name={selected ? 'check' : 'plus'} size={10} color="#FFFFFF" />
-      </View>
-    </View>
-  );
-}
-
-function ProductPickerFullscreenPanel({
-  styles,
-  visible,
-  topInset,
-  bottomInset,
-  onClose,
-  search,
-  onSearchChange,
-  searchInputRef,
-  listRef,
-  loading,
-  appendLoading,
-  hasLoadedOnce,
-  loadError,
-  onRetryProducts,
-  onReviewOrderContext,
-  inStockOnly,
-  onToggleInStockOnly,
-  purchasedOnly,
-  onTogglePurchasedOnly,
-  purchaseHistoryReady,
-  purchaseDates,
-  historyNotice,
-  onRetryHistory,
-  items,
-  selectedProducts,
-  orderItems,
-  hasOrderContext,
-  hasPriceType,
-  hasWarehouse,
-  offlineDataSyncedAt,
-  online,
-  onPressProduct,
-  onLongPressProduct,
-  onChangeQuantity,
-  mutationLocked,
-  onOpenImages,
-  onScroll,
-  onMomentumScrollEnd,
-  onLayout,
-  onContentSizeChange,
-  onEndReached,
-  onScrollBeginDrag,
-  selectedCount,
-  transferring,
-  onTransfer,
-  onClearSelection,
-}: {
-  styles: any;
-  visible: boolean;
-  topInset: number;
-  bottomInset: number;
-  onClose: () => void | false;
-  search: string;
-  onSearchChange: (value: string) => void;
-  searchInputRef: React.Ref<any>;
-  listRef: React.Ref<any>;
-  loading: boolean;
-  appendLoading: boolean;
-  hasLoadedOnce: boolean;
-  loadError: ProductPickerReadError | null;
-  onRetryProducts: () => void;
-  onReviewOrderContext: () => void;
-  inStockOnly: boolean;
-  onToggleInStockOnly: () => void;
-  purchasedOnly: boolean;
-  onTogglePurchasedOnly: () => void;
-  purchaseHistoryReady: boolean;
-  purchaseDates: ReadonlyMap<string, string>;
-  historyNotice: string | null;
-  onRetryHistory?: () => void;
-  items: ClientOrderProduct[];
-  selectedProducts: ReadonlyMap<string, ClientOrderProduct | null>;
-  orderItems: DraftItem[];
-  hasOrderContext: boolean;
-  hasPriceType: boolean;
-  hasWarehouse: boolean;
-  offlineDataSyncedAt: string | null;
-  online: boolean;
-  onPressProduct: (item: ClientOrderProduct) => void;
-  onLongPressProduct: (item: ClientOrderProduct) => void;
-  onChangeQuantity: (item: ClientOrderProduct, change: ProductQuantityChange) => void;
-  mutationLocked: boolean;
-  onOpenImages: (item: ClientOrderProduct) => void;
-  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
-  onMomentumScrollEnd: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
-  onLayout: (event: LayoutChangeEvent) => void;
-  onContentSizeChange: (width: number, height: number) => void;
-  onEndReached: () => void;
-  onScrollBeginDrag: () => void;
-  selectedCount: number;
-  transferring: boolean;
-  onTransfer: () => void;
-  onClearSelection: () => void;
-}) {
-  // Keep row callbacks stable while the draft and its totals update in the background.
-  const rowActions = React.useRef({ onPressProduct, onLongPressProduct, onOpenImages });
-  React.useLayoutEffect(() => { rowActions.current = { onPressProduct, onLongPressProduct, onOpenImages }; }, [onPressProduct, onLongPressProduct, onOpenImages]);
-  const openProduct = React.useCallback((item: ClientOrderProduct) => rowActions.current.onPressProduct(item), []);
-  const longPressProduct = React.useCallback((item: ClientOrderProduct) => rowActions.current.onLongPressProduct(item), []);
-  const renderThumbnail = React.useCallback((item: ClientOrderProduct) => (
-    <ProductThumb item={item} style={styles.productPickerQuantityThumb} iconSize={24} onPress={() => rowActions.current.onOpenImages(item)} />
-  ), [styles]);
-  const quantities = React.useMemo(() => indexPickerBaseQuantities(orderItems), [orderItems]);
-  const pricesPaused = React.useMemo(() => items.some(item => item.freshness?.refreshPaused), [items]);
-  const hasSearch = !!search.trim();
-  const isResetLoading = loading && !appendLoading;
-  const showInitialLoader = isResetLoading && hasOrderContext && !hasLoadedOnce && !items.length && !hasSearch;
-  const showSearchLoader = isResetLoading && hasOrderContext && !showInitialLoader;
-  const showFooterLoader = appendLoading && !!items.length;
-  const keyExtractor = React.useCallback((item: ClientOrderProduct, index: number) => item.guid || item.code || item.name || `product-${index}`, []);
-  const renderProductItem = React.useCallback(({ item }: { item: ClientOrderProduct }) => (
-    <ProductPickerRow
-      item={item}
-      selected={!!item.guid && selectedProducts.has(item.guid)}
-      disabled={mutationLocked || !hasOrderContext}
-      baseQuantity={quantities.get(item.guid) ?? 0}
-      lastPurchasedDate={purchaseDates.get(String(item.guid).toLowerCase()) ?? null}
-      hasPriceType={hasPriceType}
-      hasWarehouse={hasWarehouse}
-      onOpen={openProduct}
-      onLongPress={longPressProduct}
-      onChangeQuantity={onChangeQuantity}
-      renderThumbnail={renderThumbnail}
-    />
-  ), [
-    hasPriceType,
-    hasWarehouse,
-    longPressProduct,
-    renderThumbnail,
-    openProduct,
-    quantities,
-    mutationLocked,
-    hasOrderContext,
-    onChangeQuantity,
-    selectedProducts,
-    purchaseDates,
-  ]);
-  const listHeader = React.useMemo(() => (
-    <>
-      {!hasOrderContext ? <InfoText styles={styles} text="Сначала выберите организацию и контрагента." /> : null}
-      <OfflineProductDataNote online={online} syncedAt={offlineDataSyncedAt} />
-      {hasOrderContext && historyNotice ? <Text style={{ color: '#64748B', fontSize: 11, paddingHorizontal: 14, paddingVertical: 4 }}>{historyNotice}</Text> : null}
-      {hasOrderContext && onRetryHistory ? <PaperButton compact icon="refresh" onPress={onRetryHistory}>Повторить загрузку истории</PaperButton> : null}
-      {pricesPaused ? <PaperButton compact icon="refresh" onPress={onRetryProducts}>Цены ещё не уточнены. Повторить</PaperButton> : null}
-      {loadError ? (
-        <View>
-          <InfoText styles={styles} text={loadError.message} />
-          {loadError.kind === 'forbidden'
-            ? <PaperButton compact icon="clipboard-text-outline" onPress={onReviewOrderContext}>Проверить шапку заказа</PaperButton>
-            : <PaperButton compact icon="refresh" onPress={onRetryProducts}>Повторить загрузку</PaperButton>}
-        </View>
-      ) : null}
-      {showInitialLoader ? (
-        <View style={styles.productPickerInitialLoader}>
-          <ActivityIndicator size="large" color="#2563EB" />
-        </View>
-      ) : null}
-    </>
-  ), [hasOrderContext, offlineDataSyncedAt, online, showInitialLoader, styles, historyNotice, onRetryHistory, loadError, onRetryProducts, onReviewOrderContext, pricesPaused]);
-  const listEmpty = React.useMemo(() => {
-    if (isResetLoading || !hasOrderContext || loadError || (purchasedOnly && !purchaseHistoryReady)) return null;
-    return <Text style={styles.filtersLookupEmpty}>Ничего не найдено.</Text>;
-  }, [hasOrderContext, isResetLoading, styles, loadError, purchasedOnly, purchaseHistoryReady]);
-  const listFooter = React.useMemo(() => {
-    if (!showFooterLoader) return null;
-    return (
-      <View style={styles.filtersLookupStateRow}>
-        <ActivityIndicator size="small" color="#2563EB" />
-      </View>
-    );
-  }, [showFooterLoader, styles]);
-  const filters = React.useMemo<SearchPickerFilter[]>(() => ([
-    {
-      key: 'in-stock',
-      iconOnly: true,
-      label: 'С остатками',
-      icon: 'warehouse',
-      selectedIcon: 'warehouse',
-      selected: inStockOnly,
-      onPress: onToggleInStockOnly,
-      accessibilityLabel: 'Показывать только товары с остатком',
-      tone: 'success',
-    },
-    {
-      key: 'purchased', label: 'Клиент уже брал', iconOnly: true,
-      icon: 'history', selectedIcon: 'history', selected: purchasedOnly,
-      disabled: !hasOrderContext || (!purchaseHistoryReady && !purchasedOnly),
-      onPress: onTogglePurchasedOnly, accessibilityLabel: 'Только товары, которые клиент уже брал',
-    },
-  ]), [inStockOnly, onToggleInStockOnly, purchasedOnly, onTogglePurchasedOnly, purchaseHistoryReady, hasOrderContext]);
-  const showSelectionFooter = selectedCount > 0;
-  const listContentStyle = React.useMemo(() => [
-    styles.pickerListContent,
-    { paddingBottom: Math.max(bottomInset, 10) + (showSelectionFooter ? 92 : 22) },
-  ], [bottomInset, showSelectionFooter, styles]);
-  const footer = selectedCount > 0 ? (
-    <Surface mode="flat" style={[styles.filtersFullscreenFooter, { paddingBottom: Math.max(bottomInset, 10) + 8 }]}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Очистить подборку"
-        onPress={onClearSelection}
-        style={({ pressed }) => [styles.productPickerClearSelectionButton, pressed && styles.flatPressed]}
-      >
-        <MaterialCommunityIcons name="trash-can-outline" size={20} color="#B91C1C" />
-      </Pressable>
-      <PaperButton
-        mode="contained"
-        onPress={onTransfer}
-        loading={transferring}
-        disabled={transferring || mutationLocked || !hasOrderContext}
-        buttonColor="#2563EB"
-        textColor="#FFFFFF"
-        icon="arrow-down-circle-outline"
-        style={styles.filtersFullscreenFooterButton}
-        labelStyle={styles.filtersFullscreenFooterLabel}
-        contentStyle={styles.filtersFullscreenFooterContent}
-      >
-        {formatProductTransferLabel(selectedCount)}
-      </PaperButton>
-    </Surface>
-  ) : null;
-  if (!visible) return null;
-
-  return (
-    <SearchPickerScreen<ClientOrderProduct>
-      visible
-      pickerKey="product"
-      topInset={topInset}
-      title="Подбор товаров"
-      titleIcon="cube-outline"
-      onClose={onClose}
-      search={search}
-      onSearchChange={onSearchChange}
-      searchPlaceholder="Поиск товара"
-      searchAccessibilityLabel="Поиск товара"
-      searchInputRef={searchInputRef}
-      autoFocus={hasOrderContext}
-      searchLoading={showSearchLoader}
-      filters={filters}
-      data={items}
-      keyExtractor={keyExtractor}
-      renderItem={renderProductItem}
-      listRef={listRef}
-      listStyle={styles.productPickerFullscreenList}
-      contentContainerStyle={listContentStyle}
-      ListHeaderComponent={listHeader}
-      ListEmptyComponent={listEmpty}
-      ListFooterComponent={listFooter}
-      onScroll={onScroll}
-      onMomentumScrollEnd={onMomentumScrollEnd}
-      onLayout={onLayout}
-      onContentSizeChange={onContentSizeChange}
-      onScrollBeginDrag={onScrollBeginDrag}
-      onEndReached={onEndReached}
-      listProps={{ nestedScrollEnabled: true }}
-      footer={footer}
-    />
-  );
-}
-
 function DocumentBottomBar({
   styles,
   workspace,
@@ -5218,7 +4531,6 @@ function DocumentBottomBar({
   safeBottom,
   layout,
   wide = false,
-  pendingSelectionCount,
   onAddProduct,
   onSave,
   onSubmit,
@@ -5230,7 +4542,6 @@ function DocumentBottomBar({
   safeBottom: number;
   layout: ClientOrdersDocumentBottomBarLayout;
   wide?: boolean;
-  pendingSelectionCount: number;
   onAddProduct: () => void;
   onSave: () => void;
   onSubmit: () => void;
@@ -5241,7 +4552,7 @@ function DocumentBottomBar({
   const has1cDocument = !!workspace.selectedOrder?.number1c;
   const shouldRetry1cError = !!workspace.selectedOrderHas1cError && !workspace.dirty;
   const busy = !!workspace.saving || !!workspace.submitting;
-  const saveDisabled = workspace.readOnly || workspace.mutationLocked || busy || !workspace.validation.canSave;
+  const saveDisabled = !workspace.canSaveOrder || busy || !workspace.validation.canSave;
   const submitDisabled = workspace.readOnly || workspace.mutationLocked || busy || !workspace.canSubmitOrder;
   const sendColor = submitDisabled && !workspace.submitting ? colors.muted : (colors.dark ? colors.background : colors.surface);
   const showProductPickerButton = !workspace.readOnly && !workspace.mutationLocked;
@@ -5318,7 +4629,7 @@ function DocumentBottomBar({
           ]}
         >
           <View style={[styles.documentBottomProductPickerContent, wide && styles.documentBottomFullWidth]}>
-            <AppListPanelActionButton text={pendingSelectionCount ? `Подбор товаров · выбрано ${pendingSelectionCount}` : 'Подбор товаров'} onPress={onAddProduct} />
+            <AppListPanelActionButton text="Подбор товаров" onPress={onAddProduct} />
           </View>
         </Animated.View>
       ) : null}
@@ -5437,6 +4748,7 @@ const ItemsSection = React.memo(function ItemsSection({
   listRef,
   ListComponent,
   listScrollProps,
+  onVisibleItems,
   contentContainerStyle,
   filteredItems,
   generalDiscountPercent,
@@ -5444,6 +4756,7 @@ const ItemsSection = React.memo(function ItemsSection({
   readOnly,
   mutationLocked,
   pendingItemPriceKeys,
+  pendingItemMetadataKeys,
   itemMessages,
   itemWarnings,
   onEditItem,
@@ -5452,45 +4765,89 @@ const ItemsSection = React.memo(function ItemsSection({
 }: {
   listRef: React.RefObject<any>;
   ListComponent?: React.ComponentType<FlatListProps<any>>;
-  listScrollProps?: Pick<FlatListProps<any>,'testID'|'contentOffset'|'onScroll'|'scrollEventThrottle'|'showsVerticalScrollIndicator'>;
-  contentContainerStyle: any;
+  onVisibleItems?: (rows: DraftItem[]) => void;
+  listScrollProps?: Pick<FlatListProps<any>, 'testID' | 'contentOffset' | 'onScroll' | 'scrollEventThrottle'
+    | 'showsVerticalScrollIndicator' | 'ListHeaderComponent' | 'contentInsetAdjustmentBehavior'
+    | 'automaticallyAdjustContentInsets' | 'automaticallyAdjustsScrollIndicatorInsets' | 'scrollIndicatorInsets'>;
+  contentContainerStyle: StyleProp<ViewStyle>;
   filteredItems: any[];
   generalDiscountPercent: any;
   currency: string;
   readOnly: boolean;
   mutationLocked: boolean;
   pendingItemPriceKeys?: ReadonlySet<string>;
+  pendingItemMetadataKeys?: ReadonlySet<string>;
   itemMessages: Record<string, string[]>;
   itemWarnings: Record<string, string[]>;
   onEditItem: (key: string) => void;
   onRemoveItem: (key: string) => void;
   onOpenImages: (item: any) => void;
 }) {
+  // FlatList requires a stable viewability callback. Keep the last viewport
+  // when the pager pre-mounts a hidden tab, but load it only once visible.
+  const visibleIndices = React.useRef<number[]>([]);
+  const currentItems = React.useRef(filteredItems);
+  const visibleHandler = React.useRef(onVisibleItems);
+  const visibleTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scheduleVisible = React.useCallback(() => {
+    if (visibleTimer.current) clearTimeout(visibleTimer.current);
+    if (visibleHandler.current) visibleTimer.current = setTimeout(() => {
+      visibleHandler.current?.(visibleIndices.current.map(index => currentItems.current[index]).filter(Boolean));
+    }, 90);
+  }, []);
+  const onViewableItemsChanged = React.useCallback<NonNullable<FlatListProps<DraftItem>['onViewableItemsChanged']>>(({viewableItems}) => {
+    visibleIndices.current = viewableItems.flatMap(token => token.index == null ? [] : [token.index]);
+    scheduleVisible();
+  }, [scheduleVisible]);
+  React.useLayoutEffect(() => {
+    currentItems.current = filteredItems;
+    visibleHandler.current = onVisibleItems;
+    scheduleVisible();
+    return () => clearTimeout(visibleTimer.current);
+  }, [onVisibleItems, scheduleVisible, filteredItems]);
+  // Scroll padding positions the first item. Each row owns its horizontal
+  // frame so the press surface can extend beyond the aligned content.
+  const { scrollContentStyle, width, maxWidth, alignSelf, inset } = React.useMemo(() => {
+    const { width, maxWidth, alignSelf, padding, paddingHorizontal, paddingVertical, ...scroll } =
+      StyleSheet.flatten(contentContainerStyle) ?? {};
+    return {
+      scrollContentStyle: { paddingVertical: paddingVertical ?? padding, ...scroll },
+      width, maxWidth, alignSelf, inset: paddingHorizontal ?? padding,
+    };
+  }, [contentContainerStyle]);
+  // Top inset changes should move the list without re-rendering every product.
+  const rowFrame = React.useMemo<ViewStyle>(() => ({
+    width: width ?? '100%', maxWidth, alignSelf: alignSelf ?? 'center', paddingHorizontal: inset,
+  }), [width, maxWidth, alignSelf, inset]);
   const renderItem = React.useCallback(({ item, index }: { item: any; index: number }) => (
     <LineItemCard
       item={item}
       index={index}
+      frameStyle={rowFrame}
       generalDiscountPercent={generalDiscountPercent}
       currency={currency}
       readOnly={readOnly}
       mutationLocked={mutationLocked}
       pricePending={pendingItemPriceKeys?.has(item.key) === true}
+      metadataPending={pendingItemMetadataKeys?.has(item.key) === true}
       lineMessages={itemMessages[item.key] || EMPTY_LINE_MESSAGES}
       lineWarnings={itemWarnings?.[item.key] || EMPTY_LINE_MESSAGES}
       onEditItem={onEditItem}
       onRemoveItem={onRemoveItem}
       onOpenImages={onOpenImages}
     />
-  ), [currency, generalDiscountPercent, itemMessages, itemWarnings, pendingItemPriceKeys, mutationLocked, onEditItem, onOpenImages, onRemoveItem, readOnly]);
+  ), [currency, generalDiscountPercent, itemMessages, itemWarnings, pendingItemPriceKeys, pendingItemMetadataKeys, mutationLocked, onEditItem, onOpenImages, onRemoveItem, readOnly, rowFrame]);
   const keyExtractor = React.useCallback((item: any) => String(item.key), []);
   const ListComponentWithRef=(ListComponent??FlatList) as typeof FlatList;
 
   return (
     <ListComponentWithRef
       {...listScrollProps}
+      onViewableItemsChanged={onViewableItemsChanged}
       ref={listRef}
       style={[styles.editorPageScroll, styles.itemsFlatSection]}
-      contentContainerStyle={contentContainerStyle}
+      contentContainerStyle={scrollContentStyle}
+      ListHeaderComponentStyle={rowFrame}
       data={filteredItems}
       renderItem={renderItem}
       keyExtractor={keyExtractor}
@@ -5505,6 +4862,163 @@ const ItemsSection = React.memo(function ItemsSection({
   );
 });
 
+function InvoiceRequestField({
+  fieldStyle,
+  workspace,
+  readOnly,
+  onDownload,
+  onShare,
+  onRequestInvoice,
+  downloadBusy,
+  shareBusy,
+  requestBusy,
+  requestPending,
+}: {
+  fieldStyle: StyleProp<ViewStyle>;
+  workspace: any;
+  readOnly: boolean;
+  onDownload: () => void;
+  onShare: () => void;
+  onRequestInvoice: () => void;
+  downloadBusy: boolean;
+  shareBusy: boolean;
+  requestBusy: boolean;
+  requestPending: boolean;
+}) {
+  const colors = useAppSurfaceTheme();
+  const divider = { borderBottomColor: colors.line };
+  const actionSurface = { backgroundColor: colors.panel };
+  const selectedOrder = hasClientOrderInvoiceDocument(workspace.selectedOrder)
+    ? workspace.selectedOrder as ClientOrder
+    : null;
+  const committedAutoSend = !!workspace.draft.invoiceRequested;
+  const [optimisticAutoSend, setOptimisticAutoSend] = React.useState(committedAutoSend);
+  const optimisticAutoSendRef = React.useRef(committedAutoSend);
+  const invoices = getDownloadableClientOrderInvoices(selectedOrder);
+  const invoiceDownloadAvailable = invoices.length > 0 || !!selectedOrder?.invoiceDownloadAvailable;
+  const hasPendingInvoice = requestPending || getClientOrderInvoicePresentation(selectedOrder).pending;
+  const hasCounterparty = !!(
+    workspace.draft.counterpartyGuid
+    || workspace.selections.counterparty?.guid
+  );
+  const preferenceLoading = hasCounterparty && workspace.loadingDefaults;
+  const autoSendDisabled = readOnly || !hasCounterparty || preferenceLoading;
+
+  React.useEffect(() => {
+    optimisticAutoSendRef.current = committedAutoSend;
+    setOptimisticAutoSend(committedAutoSend);
+  }, [committedAutoSend, workspace.draft.clientOrderId, workspace.draft.guid]);
+
+  const toggle = () => {
+    if (autoSendDisabled) return;
+    const nextValue = !optimisticAutoSendRef.current;
+    optimisticAutoSendRef.current = nextValue;
+    // Keep the control responsive even when recalculating the full draft is expensive.
+    // The draft update (and its later persistence) is deliberately low priority.
+    setOptimisticAutoSend(nextValue);
+    React.startTransition(() => {
+      workspace.patchDraft({ invoiceRequested: nextValue });
+    });
+  };
+
+  if (invoiceDownloadAvailable) {
+    return (
+      <View style={[fieldStyle, divider]}>
+        <View style={styles.flatFieldIcon}>
+          <MaterialCommunityIcons name="file-pdf-box" size={20} color={colors.green} />
+        </View>
+        <View style={styles.flatFieldTextWrap}>
+          <Text style={[styles.flatFieldValue, { color: colors.text }]} numberOfLines={1}>Скачать счёт</Text>
+        </View>
+        <View style={styles.flatFieldActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Скачать счёт"
+            disabled={downloadBusy || shareBusy}
+            onPress={onDownload}
+            style={({ pressed }) => [styles.flatFieldAction, actionSurface, pressed && !downloadBusy && !shareBusy && styles.flatPressed]}
+          >
+            {downloadBusy ? (
+              <ActivityIndicator size={18} color={colors.accentText} />
+            ) : (
+              <MaterialCommunityIcons name="download-outline" size={20} color={colors.accentText} />
+            )}
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Поделиться счётом"
+            disabled={downloadBusy || shareBusy}
+            onPress={onShare}
+            style={({ pressed }) => [styles.flatFieldAction, actionSurface, pressed && !downloadBusy && !shareBusy && styles.flatPressed]}
+          >
+            {shareBusy ? (
+              <ActivityIndicator size={18} color={colors.accentText} />
+            ) : (
+              <MaterialCommunityIcons name="share-variant-outline" size={20} color={colors.accentText} />
+            )}
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  if (selectedOrder && workspace.readOnly) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={hasPendingInvoice ? 'Счёт формируется' : 'Запросить счёт'}
+        disabled={requestBusy || hasPendingInvoice}
+        onPress={onRequestInvoice}
+        style={({ pressed }) => [fieldStyle, divider, pressed && !requestBusy && !hasPendingInvoice && { backgroundColor: colors.soft }]}
+      >
+        <View style={styles.flatFieldIcon}>
+          <MaterialCommunityIcons name="file-download-outline" size={20} color={colors.muted} />
+        </View>
+        <View style={styles.flatFieldTextWrap}>
+          <Text style={[styles.flatFieldValue, { color: colors.text }]} numberOfLines={1}>{hasPendingInvoice ? 'Счёт формируется' : 'Запросить счёт'}</Text>
+        </View>
+        <View style={[styles.flatFieldAction, actionSurface]}>
+          {requestBusy || hasPendingInvoice ? (
+            <ActivityIndicator size={18} color={colors.accentText} />
+          ) : (
+            <MaterialCommunityIcons name="cloud-download-outline" size={20} color={colors.accentText} />
+          )}
+        </View>
+      </Pressable>
+    );
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel="Отправлять счёт автоматически"
+      accessibilityState={{ checked: optimisticAutoSend, disabled: autoSendDisabled, busy: preferenceLoading }}
+      disabled={autoSendDisabled}
+      onPress={toggle}
+      style={({ pressed }) => [
+        fieldStyle,
+        divider,
+        pressed && !autoSendDisabled && { backgroundColor: colors.soft },
+      ]}
+    >
+      <View style={styles.flatFieldIcon}>
+        <MaterialCommunityIcons name="receipt-text-outline" size={20} color={colors.muted} />
+      </View>
+      <View style={styles.flatFieldTextWrap}>
+        <Text style={[styles.flatFieldValue, { color: autoSendDisabled ? colors.muted : colors.text }]} numberOfLines={2}>
+          Отправлять счёт автоматически
+        </Text>
+      </View>
+      <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.invoiceAutoSendControl}>
+        {preferenceLoading ? <FieldLoader label="Отправлять счёт автоматически" kind="switch" /> : (
+          <Switch value={optimisticAutoSend} disabled={autoSendDisabled}
+            trackColor={{ false: colors.line, true: colors.accentText }}
+            thumbColor={autoSendDisabled ? colors.panel : '#FFFFFF'} ios_backgroundColor={colors.line} />
+        )}
+      </View>
+    </Pressable>
+  );
+}
 
 function equalStringLists(left: string[], right: string[]) {
   return left === right || (
@@ -5516,10 +5030,12 @@ function equalStringLists(left: string[], right: string[]) {
 function areLineItemCardPropsEqual(previous: any, next: any) {
   return previous.item === next.item
     && previous.index === next.index
+    && previous.frameStyle === next.frameStyle
     && previous.generalDiscountPercent === next.generalDiscountPercent
     && previous.currency === next.currency
     && previous.readOnly === next.readOnly
     && previous.pricePending === next.pricePending
+    && previous.metadataPending === next.metadataPending
     && previous.mutationLocked === next.mutationLocked
     && previous.onEditItem === next.onEditItem
     && previous.onRemoveItem === next.onRemoveItem
@@ -5531,11 +5047,13 @@ function areLineItemCardPropsEqual(previous: any, next: any) {
 const LineItemCard = React.memo(function LineItemCard({
   item,
   index,
+  frameStyle,
   generalDiscountPercent,
   currency,
   readOnly: documentReadOnly,
   mutationLocked,
   pricePending,
+  metadataPending,
   lineMessages,
   lineWarnings,
   onEditItem,
@@ -5544,17 +5062,20 @@ const LineItemCard = React.memo(function LineItemCard({
 }: {
   item: any;
   index: number;
+  frameStyle: ViewStyle;
   generalDiscountPercent: any;
   currency: string;
   readOnly: boolean;
   mutationLocked: boolean;
   pricePending: boolean;
+  metadataPending: boolean;
   lineMessages: string[];
   lineWarnings: string[];
   onEditItem: (key: string) => void;
   onRemoveItem: (key: string) => void;
   onOpenImages: (item: any) => void;
 }) {
+  const colors = useAppSurfaceTheme();
   const effectivePrice = getEffectiveBasePrice(item);
   const priceUnknown = effectivePrice == null || (pricePending && effectivePrice <= 0 && !hasManualPrice(item));
   const displayedPrice = getDisplayedUnitPriceValue(item);
@@ -5567,10 +5088,7 @@ const LineItemCard = React.memo(function LineItemCard({
     : 0;
   const lineProfit = formatMoney(lineProfitAmount, currency);
   const lineMarkupPercent = computeLineMarkupPercent(item, generalDiscountPercent, lineTotalAmount);
-  const lineProfitLabel = lineMarkupPercent === null
-    ? lineProfit
-    : `${lineProfit} (${formatMarkupPercent(lineMarkupPercent)})`;
-  const lineProfitColor = lineProfitAmount < 0 ? '#DC2626' : '#16A34A';
+  const lineProfitFigure = lineProfitAvailable ? formatOrderProfitFigure(lineProfitAmount, currency, lineMarkupPercent) : null;
   const packageLabelText = linePackageShortLabel(item);
   const muteValidation = documentReadOnly;
   const visibleLineMessages = muteValidation ? [] : pricePending && priceUnknown
@@ -5596,374 +5114,109 @@ const LineItemCard = React.memo(function LineItemCard({
     : formatMoney(receiptPrice * getPackageMultiplier(item), item.currency || currency);
   const handlePress = React.useCallback(() => onEditItem(item.key), [item.key, onEditItem]);
   const handleRemove = React.useCallback(() => onRemoveItem(item.key), [item.key, onRemoveItem]);
-  const handleOpenImages = React.useCallback(() => onOpenImages(item), [item, onOpenImages]);
-  const metricIconColor = readOnly ? 'rgba(71, 85, 105, 0.58)' : '#475569';
+  const handleOpenImages = React.useCallback((uri?: string) => onOpenImages(productWithCachedPhoto(item, uri)), [item, onOpenImages]);
+  const mainText = { color: cancelled ? colors.muted : colors.text };
+  const secondaryText = { color: colors.muted };
+  const hasIssue = !cancelled && (hasErrors || hasWarnings);
+  const figuresInset = typeof frameStyle.paddingHorizontal === 'number' ? frameStyle.paddingHorizontal : 0;
   return (
-    <Pressable accessibilityRole="button" onPress={handlePress} style={({ pressed }) => [styles.productPreviewCard, cancelled && styles.productPreviewCardCancelled, !cancelled && (hasErrors || hasWarnings) && styles.productPreviewCardInvalid, issueText && styles.productPreviewCardWithIssue, readOnly && styles.productPreviewCardReadOnly, pressed && styles.flatPressed]}>
-      <View style={[styles.productPreviewMedia, readOnly && styles.productPreviewMediaReadOnly]}>
-        <ProductThumb
-          item={item}
-          style={[styles.productPreviewImage, readOnly && styles.productPreviewImageReadOnly]}
-          iconSize={34}
-          iconColor={readOnly ? 'rgba(37, 99, 235, 0.42)' : '#2563EB'}
-          onPress={handleOpenImages}
-        />
-        <View style={[styles.productPreviewIndexBadge, readOnly && styles.productPreviewIndexBadgeReadOnly]}>
-          <Text style={[styles.productPreviewIndex, readOnly && styles.productPreviewIndexReadOnly]}>{index + 1}</Text>
-        </View>
-      </View>
-      <View style={styles.productPreviewBody}>
-        {!readOnly ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Удалить товар"
-            onPress={(event) => {
-              event.stopPropagation();
-              handleRemove();
-            }}
-            hitSlop={8}
-            style={({ pressed }) => [styles.productPreviewRemoveButton, pressed && styles.flatPressed]}
-          >
-            <MaterialCommunityIcons name="close" size={15} color="#64748B" />
-          </Pressable>
-        ) : null}
-        <Text style={[styles.productPreviewTitle, readOnly && styles.productPreviewTitleReadOnly]} numberOfLines={2}>{item.productName}</Text>
-        <View style={styles.productPreviewMetrics}>
-          <View style={styles.productPreviewMetric}>
-            <MaterialCommunityIcons name="warehouse" size={13} color={metricIconColor} />
-            <Text style={[styles.productPreviewMetricValue, readOnly && styles.productPreviewMetaReadOnly]} numberOfLines={1}>{stockValue}</Text>
-          </View>
-          <View style={styles.productPreviewMetric}>
-            <MaterialCommunityIcons name="cash-multiple" size={13} color={metricIconColor} />
-            <Text style={[styles.productPreviewMetricValue, readOnly && styles.productPreviewMetaReadOnly]} numberOfLines={1}>{receiptPriceValue}</Text>
-          </View>
-          {lineProfitAvailable ? (
-            <View style={[styles.productPreviewProfitRow, readOnly && styles.productPreviewProfitReadOnly]}>
-              <MaterialCommunityIcons name={lineProfitAmount < 0 ? 'trending-down' : 'trending-up'} size={12} color={lineProfitColor} />
-              <Text
-                style={[styles.productPreviewProfit, { color: lineProfitColor }]}
-                accessibilityLabel={`Прибыль ${lineProfit}${lineMarkupPercent === null ? '' : `, наценка ${formatMarkupPercent(lineMarkupPercent)}`}`}
-                numberOfLines={1}
-              >{lineProfitLabel}</Text>
+    <Pressable accessibilityRole="button" onPress={handlePress}
+      style={({ pressed }) => ({ backgroundColor: pressed ? colors.soft : hasIssue ? withColorOpacity(colors.danger, 0.07) : 'transparent' })}>
+      <View style={frameStyle}>
+        <View style={[styles.productPreviewCard, issueText && styles.productPreviewCardWithIssue, { borderBottomColor: colors.line }]}>
+          <View style={styles.productPreviewMedia}>
+            <ProductThumb
+              item={item}
+              style={[styles.productPreviewImage, { backgroundColor: colors.panel }]}
+              iconSize={34}
+              iconColor={readOnly ? colors.muted : colors.accentText}
+              onPress={handleOpenImages}
+            />
+            <View style={[styles.productPreviewIndexBadge, { backgroundColor: colors.panel }]}>
+              <Text style={[styles.productPreviewIndex, secondaryText]}>{index + 1}</Text>
             </View>
-          ) : null}
-        </View>
-        <View style={styles.productPreviewBottomRow}>
-          <View style={styles.productPreviewFormulaRow}>
-            <Text style={[styles.productPreviewQuantity, readOnly && styles.productPreviewQuantityReadOnly]} numberOfLines={1}>{item.quantity}</Text>
-            <Text style={[styles.productPreviewPackage, readOnly && styles.productPreviewMetaReadOnly]} numberOfLines={1}>{packageLabelText}</Text>
-            <Text style={[styles.productPreviewFormulaSeparator, readOnly && styles.productPreviewFormulaSeparatorReadOnly]}>×</Text>
-            {manualPrice ? <MaterialCommunityIcons name="pencil-outline" size={12} color={hasErrors || hasWarnings ? '#DC2626' : '#64748B'} /> : null}
-            {priceUnknown && pricePending ? <SellingPriceSkeleton /> : (
-              <Text style={[styles.productPreviewPrice, readOnly && styles.productPreviewPriceReadOnly]} numberOfLines={1}>
-                {priceUnknown ? '—' : `${displayedPrice} ${(currency || DEFAULT_ORDER_CURRENCY).toUpperCase() === 'RUB' ? '₽' : currency || DEFAULT_ORDER_CURRENCY}`}
-              </Text>
-            )}
           </View>
-          <View style={styles.productPreviewTotals}>
-            <Text style={[styles.productPreviewTotal, readOnly && styles.productPreviewTotalReadOnly]} numberOfLines={1}>{lineTotal}</Text>
+          <View style={styles.productPreviewBody}>
+            {!readOnly ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Удалить товар"
+                onPress={(event) => {
+                  event.stopPropagation();
+                  handleRemove();
+                }}
+                hitSlop={8}
+                style={({ pressed }) => [styles.productPreviewRemoveButton, { backgroundColor: colors.panel }, pressed && styles.flatPressed]}
+              >
+                <MaterialCommunityIcons name="close" size={15} color={colors.muted} />
+              </Pressable>
+            ) : null}
+            <Text style={[styles.productPreviewTitle, !readOnly && styles.productPreviewTitleWithAction, mainText]} numberOfLines={2}>{item.productName}</Text>
+            <View style={styles.productPreviewBottomRow}>
+              <View style={styles.productPreviewDetails}>
+                <View style={styles.productPreviewMetrics}>
+                  <View style={styles.productPreviewMetric}>
+                    <MaterialCommunityIcons name="warehouse" size={13} color={colors.muted} />
+                    {metadataPending && stockValue === '—'
+                      ? <LineMetricSkeleton id="order-item-stock-skeleton" width={38} height={15} />
+                      : <Text style={[styles.productPreviewMetricValue, secondaryText]} numberOfLines={1}>{stockValue}</Text>}
+                  </View>
+                  <View style={styles.productPreviewMetric}>
+                    <MaterialCommunityIcons name="cash-multiple" size={13} color={colors.muted} />
+                    {metadataPending && receiptPriceValue === '—'
+                      ? <LineMetricSkeleton id="order-item-receipt-skeleton" width={38} height={15} />
+                      : <Text style={[styles.productPreviewMetricValue, secondaryText]} numberOfLines={1}>{receiptPriceValue}</Text>}
+                  </View>
+                </View>
+                <View style={styles.productPreviewFormulaRow}>
+                  <Text style={[styles.productPreviewQuantity, mainText]} numberOfLines={1}>{item.quantity}</Text>
+                  <Text style={[styles.productPreviewPackage, secondaryText]} numberOfLines={1}>{packageLabelText}</Text>
+                  <Text style={[styles.productPreviewFormulaSeparator, secondaryText]}>×</Text>
+                  {manualPrice ? <MaterialCommunityIcons name="pencil-outline" size={12} color={hasIssue ? colors.danger : colors.muted} /> : null}
+                  {priceUnknown && pricePending ? <SellingPriceSkeleton /> : (
+                    <Text style={[styles.productPreviewPrice, mainText]} numberOfLines={1}>
+                      {priceUnknown ? '—' : `${displayedPrice} ${(currency || DEFAULT_ORDER_CURRENCY).toUpperCase() === 'RUB' ? '₽' : currency || DEFAULT_ORDER_CURRENCY}`}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              <View style={styles.productPreviewTotals}>
+                {pricePending && priceUnknown && !hasDocumentAmount ? (
+                  <LineMetricSkeleton id="order-item-total-skeleton" width={64} height={18} />
+                ) : (
+                  <Text testID="order-item-total" style={[styles.productPreviewTotal, mainText]} numberOfLines={1}
+                    adjustsFontSizeToFit minimumFontScale={0.75}>{lineTotal}</Text>
+                )}
+                {lineProfitFigure ? (
+                  <OrderProfitBadge testID="order-item-profit" figure={lineProfitFigure} edgeExtension={figuresInset}
+                    accessibilityLabel={`Прибыль ${lineProfit}${lineProfitFigure.markupText ? `, наценка ${lineProfitFigure.markupText}` : ''}`} />
+                ) : metadataPending || pricePending ? (
+                  <LineMetricSkeleton id="order-item-profit-skeleton" width={84} />
+                ) : null}
+              </View>
+            </View>
+            {issueText ? (
+              <Text style={[styles.productPreviewIssueText, { color: cancelled ? colors.muted : colors.danger }]} numberOfLines={1}>{issueText}</Text>
+            ) : null}
           </View>
         </View>
-        {issueText ? (
-          <Text style={[styles.productPreviewIssueText, cancelled && styles.productPreviewCancelledText]} numberOfLines={1}>{issueText}</Text>
-        ) : null}
       </View>
     </Pressable>
   );
 }, areLineItemCardPropsEqual);
 
+function LineMetricSkeleton({ id, width, height = 14 }: { id: string; width: number; height?: number }) {
+  const colors = useAppSurfaceTheme();
+  return <View testID={id} style={{ width, height, maxWidth: '100%', flexShrink: 1, justifyContent: 'center' }}>
+    <View style={[styles.documentSkeletonMeta, { backgroundColor: colors.line }]} />
+  </View>;
+}
+
 function SellingPriceSkeleton() {
+  const colors = useAppSurfaceTheme();
   return (
-    <View accessible accessibilityRole="progressbar" accessibilityLabel="Загрузка цены" accessibilityState={{ busy: true }}>
-      <Skeleton colorMode="light" radius={3} width={58} height={14} />
-    </View>
-  );
-}
-
-function ProductThumb({
-  item,
-  style,
-  iconSize,
-  iconColor = '#2563EB',
-  onPress,
-}: {
-  item: any;
-  style: any;
-  iconSize: number;
-  iconColor?: string;
-  onPress?: () => void;
-}) {
-  const imageUri = getDraftItemImageUri(item);
-  const imageCacheKey = React.useMemo(() => getProductImageCacheKey(item, imageUri, 'thumb'), [imageUri, item]);
-  const recyclingKey = imageCacheKey || item?.productGuid || item?.guid || imageUri;
-  const imageSource = React.useMemo(() => (imageUri ? { uri: imageUri, cacheKey: imageCacheKey || undefined } : null), [imageCacheKey, imageUri]);
-  const imageAlreadyFailed = !!imageCacheKey && failedProductImageUris.has(imageCacheKey);
-  const loadingDelayRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cacheCheckedRef = React.useRef(false);
-  const [loading, setLoading] = React.useState(false);
-  const [failed, setFailed] = React.useState(imageAlreadyFailed);
-
-  const clearLoadingDelay = React.useCallback(() => {
-    if (loadingDelayRef.current) {
-      clearTimeout(loadingDelayRef.current);
-      loadingDelayRef.current = null;
-    }
-  }, []);
-
-  const scheduleLoadingIndicator = React.useCallback(() => {
-    clearLoadingDelay();
-    if (!imageCacheKey || loadedProductImageUris.has(imageCacheKey) || failedProductImageUris.has(imageCacheKey)) return;
-    loadingDelayRef.current = setTimeout(() => {
-      loadingDelayRef.current = null;
-      if (cacheCheckedRef.current && !loadedProductImageUris.has(imageCacheKey) && !failedProductImageUris.has(imageCacheKey)) {
-        setLoading(true);
-      }
-    }, 180);
-  }, [clearLoadingDelay, imageCacheKey]);
-
-  React.useEffect(() => {
-    const nextFailed = !!imageCacheKey && failedProductImageUris.has(imageCacheKey);
-    const nextLoaded = !!imageCacheKey && loadedProductImageUris.has(imageCacheKey);
-    let cancelled = false;
-    cacheCheckedRef.current = false;
-    clearLoadingDelay();
-    setLoading(false);
-    setFailed(nextFailed);
-    if (!imageCacheKey || nextLoaded || nextFailed) {
-      cacheCheckedRef.current = true;
-      return () => {
-        cancelled = true;
-        clearLoadingDelay();
-      };
-    }
-    hasCachedProductImage(imageCacheKey, imageUri)
-      .then((cached) => {
-        if (cancelled) return;
-        cacheCheckedRef.current = true;
-        if (cached) {
-          loadedProductImageUris.add(imageCacheKey);
-          setLoading(false);
-          return;
-        }
-        scheduleLoadingIndicator();
-      })
-      .catch(() => {
-        if (cancelled) return;
-        cacheCheckedRef.current = true;
-        scheduleLoadingIndicator();
-      });
-    return () => {
-      cancelled = true;
-      clearLoadingDelay();
-    };
-  }, [clearLoadingDelay, imageCacheKey, imageUri, scheduleLoadingIndicator]);
-
-  React.useEffect(() => {
-    if (!imageCacheKey || !loading || failed) return undefined;
-    const timeout = setTimeout(() => {
-      failedProductImageUris.add(imageCacheKey);
-      setFailed(true);
-      setLoading(false);
-    }, 12000);
-    return () => clearTimeout(timeout);
-  }, [failed, imageCacheKey, loading]);
-
-  const handleImageLoaded = React.useCallback(() => {
-    clearLoadingDelay();
-    if (imageCacheKey) {
-      loadedProductImageUris.add(imageCacheKey);
-      failedProductImageUris.delete(imageCacheKey);
-    }
-    cacheCheckedRef.current = true;
-    setFailed(false);
-    setLoading(false);
-  }, [clearLoadingDelay, imageCacheKey]);
-
-  const handleImageError = React.useCallback(() => {
-    clearLoadingDelay();
-    if (imageCacheKey) {
-      failedProductImageUris.add(imageCacheKey);
-      loadedProductImageUris.delete(imageCacheKey);
-    }
-    cacheCheckedRef.current = true;
-    setFailed(true);
-    setLoading(false);
-  }, [clearLoadingDelay, imageCacheKey]);
-
-  const content = (
-    <>
-      {imageSource && !failed ? (
-        <ExpoImage
-          source={imageSource}
-          style={styles.productImageObject}
-          contentFit="contain"
-          cachePolicy="memory-disk"
-          recyclingKey={recyclingKey}
-          onDisplay={handleImageLoaded}
-          onLoad={handleImageLoaded}
-          onLoadEnd={() => {
-            clearLoadingDelay();
-            setLoading(false);
-          }}
-          onError={handleImageError}
-        />
-      ) : (
-        <View style={styles.productImagePlaceholderFill}>
-          <MaterialCommunityIcons name="image-outline" size={iconSize} color={iconColor} />
-        </View>
-      )}
-      {imageSource && loading && !failed ? (
-        <View pointerEvents="none" style={styles.productImageLoadingOverlay}>
-          <ActivityIndicator size={iconSize >= 40 ? 22 : 16} color="#2563EB" />
-        </View>
-      ) : null}
-    </>
-  );
-
-  if (!onPress || !imageSource) {
-    return <View style={[style, styles.productImageFrame]}>{content}</View>;
-  }
-
-  return (
-    <Pressable
-      accessibilityRole="imagebutton"
-      accessibilityLabel="Открыть изображение товара"
-      onPress={(event) => {
-        event.stopPropagation?.();
-        onPress();
-      }}
-      style={({ pressed }) => [style, styles.productImageFrame, pressed && styles.productImagePressed]}
-    >
-      {content}
-    </Pressable>
-  );
-}
-
-function CompactSearchbar({
-  inputRef,
-  style,
-  inputStyle,
-  value,
-  onChangeText,
-  placeholder,
-  onFocus,
-  onBlur,
-  inputComponent,
-  autoFocus,
-  editable = true,
-  loading = false,
-  debounceMs = 260,
-  trailingAction,
-}: {
-  inputRef?: React.Ref<any>;
-  style: any;
-  inputStyle: any;
-  value: string;
-  onChangeText: (value: string) => void;
-  placeholder: string;
-  onFocus?: () => void;
-  onBlur?: () => void;
-  inputComponent?: React.ComponentType<any>;
-  autoFocus?: boolean;
-  editable?: boolean;
-  loading?: boolean;
-  debounceMs?: number;
-  trailingAction?: React.ReactNode;
-}) {
-  const InputComponent = (inputComponent || TextInput) as any;
-  const innerInputRef = React.useRef<any>(null);
-  const focusedRef = React.useRef(false);
-  const commitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [inputText, setInputText] = React.useState(value);
-
-  const setInputRef = React.useCallback((node: any) => {
-    innerInputRef.current = node;
-    assignComposedRef(inputRef, node);
-  }, [inputRef]);
-
-  const clearCommitTimer = React.useCallback(() => {
-    if (!commitTimerRef.current) return;
-    clearTimeout(commitTimerRef.current);
-    commitTimerRef.current = null;
-  }, []);
-
-  React.useEffect(() => {
-    if (value === inputText) return;
-    if (!focusedRef.current || value === '') setInputText(value);
-  }, [inputText, value]);
-
-  React.useEffect(() => () => clearCommitTimer(), [clearCommitTimer]);
-
-  const commitText = React.useCallback((next: string, immediate = false) => {
-    clearCommitTimer();
-    if (immediate || debounceMs <= 0) {
-      onChangeText(next);
-      return;
-    }
-    commitTimerRef.current = setTimeout(() => {
-      commitTimerRef.current = null;
-      onChangeText(next);
-    }, debounceMs);
-  }, [clearCommitTimer, debounceMs, onChangeText]);
-
-  const handleChangeText = React.useCallback((next: string) => {
-    // Android IMEs own composing text. Keep the visible value in sync immediately,
-    // and debounce only the expensive search request.
-    setInputText(next);
-    commitText(next);
-  }, [commitText]);
-
-  const clearSearch = React.useCallback(() => {
-    setInputText('');
-    commitText('', true);
-  }, [commitText]);
-
-  const handleFocus = React.useCallback(() => {
-    focusedRef.current = true;
-    onFocus?.();
-  }, [onFocus]);
-
-  const handleBlur = React.useCallback(() => {
-    focusedRef.current = false;
-    commitText(inputText, true);
-    onBlur?.();
-  }, [commitText, inputText, onBlur]);
-
-  return (
-    <View style={[styles.compactSearchShell, style]}>
-      <MaterialCommunityIcons name="magnify" size={18} color="#475569" />
-      <InputComponent
-        ref={setInputRef}
-        style={[styles.compactSearchInputBase, inputStyle]}
-        value={inputText}
-        onChangeText={handleChangeText}
-        onSubmitEditing={() => commitText(inputText, true)}
-        placeholder={placeholder}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        placeholderTextColor="#64748B"
-        {...SEARCH_TEXT_INPUT_PROPS}
-        autoFocus={autoFocus}
-        editable={editable}
-      />
-      {loading ? (
-        <View style={styles.compactSearchLoading}>
-          <ActivityIndicator size={14} color="#2563EB" />
-        </View>
-      ) : null}
-      {editable && inputText ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Очистить поиск"
-          hitSlop={4}
-          onPress={clearSearch}
-          style={({ pressed }) => [styles.compactSearchClear, pressed && styles.flatPressed]}
-        >
-          <MaterialCommunityIcons name="close" size={16} color="#475569" />
-        </Pressable>
-      ) : null}
-      {trailingAction ? <View style={styles.compactSearchTrailing}>{trailingAction}</View> : null}
-    </View>
+    <View testID="selling-price-skeleton" accessible accessibilityRole="progressbar" accessibilityLabel="Загрузка цены" accessibilityState={{ busy: true }}
+      style={[styles.documentSkeletonLine, { width: 58, flexShrink: 1, backgroundColor: colors.line }]} />
   );
 }
 
@@ -5976,7 +5229,7 @@ export function ProductLineEditorSheet({
   workspace,
   allowZeroQuantity = false,
   metadataLoading = false,
-  pendingLineInput,
+  pendingLineInput: pendingLineInputRef,
   onClose,
   onOpenImages,
 }: {
@@ -5992,12 +5245,13 @@ export function ProductLineEditorSheet({
   onClose: () => void;
   onOpenImages: (item: any) => void;
 }) {
-  const { width, height } = useWindowDimensions();
-  const lastItemRef = React.useRef(item);
-  const lastRowNumberRef = React.useRef(rowNumber);
-  if (item) lastItemRef.current = item;
-  if (rowNumber > 0) lastRowNumberRef.current = rowNumber;
-  const displayedItem = item || lastItemRef.current;
+  const colors = useAppSurfaceTheme();
+  const { height } = useWindowDimensions();
+  const bottomSheetStyles = React.useMemo(() => ({
+    ...styles,
+    pickerBottomSheetNativeBackground: [styles.pickerBottomSheetNativeBackground, { backgroundColor: colors.background }],
+  }), [colors.background, styles]);
+  const displayedItem = item;
   const [scrollOffset, setScrollOffset] = React.useState(0);
   const [priceInputValue, setPriceInputValue] = React.useState('');
   const [priceFocused, setPriceFocused] = React.useState(false);
@@ -6018,7 +5272,7 @@ export function ProductLineEditorSheet({
   const priceCommitTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPricePatchRef = React.useRef<{ key: string; patch: Record<string, unknown> } | null>(null);
   const setItemPatchRef = React.useRef(workspace.setItemPatch);
-  setItemPatchRef.current = workspace.setItemPatch;
+  React.useLayoutEffect(() => { setItemPatchRef.current = workspace.setItemPatch; }, [workspace.setItemPatch]);
 
   const commitQuantity = React.useCallback(() => {
     if (quantityCommitTimerRef.current) {
@@ -6028,19 +5282,21 @@ export function ProductLineEditorSheet({
     const targetKey = quantityItemKeyRef.current;
     const nextValue = quantityValueRef.current;
     if (!targetKey || nextValue === quantitySourceValueRef.current) return;
-    setItemPatchRef.current(targetKey, { quantity: nextValue });
+    const price = pendingPricePatchRef.current;
+    if (price && price.key === targetKey) {
+      if (priceCommitTimerRef.current) clearTimeout(priceCommitTimerRef.current);
+      priceCommitTimerRef.current = null;
+      pendingPricePatchRef.current = null;
+      setItemPatchRef.current(targetKey, { ...price.patch, quantity: nextValue });
+    } else {
+      setItemPatchRef.current(targetKey, { quantity: nextValue });
+    }
   }, []);
 
   const scheduleQuantityCommit = React.useCallback(() => {
     if (quantityCommitTimerRef.current) clearTimeout(quantityCommitTimerRef.current);
-    quantityCommitTimerRef.current = setTimeout(() => {
-      quantityCommitTimerRef.current = null;
-      const targetKey = quantityItemKeyRef.current;
-      const nextValue = quantityValueRef.current;
-      if (!targetKey || nextValue === quantitySourceValueRef.current) return;
-      setItemPatchRef.current(targetKey, { quantity: nextValue });
-    }, 180);
-  }, []);
+    quantityCommitTimerRef.current = setTimeout(commitQuantity, 180);
+  }, [commitQuantity]);
 
   const updateQuantityLocally = React.useCallback((nextValue: string) => {
     quantityValueRef.current = nextValue;
@@ -6054,30 +5310,25 @@ export function ProductLineEditorSheet({
       priceCommitTimerRef.current = null;
     }
     const pending = pendingPricePatchRef.current;
+    pendingPricePatchRef.current = null;
     if (pending?.key) setItemPatchRef.current(pending.key, pending.patch);
-    if (pendingPricePatchRef.current === pending) pendingPricePatchRef.current = null;
   }, []);
 
   const schedulePriceCommit = React.useCallback((key: string, patch: Record<string, unknown>) => {
     pendingPricePatchRef.current = { key, patch };
     if (priceCommitTimerRef.current) clearTimeout(priceCommitTimerRef.current);
     priceCommitTimerRef.current = setTimeout(() => {
-      commitPrice();
+      priceCommitTimerRef.current = null;
+      const pending = pendingPricePatchRef.current;
+      pendingPricePatchRef.current = null;
+      if (pending?.key) setItemPatchRef.current(pending.key, pending.patch);
     }, 180);
-  }, [commitPrice]);
-
-  // System navigation can close this editor without pressing a sheet button.
-  React.useLayoutEffect(() => {
-    if (!visible) {
-      commitQuantity();
-      commitPrice();
-    }
-  }, [visible, commitQuantity, commitPrice]);
+  }, []);
 
   // Read at error-boundary cleanup, before the debounced quantity/price can
   // reach workspace state. Ordinary typing still only renders this sheet.
   React.useLayoutEffect(() => {
-    pendingLineInput.current = draft => {
+    pendingLineInputRef.current = draft => {
       if (!visible || !item || workspace.readOnly || workspace.mutationLocked) return draft;
       const price = pendingPricePatchRef.current;
       const patch: Partial<DraftItem> = price && price.key === item.key ? {...price.patch} : {};
@@ -6088,46 +5339,19 @@ export function ProductLineEditorSheet({
     };
   });
 
-  const previousDisplayedItemKeyRef = React.useRef(displayedItemKey);
-  const visibleRef = React.useRef(false);
   React.useEffect(() => {
-    if (visible && !visibleRef.current) {
-      setScrollOffset(0);
-      previousDisplayedItemKeyRef.current = displayedItemKey;
-      setPriceFocused(false);
-      setPriceInputValue(currentDisplayedPrice);
-      quantityItemKeyRef.current = displayedItemKey;
-      quantitySourceValueRef.current = sourceQuantityValue;
-      quantityValueRef.current = sourceQuantityValue;
-      setQuantityInputValue(sourceQuantityValue);
-    }
-    visibleRef.current = visible;
-  }, [currentDisplayedPrice, displayedItemKey, sourceQuantityValue, visible]);
-  React.useEffect(() => {
-    if (quantityItemKeyRef.current !== displayedItemKey) {
-      commitQuantity();
-      commitPrice();
-      quantityItemKeyRef.current = displayedItemKey;
-      quantitySourceValueRef.current = sourceQuantityValue;
-      quantityValueRef.current = sourceQuantityValue;
-      setQuantityInputValue(sourceQuantityValue);
-      return;
-    }
     if (!quantityCommitTimerRef.current && quantityValueRef.current !== sourceQuantityValue) {
       quantityValueRef.current = sourceQuantityValue;
       setQuantityInputValue(sourceQuantityValue);
     }
     quantitySourceValueRef.current = sourceQuantityValue;
-  }, [commitPrice, commitQuantity, displayedItemKey, sourceQuantityValue]);
+  }, [sourceQuantityValue]);
   React.useEffect(() => () => {
     commitQuantity();
     commitPrice();
   }, [commitPrice, commitQuantity]);
   React.useEffect(() => {
-    if (!visible) {
-      setKeyboardVisible(false);
-      return undefined;
-    }
+    if (!visible) return undefined;
     const showSubscription = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
     const hideSubscription = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
     return () => {
@@ -6135,17 +5359,6 @@ export function ProductLineEditorSheet({
       hideSubscription.remove();
     };
   }, [visible]);
-  React.useEffect(() => {
-    if (!priceFocused) setPriceInputValue(currentDisplayedPrice);
-  }, [currentDisplayedPrice, priceFocused]);
-  React.useEffect(() => {
-    if (!visible) return;
-    if (previousDisplayedItemKeyRef.current === displayedItemKey) return;
-    previousDisplayedItemKeyRef.current = displayedItemKey;
-    setPriceFocused(false);
-    setPriceInputValue(currentDisplayedPrice);
-  }, [currentDisplayedPrice, displayedItemKey, visible]);
-
   if (!displayedItem) return null;
 
   const localManualPrice = priceFocused
@@ -6163,34 +5376,29 @@ export function ProductLineEditorSheet({
   const displayedPrice = currentDisplayedPrice;
   const showPriceSkeleton = !priceFocused && !hasManualPrice(displayedItem)
     && workspace.pendingItemPriceKeys?.has(displayedItem.key) === true;
-  const priceInputDisplayValue = priceFocused && previousDisplayedItemKeyRef.current === displayedItemKey
+  const priceInputDisplayValue = priceFocused
     ? priceInputValue
     : displayedPrice;
+  const currency = (displayedItem.currency || workspace.draft.currency || DEFAULT_ORDER_CURRENCY).toUpperCase();
   const lineTotalAmount = computeLineTotal(displayedItemWithLocalEdits, workspace.draft.generalDiscountPercent);
   const lineTotal = getEffectiveBasePrice(displayedItemWithLocalEdits) == null ? '—'
-    : formatMoney(lineTotalAmount, displayedItem.currency || workspace.draft.currency);
+    : formatMoney(lineTotalAmount, currency);
   const lineProfitAvailable = canComputeLineProfit(displayedItemWithLocalEdits);
   const lineProfitAmount = lineProfitAvailable
     ? computeLineProfit(displayedItemWithLocalEdits, workspace.draft.generalDiscountPercent, lineTotalAmount)
     : 0;
-  const lineProfit = formatMoney(
-    lineProfitAmount,
-    displayedItem.currency || workspace.draft.currency
-  );
+  const lineProfit = formatMoney(lineProfitAmount, currency);
   const lineMarkupPercent = computeLineMarkupPercent(
     displayedItemWithLocalEdits,
     workspace.draft.generalDiscountPercent,
     lineTotalAmount
   );
-  const lineProfitLabel = lineMarkupPercent === null
-    ? lineProfit
-    : `${lineProfit} (${formatMarkupPercent(lineMarkupPercent)})`;
-  const lineProfitColor = lineProfitAmount < 0 ? '#DC2626' : '#16A34A';
+  const lineProfitFigure = lineProfitAvailable ? formatOrderProfitFigure(lineProfitAmount, currency, lineMarkupPercent) : null;
   const article = displayedItem.productArticle || displayedItem.productSku || displayedItem.productCode || '—';
   const stock = formatStockInlineLabel(displayedItem.stock, displayedItem.baseUnit) || '—';
   const receiptPrice = displayedItem.receiptPrice === null || displayedItem.receiptPrice === undefined
     ? '—'
-    : formatMoney(displayedItem.receiptPrice, displayedItem.currency || workspace.draft.currency);
+    : formatMoney(displayedItem.receiptPrice, currency);
   const basePackageOption = { guid: null as string | null, label: unitLabel(displayedItem.baseUnit) || 'шт' };
   const packageOptions = [
     basePackageOption,
@@ -6198,8 +5406,13 @@ export function ProductLineEditorSheet({
   ];
   const packageMetadataLoading = metadataLoading && !displayedItem.packagesLoaded;
   const selectedPackageGuid = displayedItem.packageGuid || null;
-  const halfControlWidth = Math.max(120, (width - 32) / 2);
   const contentNeedsScroll = scrollViewportHeight > 0 && scrollContentHeight > scrollViewportHeight + 2;
+  const panelFill = { backgroundColor: colors.panel };
+  const selectedFill = { backgroundColor: colors.soft };
+  const textColor = { color: colors.text };
+  const labelColor = { color: colors.muted };
+  const controlColor = readOnly ? colors.muted : colors.accentText;
+  const invalidSurface = { borderColor: colors.danger, backgroundColor: withColorOpacity(colors.danger, 0.08) };
   const bottomReserve = keyboardVisible ? 0 : 8;
   const measuredContentHeight = headerHeight && scrollContentHeight && footerHeight
     ? headerHeight + scrollContentHeight + footerHeight + bottomReserve
@@ -6211,97 +5424,104 @@ export function ProductLineEditorSheet({
 
   return (
     <PickerBottomSheet
-      styles={styles}
+      screenSessionKey={displayedItemKey}
+      styles={bottomSheetStyles}
       visible={visible}
       topOffset={topOffset}
       title="Позиция"
-      screenSessionKey={displayedItemKey}
       onClose={() => {
         commitQuantity();
         commitPrice();
         onClose();
       }}
       showHeader={false}
-      sheetStyle={styles.productEditorSheet}
+      sheetStyle={[styles.productEditorSheet, { backgroundColor: colors.background }]}
       overlayHandle
       preferredHeight={preferredSheetHeight}
       minHeight={0}
       fastDismiss
       headerContent={(closeSheet) => (
-        <View style={styles.productEditorHeaderBlock} onLayout={(event) => setHeaderHeight(Math.ceil(event.nativeEvent.layout.height))}>
+        <View style={[styles.productEditorHeaderBlock, { borderBottomColor: colors.line }]} onLayout={(event) => setHeaderHeight(Math.ceil(event.nativeEvent.layout.height))}>
+          <View style={styles.productEditorTitleRow}>
+            <Text accessibilityRole="header" style={[styles.productEditorTitle, textColor]} numberOfLines={2}>{displayedItem.productName}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Закрыть позицию" onPress={closeSheet} hitSlop={4}
+              style={({ pressed }) => [styles.productEditorCloseButton, panelFill, pressed && styles.flatPressed]}>
+              <MaterialCommunityIcons name="close" size={22} color={colors.text} />
+            </Pressable>
+          </View>
           <View style={styles.productEditorMediaRow}>
-            <View style={styles.productEditorImageWrap}>
-              <ProductThumb item={displayedItem} style={styles.productEditorImage} iconSize={40} onPress={() => onOpenImages(displayedItem)} />
-              <View style={styles.productPreviewIndexBadge}>
-                <Text style={styles.productPreviewIndex}>{lastRowNumberRef.current}</Text>
-              </View>
+            <View style={[styles.productEditorImageWrap, panelFill]}>
+              <ProductThumb item={displayedItem} style={[styles.productEditorImage, panelFill]} iconSize={29} iconColor={colors.muted} onPress={uri => onOpenImages(productWithCachedPhoto(displayedItem, uri))} />
+              {rowNumber > 0 ? <View style={[styles.productEditorIndexBadge, { backgroundColor: colors.background }]}>
+                <Text style={[styles.productEditorIndexText, { color: colors.accentText }]}>{rowNumber}</Text>
+              </View> : null}
             </View>
             <View style={styles.productEditorInfo}>
               <View style={styles.productEditorInfoRow}>
-                <Text style={styles.productEditorInfoLabel}>Артикул</Text>
-                <Text style={styles.productEditorInfoValue} numberOfLines={1}>{article}</Text>
+                <Text style={[styles.productEditorInfoLabel, labelColor]}>Артикул</Text>
+                <Text style={[styles.productEditorInfoValue, textColor]} numberOfLines={1}>{article}</Text>
               </View>
               <View style={styles.productEditorInfoRow}>
-                <Text style={styles.productEditorInfoLabel}>Остаток</Text>
-                <Text style={styles.productEditorInfoValue} numberOfLines={1}>{stock}</Text>
+                <Text style={[styles.productEditorInfoLabel, labelColor]}>Остаток</Text>
+                <Text style={[styles.productEditorInfoValue, textColor]} numberOfLines={1}>{stock}</Text>
               </View>
               <View style={styles.productEditorInfoRow}>
-                <Text style={styles.productEditorInfoLabel}>Себестоимость</Text>
-                <Text style={styles.productEditorInfoValue} numberOfLines={1}>{receiptPrice}</Text>
+                <Text style={[styles.productEditorInfoLabel, labelColor]}>Себестоимость</Text>
+                <Text style={[styles.productEditorInfoValue, textColor]} numberOfLines={1}>{receiptPrice}</Text>
               </View>
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Закрыть" onPress={closeSheet} style={({ pressed }) => [styles.productEditorCloseButton, pressed && styles.flatPressed]}>
-              <MaterialCommunityIcons name="close" size={22} color="#475569" />
-            </Pressable>
           </View>
-          <Text style={styles.productEditorTitle} numberOfLines={2}>{displayedItem.productName}</Text>
         </View>
       )}
       contentScrollOffset={scrollOffset}
       enableContentDrag
     >
-      <View
-        style={styles.productEditorContent}
-        onLayout={(event: LayoutChangeEvent) => {
-          const nextHeight = Math.ceil(event.nativeEvent.layout.height);
-          setScrollViewportHeight(nextHeight);
-          setScrollContentHeight(nextHeight);
-        }}
+      <SheetScrollView
+        style={styles.productEditorScroll}
+        contentContainerStyle={styles.productEditorContent}
+        onLayout={(event: LayoutChangeEvent) => setScrollViewportHeight(Math.ceil(event.nativeEvent.layout.height))}
+        onContentSizeChange={(_width: number, contentHeight: number) => setScrollContentHeight(Math.ceil(contentHeight))}
+        onScroll={Platform.OS === 'web' ? (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+          const nextOffset = event.nativeEvent.contentOffset.y;
+          setScrollOffset(previous => (previous <= 1) === (nextOffset <= 1) ? previous : nextOffset);
+        } : undefined}
+        scrollEnabled={contentNeedsScroll}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
         <View style={styles.productEditorFieldsRow}>
-          <View style={[styles.productEditorAdaptiveField, { width: halfControlWidth }]}>
-            <Text style={[styles.productEditorLabel, readOnly && styles.productEditorLabelReadOnly]}>Упаковка</Text>
+          <View style={styles.productEditorAdaptiveField}>
+            <Text style={[styles.productEditorLabel, labelColor]}>Упаковка</Text>
             {packageMetadataLoading ? (
-              <View style={[styles.productEditorPackageReadonly, readOnly && styles.productEditorReadOnlySoftSurface]}>
-                <ActivityIndicator size={16} color="#2563EB" />
-                <Text style={[styles.productEditorPackageReadonlyText, readOnly && styles.productEditorReadOnlyMutedText]} numberOfLines={1}>Загружаю упаковки</Text>
+              <View style={[styles.productEditorPackageReadonly, panelFill]} accessible accessibilityLabel="Загрузка упаковок" accessibilityState={{ busy: true }}>
+                <ActivityIndicator size={16} color={colors.accentText} />
               </View>
             ) : packageOptions.length === 1 ? (
-              <View style={[styles.productEditorPackageReadonly, readOnly && styles.productEditorReadOnlySoftSurface]}>
-                <Text style={[styles.productEditorPackageReadonlyText, readOnly && styles.productEditorReadOnlyMutedText]} numberOfLines={1}>{packageOptions[0].label}</Text>
+              <View style={[styles.productEditorPackageReadonly, panelFill]}>
+                <Text style={[styles.productEditorPackageText, textColor]} numberOfLines={1}>{packageOptions[0].label}</Text>
               </View>
             ) : (
-              <View style={[styles.productEditorPackageRow, readOnly && styles.productEditorReadOnlySurface]}>
+              <View style={[styles.productEditorPackageRow, panelFill]}>
                 {packageOptions.map((option) => {
                   const selected = selectedPackageGuid === option.guid;
                   return (
                     <Pressable
                       key={option.guid || '__base__'}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Упаковка: ${option.label}`}
+                      accessibilityState={{ selected, disabled: readOnly }}
                       disabled={readOnly}
                       onPress={() => workspace.setItemPackage(displayedItem.key, option.guid)}
                       style={({ pressed }) => [
                         styles.productEditorPackageButton,
-                        selected && styles.productEditorPackageButtonActive,
-                        readOnly && styles.productEditorReadOnlyButton,
-                        selected && readOnly && styles.productEditorReadOnlyButtonActive,
+                        selected && selectedFill,
                         pressed && !readOnly && styles.flatPressed,
                       ]}
                     >
                       <Text
                         style={[
                           styles.productEditorPackageText,
-                          selected && styles.productEditorPackageTextActive,
-                          readOnly && styles.productEditorReadOnlyText,
+                          { color: selected ? colors.accentText : colors.muted },
                         ]}
                         numberOfLines={1}
                       >
@@ -6313,14 +5533,15 @@ export function ProductLineEditorSheet({
               </View>
             )}
           </View>
-          <View style={[styles.productEditorAdaptiveField, { width: halfControlWidth }]}>
-            <Text style={[styles.productEditorLabel, readOnly && styles.productEditorLabelReadOnly]}>Цена за единицу</Text>
-            <View style={[styles.productEditorPriceBox, !priceValid && styles.productEditorPriceBoxInvalid, readOnly && styles.productEditorReadOnlySurface]}>
+          <View style={styles.productEditorAdaptiveField}>
+            <Text style={[styles.productEditorLabel, labelColor]}>Цена за единицу</Text>
+            <View style={[styles.productEditorPriceBox, panelFill, priceFocused && { borderColor: colors.accentText }, !priceValid && invalidSurface]}>
               <SheetTextInput
                 ref={priceInputRef}
+                accessibilityLabel="Цена за единицу"
                 value={showPriceSkeleton ? '' : priceInputDisplayValue}
                 placeholder={showPriceSkeleton ? '' : readOnly ? '—' : 'Введите цену'}
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.muted}
                 keyboardType="decimal-pad"
                 selectTextOnFocus
                 onFocus={() => {
@@ -6343,12 +5564,12 @@ export function ProductLineEditorSheet({
                     priceTypeName: manualPrice.trim() ? 'Произвольный' : workspace.draft.priceTypeName ?? null,
                   });
                 }}
-                style={[styles.productEditorPriceInput, styles.productEditorPriceInputContent, readOnly && styles.productEditorReadOnlyInputText]}
+                style={[styles.productEditorPriceInput, textColor]}
               />
               {showPriceSkeleton ? <View pointerEvents="none" style={styles.productEditorPriceSkeleton}>
                 <SellingPriceSkeleton />
               </View> : null}
-              <Text style={[styles.productEditorCurrency, readOnly && styles.productEditorReadOnlyMutedText]}>₽</Text>
+              <Text style={[styles.productEditorCurrency, labelColor]}>{currency === 'RUB' ? '₽' : currency}</Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Вернуть цену из прайса документа"
@@ -6363,403 +5584,50 @@ export function ProductLineEditorSheet({
                   workspace.resetItemPriceType(displayedItem.key);
                 }}
                 hitSlop={6}
-                style={({ pressed }) => [styles.productEditorPriceReset, readOnly && styles.productEditorReadOnlyIconButton, pressed && !readOnly && styles.flatPressed]}
+                style={({ pressed }) => [styles.productEditorPriceReset, pressed && !readOnly && styles.flatPressed]}
               >
-                <MaterialCommunityIcons name="refresh" size={18} color={readOnly ? 'rgba(37, 99, 235, 0.42)' : '#2563EB'} />
+                <MaterialCommunityIcons name="refresh" size={18} color={controlColor} />
               </Pressable>
             </View>
           </View>
         </View>
+      </SheetScrollView>
 
-      </View>
-
-      <View style={styles.productEditorFooter} onLayout={(event) => setFooterHeight(Math.ceil(event.nativeEvent.layout.height))}>
+      <View style={[styles.productEditorFooter, { borderTopColor: colors.line }]} onLayout={(event) => setFooterHeight(Math.ceil(event.nativeEvent.layout.height))}>
         <View style={styles.productEditorFooterTotalWrap}>
-          <Text style={styles.productEditorFooterTotalLabel}>Сумма позиции</Text>
+          <Text style={[styles.productEditorLabel, labelColor]}>Сумма позиции</Text>
           <View style={styles.productEditorFooterTotalRow}>
-            <Text style={styles.productEditorFooterTotal}>{lineTotal}</Text>
-            {lineProfitAvailable ? (
-              <View style={styles.productEditorFooterProfitRow}>
-                <MaterialCommunityIcons name={lineProfitAmount < 0 ? 'trending-down' : 'trending-up'} size={13} color={lineProfitColor} />
-                <Text
-                  style={[styles.productEditorFooterProfit, { color: lineProfitColor }]}
-                  accessibilityLabel={`Прибыль ${lineProfit}${lineMarkupPercent === null ? '' : `, наценка ${formatMarkupPercent(lineMarkupPercent)}`}`}
-                  numberOfLines={1}
-                >{lineProfitLabel}</Text>
-              </View>
-            ) : null}
+            {showPriceSkeleton && lineTotal === '—'
+              ? <LineMetricSkeleton id="order-editor-total-skeleton" width={68} height={23} />
+              : <Text style={[styles.productEditorFooterTotal, textColor]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{lineTotal}</Text>}
+            {lineProfitFigure ? <OrderProfitBadge figure={lineProfitFigure} style={styles.productEditorFooterProfitBadge}
+              accessibilityLabel={`Прибыль ${lineProfit}${lineProfitFigure.markupText ? `, наценка ${lineProfitFigure.markupText}` : ''}`} />
+              : showPriceSkeleton || workspace.pendingItemMetadataKeys?.has(displayedItem.key)
+                ? <LineMetricSkeleton id="order-editor-profit-skeleton" width={84} /> : null}
           </View>
         </View>
-        <View style={[styles.productEditorFooterQuantity, { width: halfControlWidth }]}>
-          <Text style={[styles.productEditorLabel, readOnly && styles.productEditorLabelReadOnly]}>Количество</Text>
-          <View style={[styles.productEditorQtyStepper, !qtyValid && styles.invalidInputOutline, readOnly && styles.productEditorReadOnlySurface]}>
-            <Pressable disabled={readOnly} onPress={() => updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, -1))} style={({ pressed }) => [styles.productEditorQtyButton, readOnly && styles.productEditorReadOnlyStepButton, pressed && !readOnly && styles.flatPressed]}>
-              <MaterialCommunityIcons name="minus" size={21} color={readOnly ? 'rgba(37, 99, 235, 0.42)' : '#2563EB'} />
+        <View style={styles.productEditorAdaptiveField}>
+          <Text style={[styles.productEditorLabel, labelColor]}>Количество</Text>
+          <View style={[styles.productEditorQtyStepper, panelFill, !qtyValid && invalidSurface]}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Уменьшить количество" disabled={readOnly} onPress={() => updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, -1))} style={({ pressed }) => [styles.productEditorQtyButton, pressed && !readOnly && styles.flatPressed]}>
+              <MaterialCommunityIcons name="minus" size={20} color={controlColor} />
             </Pressable>
             <SheetTextInput
+              accessibilityLabel="Количество"
               value={quantityInputValue}
               keyboardType="decimal-pad"
               selectTextOnFocus
               editable={!readOnly}
               onChangeText={(value: string) => updateQuantityLocally(normalizeQuantityInput(displayedItemWithLocalEdits, value))}
-              onBlur={commitQuantity}
-              style={[styles.productEditorQtyInput, styles.productEditorQtyInputContent, readOnly && styles.productEditorReadOnlyInputSurface, readOnly && styles.productEditorReadOnlyInputText]}
+              style={[styles.productEditorQtyInput, textColor]}
             />
-            <Pressable disabled={readOnly} onPress={() => updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, 1))} style={({ pressed }) => [styles.productEditorQtyButton, readOnly && styles.productEditorReadOnlyStepButton, pressed && !readOnly && styles.flatPressed]}>
-              <MaterialCommunityIcons name="plus" size={22} color={readOnly ? 'rgba(37, 99, 235, 0.42)' : '#2563EB'} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Увеличить количество" disabled={readOnly} onPress={() => updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, 1))} style={({ pressed }) => [styles.productEditorQtyButton, pressed && !readOnly && styles.flatPressed]}>
+              <MaterialCommunityIcons name="plus" size={21} color={controlColor} />
             </Pressable>
           </View>
         </View>
       </View>
     </PickerBottomSheet>
-  );
-}
-
-function orderStatusTone(status: string) {
-  if (status === 'DEBT') return styles.orderStatusDanger;
-  if (status === 'CANCELLED' || status === 'REJECTED') return styles.orderStatusDanger;
-  if (status === 'SENT' || status === 'SENT_TO_1C' || status === 'POSTED' || status === 'COMPLETED' || status === 'CLOSED' || status === 'CONFIRMED') return styles.orderStatusSuccess;
-  if (
-    status === 'QUEUED' ||
-    status === 'AWAITING_APPROVAL' ||
-    status === 'AWAITING_ADVANCE_BEFORE_SUPPLY' ||
-    status === 'READY_FOR_SUPPLY' ||
-    status === 'AWAITING_PREPAYMENT_BEFORE_SHIPMENT' ||
-    status === 'AWAITING_SUPPLY' ||
-    status === 'READY_FOR_SHIPMENT' ||
-    status === 'SHIPPING_IN_PROGRESS' ||
-    status === 'AWAITING_PAYMENT_AFTER_SHIPMENT' ||
-    status === 'READY_TO_CLOSE' ||
-    status === 'TO_SUPPLY' ||
-    status === 'TO_SHIP' ||
-    status === 'IN_RESERVE' ||
-    status === 'TO_FULFILLMENT'
-  ) return styles.orderStatusInfo;
-  return styles.orderStatusNeutral;
-}
-
-function orderStatusIcon(status: string) {
-  if (status === 'DEBT') return { name: 'cash-remove', color: '#B91C1C' };
-  if (status === 'CANCELLED') return { name: 'close-circle', color: '#B91C1C' };
-  if (status === 'REJECTED') return { name: 'alert-circle-outline', color: '#B91C1C' };
-  if (status === 'QUEUED') return { name: 'clock-outline', color: '#1D4ED8' };
-  if (status === 'AWAITING_APPROVAL') return { name: 'file-clock-outline', color: '#1D4ED8' };
-  if (status === 'AWAITING_ADVANCE_BEFORE_SUPPLY') return { name: 'cash-clock', color: '#1D4ED8' };
-  if (status === 'READY_FOR_SUPPLY') return { name: 'package-variant-closed-check', color: '#1D4ED8' };
-  if (status === 'AWAITING_PREPAYMENT_BEFORE_SHIPMENT') return { name: 'cash-clock', color: '#1D4ED8' };
-  if (status === 'AWAITING_SUPPLY') return { name: 'package-variant', color: '#1D4ED8' };
-  if (status === 'READY_FOR_SHIPMENT') return { name: 'truck-check-outline', color: '#1D4ED8' };
-  if (status === 'SHIPPING_IN_PROGRESS') return { name: 'truck-fast-outline', color: '#1D4ED8' };
-  if (status === 'AWAITING_PAYMENT_AFTER_SHIPMENT') return { name: 'cash-clock', color: '#1D4ED8' };
-  if (status === 'READY_TO_CLOSE') return { name: 'check-decagram-outline', color: '#1D4ED8' };
-  if (status === 'TO_SUPPLY') return { name: 'package-variant-closed', color: '#1D4ED8' };
-  if (status === 'TO_SHIP') return { name: 'truck-outline', color: '#1D4ED8' };
-  if (status === 'IN_RESERVE') return { name: 'lock-outline', color: '#1D4ED8' };
-  if (status === 'TO_FULFILLMENT') return { name: 'clipboard-check-outline', color: '#1D4ED8' };
-  if (status === 'NOT_CONFIRMED') return { name: 'file-alert-outline', color: '#334155' };
-  if (status === 'CLOSED') return { name: 'lock-check-outline', color: '#166534' };
-  if (status === 'SENT' || status === 'SENT_TO_1C') return { name: 'cloud-upload-outline', color: '#166534' };
-  if (status === 'POSTED' || status === 'COMPLETED' || status === 'CONFIRMED') return { name: 'check-circle', color: '#166534' };
-  return { name: 'file-document-edit-outline', color: '#334155' };
-}
-
-function orderHasVisibleProblem(order: ClientOrder) {
-  return Boolean(
-    (order.shipmentProhibited && !order.isPostedIn1c) ||
-      order.lastExportError ||
-      order.last1cError ||
-      order.syncState === 'ERROR' ||
-      order.syncState === 'CONFLICT' ||
-      order.status === 'REJECTED'
-  );
-}
-
-function countActiveOrderFilters(filters: any) {
-  return [
-    Array.isArray(filters.statuses) && filters.statuses.length ? 'statuses' : '',
-    filters.counterpartyGuid,
-    filters.amountMin,
-    filters.amountMax,
-    filters.deliveryDateFrom,
-    filters.deliveryDateTo,
-    filters.updatedFrom,
-    filters.updatedTo,
-    filters.itemsMin,
-    filters.itemsMax,
-    filters.syncState,
-    filters.organizationGuid,
-    filters.warehouseGuid,
-    filters.priceTypeGuid,
-    filters.hasNumber1c,
-    filters.onlyProblems ? 'onlyProblems' : '',
-  ].filter(Boolean).length;
-}
-
-function filterStatusIcon(status: string) {
-  if (!status) return { name: 'filter-variant', color: '#2563EB' };
-  return orderStatusIcon(status);
-}
-
-type FilterSelectOption = { value: string; label: string; icon?: string; color?: string };
-
-function FilterFieldFrame({
-  styles,
-  icon,
-  children,
-  right,
-  onPress,
-}: {
-  styles: any;
-  icon: string;
-  children: React.ReactNode;
-  right?: React.ReactNode;
-  onPress?: () => void;
-}) {
-  const content = (
-    <>
-      <View style={styles.filtersFieldIconSlot}>
-        <MaterialCommunityIcons name={icon as any} size={18} color="#475569" />
-      </View>
-      <View style={styles.filtersFieldContent}>{children}</View>
-      {right ? <View style={styles.filtersFieldRightSlot}>{right}</View> : null}
-    </>
-  );
-  if (onPress) {
-    return <Pressable onPress={onPress} style={styles.filtersUnifiedField}>{content}</Pressable>;
-  }
-  return <View style={styles.filtersUnifiedField}>{content}</View>;
-}
-
-function FilterSelectField({
-  styles,
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  styles: any;
-  label: string;
-  value: string;
-  options: FilterSelectOption[];
-  onChange: (value: string) => void;
-}) {
-  const [open, setOpen] = React.useState(false);
-  const selected = options.find((item) => item.value === value) || options[0];
-  const filled = !!value;
-  return (
-    <View>
-      <Text style={styles.filtersFieldLabel}>{label}</Text>
-      <FilterFieldFrame
-        styles={styles}
-        icon={selected.icon || 'filter-variant'}
-        onPress={() => setOpen((prev) => !prev)}
-        right={filled ? (
-          <Pressable
-            onPress={(event) => {
-              event.stopPropagation();
-              onChange('');
-              setOpen(false);
-            }}
-            hitSlop={8}
-            style={styles.filtersInlineClear}
-          >
-            <MaterialCommunityIcons name="close" size={18} color="#475569" />
-          </Pressable>
-        ) : (
-          <MaterialCommunityIcons name={open ? 'chevron-up' : 'chevron-down'} size={18} color="#64748B" />
-        )}
-      >
-        <Text style={styles.filtersSelectText} numberOfLines={1}>{selected.label}</Text>
-      </FilterFieldFrame>
-      {open ? (
-        <Surface mode="flat" style={styles.filtersSelectMenu}>
-          {options.map((item) => {
-            const optionSelected = item.value === value;
-            return (
-              <Pressable
-                key={item.value || 'all'}
-                onPress={() => {
-                  onChange(item.value);
-                  setOpen(false);
-                }}
-                style={[styles.filtersSelectOption, optionSelected && styles.filtersSelectOptionSelected]}
-              >
-                <MaterialCommunityIcons name={(item.icon || 'filter-variant') as any} size={16} color={item.color || '#64748B'} />
-                <Text style={[styles.filtersSelectOptionText, optionSelected && styles.filtersSelectOptionTextSelected]} numberOfLines={1}>
-                  {item.label}
-                </Text>
-                {optionSelected ? <MaterialCommunityIcons name="check" size={16} color="#2563EB" /> : null}
-              </Pressable>
-            );
-          })}
-        </Surface>
-      ) : null}
-    </View>
-  );
-}
-
-function FilterLookupField<T extends { guid: string; name: string }>({
-  styles,
-  label,
-  icon,
-  selected,
-  placeholder,
-  search,
-  onChange,
-  onInputFocus,
-  onFieldLayout,
-}: {
-  styles: any;
-  label: string;
-  icon: string;
-  selected: T | null;
-  placeholder: string;
-  search: (args: { search: string; limit: number; offset: number }) => Promise<{ items: T[] }>;
-  onChange: (value: T | null) => void;
-  onInputFocus?: (inputRef: FilterKeyboardInputRef) => void;
-  onFieldLayout?: (event: LayoutChangeEvent) => void;
-}) {
-  const inputRef = React.useRef<any>(null);
-  const [queryText, setQueryText] = React.useState(selected?.name || '');
-  const [items, setItems] = React.useState<T[]>([]);
-  const [loading, setLoading] = React.useState(false);
-
-  React.useEffect(() => {
-    setQueryText(selected?.name || '');
-  }, [selected?.guid, selected?.name]);
-
-  React.useEffect(() => {
-    const normalized = queryText.trim();
-    if (!normalized || normalized === (selected?.name || '')) {
-      setItems([]);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      if (!cancelled) setLoading(true);
-    }, 180);
-    const requestTimer = setTimeout(() => {
-      void search({ search: normalized, limit: 8, offset: 0 })
-        .then((result) => {
-          if (!cancelled) setItems(Array.isArray(result.items) ? result.items : []);
-        })
-        .catch(() => {
-          if (!cancelled) setItems([]);
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
-    }, 300);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      clearTimeout(requestTimer);
-      setLoading(false);
-    };
-  }, [queryText, search, selected?.name]);
-
-  return (
-    <View onLayout={onFieldLayout}>
-      <Text style={styles.filtersFieldLabel}>{label}</Text>
-      <FilterFieldFrame
-        styles={styles}
-        icon={icon}
-        right={
-          selected || queryText.trim()
-            ? (
-              <Pressable hitSlop={8} style={styles.filtersInlineClear} onPress={() => { setQueryText(''); setItems([]); onChange(null); }}>
-                <MaterialCommunityIcons name="close" size={18} color="#475569" />
-              </Pressable>
-            )
-            : loading
-              ? <ActivityIndicator size={14} color="#64748B" />
-              : undefined
-        }
-      >
-        <TextInput
-          ref={inputRef}
-          value={queryText}
-          onChangeText={(value: string) => {
-            setQueryText(value);
-            if (!value.trim()) onChange(null);
-          }}
-          placeholder={placeholder}
-          placeholderTextColor="#64748B"
-          style={styles.filtersInnerTextInputContent}
-          {...SEARCH_TEXT_INPUT_PROPS}
-          onFocus={() => onInputFocus?.(inputRef)}
-        />
-      </FilterFieldFrame>
-      {items.length ? (
-        <Surface mode="flat" style={styles.filtersSuggestions}>
-          {items.map((item) => (
-            <List.Item
-              key={item.guid}
-              title={item.name}
-              titleNumberOfLines={1}
-              titleStyle={styles.filtersSuggestionTitle}
-              onPress={() => {
-                setQueryText(item.name);
-                onChange(item);
-                setItems([]);
-              }}
-              style={styles.filtersSuggestionItem}
-            />
-          ))}
-        </Surface>
-      ) : null}
-    </View>
-  );
-}
-
-function FilterInputField({
-  styles,
-  label,
-  value,
-  onChange,
-  placeholder,
-  icon,
-  keyboardType,
-  onInputFocus,
-}: {
-  styles: any;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder: string;
-  icon: string;
-  keyboardType?: 'default' | 'number-pad' | 'decimal-pad';
-  onInputFocus?: (inputRef: FilterKeyboardInputRef) => void;
-}) {
-  const inputRef = React.useRef<any>(null);
-  return (
-    <View style={styles.filtersInputWrap}>
-      <Text style={styles.filtersFieldLabel}>{label}</Text>
-      <FilterFieldFrame
-        styles={styles}
-        icon={icon}
-        right={value ? (
-          <Pressable hitSlop={8} style={styles.filtersInlineClear} onPress={() => onChange('')}>
-            <MaterialCommunityIcons name="close" size={18} color="#475569" />
-          </Pressable>
-        ) : null}
-      >
-        <TextInput
-          ref={inputRef}
-          value={value}
-          onChangeText={onChange}
-          placeholder={placeholder}
-          keyboardType={keyboardType}
-          placeholderTextColor="#64748B"
-          style={styles.filtersInnerTextInputContent}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          onFocus={() => onInputFocus?.(inputRef)}
-        />
-      </FilterFieldFrame>
-    </View>
   );
 }
 
@@ -6772,14 +5640,18 @@ function OrdersScreenSkeleton({ styles }: { styles: any }) {
 }
 
 function OrdersListSkeleton({ styles }: { styles: any }) {
+  const colors = useAppSurfaceTheme();
+  const placeholder = { backgroundColor: colors.panel };
   return (
-    <View style={styles.ordersSkeletonList}>
+    <View accessibilityRole="progressbar" accessibilityLabel="Загружаем заказы" style={styles.ordersSkeletonList}>
       {Array.from({ length: 6 }).map((_, index) => (
-        <Surface key={index} mode="flat" style={styles.ordersSkeletonCard}>
-          <View style={[styles.ordersSkeletonLine, styles.ordersSkeletonLineTitle, index % 2 === 1 && styles.ordersSkeletonLineTitleShort]} />
-          <View style={[styles.ordersSkeletonLine, styles.ordersSkeletonLineWide]} />
-          <View style={[styles.ordersSkeletonLine, styles.ordersSkeletonLineMeta]} />
-        </Surface>
+        <AppConversationListRow key={index} accessible={false} disabled style={{ opacity: 1, minHeight: 65, paddingVertical: 7 }}>
+          <View style={styles.ordersSkeletonBody}>
+            <View style={[styles.ordersSkeletonLine, styles.ordersSkeletonLineTitle, placeholder, index % 2 === 1 && styles.ordersSkeletonLineTitleShort]} />
+            <View style={[styles.ordersSkeletonLine, styles.ordersSkeletonLineWide, placeholder]} />
+            <View style={[styles.ordersSkeletonLine, styles.ordersSkeletonLineMeta, placeholder]} />
+          </View>
+        </AppConversationListRow>
       ))}
     </View>
   );
@@ -6789,101 +5661,75 @@ function OrdersInitialLoadingState({ styles }: { styles: any }) {
   return <OrdersScreenSkeleton styles={styles} />;
 }
 
-function OrdersEmptyState({ styles, filtered }: { styles: any; filtered: boolean }) {
+function OrdersEmptyState({ styles, filtered, selectedShipmentDay, online }: {
+  styles: any; filtered: boolean; selectedShipmentDay: string | null; online: boolean;
+}) {
+  const colors = useAppSurfaceTheme();
+  const title = selectedShipmentDay
+    ? `На ${formatShipmentDay(selectedShipmentDay)} ${online ? 'заказов нет' : 'нет сохранённых заказов'}`
+    : filtered ? 'Ничего не найдено' : 'Документов нет';
   return (
     <View style={styles.ordersEmptyState}>
-      <View style={styles.ordersEmptyIcon}>
-        <MaterialCommunityIcons name={filtered ? 'filter-off-outline' : 'file-document-outline'} size={22} color="#64748B" />
+      <View style={[styles.ordersEmptyIcon, { backgroundColor: colors.panel }]}>
+        <MaterialCommunityIcons name={filtered ? 'filter-off-outline' : 'file-document-outline'} size={22} color={colors.muted} />
       </View>
-      <Text style={styles.ordersEmptyTitle}>{filtered ? 'Ничего не найдено' : 'Документов нет'}</Text>
-      <Text style={styles.ordersEmptySubtitle}>
-        {filtered ? 'Измените поиск или фильтр.' : 'Создайте новый заказ.'}
+      <Text style={[styles.ordersEmptyTitle, { color: colors.text }]}>{title}</Text>
+      <Text style={[styles.ordersEmptySubtitle, { color: colors.muted }]}>
+        {selectedShipmentDay ? 'Выберите другую дату или измените фильтры.' : filtered ? 'Измените поиск или фильтр.' : 'Создайте новый заказ.'}
       </Text>
     </View>
   );
 }
 
-function OrdersPaginationFooter({
-  styles,
-  loading,
-  error,
-  onRetry,
-}: {
-  styles: any;
-  loading: boolean;
-  error?: string | null;
-  onRetry: () => void;
+function OrderEditorNotice({ text, action }: {
+  text: string;
+  action?: { label: string; onPress: () => void; disabled?: boolean };
 }) {
-  if (error) {
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Повторить загрузку документов"
-        disabled={loading}
-        onPress={onRetry}
-        style={({ pressed }) => [styles.ordersPaginationRetry, pressed && !loading && styles.flatPressed]}
-      >
-        {loading ? (
-          <ActivityIndicator size={14} color="#2563EB" />
-        ) : (
-          <MaterialCommunityIcons name="reload" size={15} color="#2563EB" />
-        )}
-        <Text style={styles.ordersPaginationRetryText}>Повторить загрузку</Text>
-      </Pressable>
-    );
-  }
-  if (!loading) return null;
+  const colors = useAppSurfaceTheme();
   return (
-    <View style={styles.ordersPaginationLoading}>
-      <ActivityIndicator size="small" color="#2563EB" />
+    <View style={[styles.editorNotice, { backgroundColor: colors.panel }]}>
+      <Text accessibilityLiveRegion="polite" style={[styles.editorNoticeText, { color: colors.text }]}>{text}</Text>
+      {action ? (
+        <Pressable accessibilityRole="button" disabled={action.disabled} onPress={action.onPress} style={styles.editorNoticeAction}>
+          <Text style={[styles.editorNoticeActionText, { color: action.disabled ? colors.muted : colors.accentText }]}>{action.label}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
-function DocumentOpenSkeleton({ styles, section }: { styles: any; section: EditorSection }) {
+const DocumentOpenSkeleton = React.memo(function DocumentOpenSkeleton({ section }: { section: EditorSection }) {
+  const colors = useAppSurfaceTheme();
+  const soft = { backgroundColor: colors.panel };
+  const solid = { backgroundColor: colors.line };
+  const divider = { borderBottomColor: colors.line };
+
   if (section === 'items') {
     return (
-      <View style={styles.documentSkeleton} accessibilityLabel="Загрузка товаров">
-        <View style={styles.documentItemsSkeletonList}>
-          {[0, 1, 2, 3].map((index) => (
-            <View key={index} style={styles.documentItemSkeletonRow}>
-              <View style={styles.documentItemImageSkeleton} />
-              <View style={styles.documentItemBodySkeleton}>
-                <View style={[styles.documentSkeletonLine, { width: index % 2 ? '82%' : '68%' }]} />
-                <View style={styles.documentItemMetaSkeletonRow}>
-                  <View style={styles.documentItemMetaSkeleton} />
-                  <View style={styles.documentItemMetaSkeletonShort} />
-                </View>
-                <View style={styles.documentItemBottomSkeletonRow}>
-                  <View style={styles.documentItemQuantitySkeleton} />
-                  <View style={styles.documentItemAmountSkeleton} />
-                </View>
-              </View>
-            </View>
-          ))}
-        </View>
+      <View accessible accessibilityRole="progressbar" accessibilityLabel="Загрузка товаров" accessibilityState={{ busy: true }}>
+        {[0, 1, 2, 3].map(index => (
+          <View key={index} style={[styles.documentSkeletonProduct, solid]} />
+        ))}
       </View>
     );
   }
 
   return (
-    <View style={styles.documentSkeleton} accessibilityLabel="Загрузка шапки документа">
-      <View style={styles.documentHeaderSkeletonGrid}>
-        {[0, 1, 2, 3, 4, 5].map((index) => (
-          <View key={index} style={styles.documentHeaderFieldSkeleton}>
-            <View style={[styles.documentSkeletonLabel, { width: index % 3 === 0 ? '38%' : '28%' }]} />
-            <View style={[styles.documentSkeletonLine, { width: index % 2 === 0 ? '76%' : '62%' }]} />
+    <View accessible accessibilityRole="progressbar" accessibilityLabel="Загрузка шапки документа" accessibilityState={{ busy: true }}>
+      {(['72%', '64%', '51%', '46%', '59%', '67%'] as const).map(width => (
+        <View key={width} style={[styles.flatField, divider]}>
+          <View style={styles.flatFieldIcon}>
+            <View style={[styles.documentSkeletonIcon, soft]} />
           </View>
-        ))}
-        <View style={styles.documentHeaderFieldSkeletonWide}>
-          <View style={[styles.documentSkeletonLabel, { width: '24%' }]} />
-          <View style={[styles.documentSkeletonLine, { width: '86%' }]} />
-          <View style={[styles.documentSkeletonLine, styles.documentSkeletonLineShort]} />
+          <View style={[styles.flatFieldTextWrap, styles.documentSkeletonField]}>
+            <View style={[styles.documentSkeletonMeta, soft, { width: '25%' }]} />
+            <View style={[styles.documentSkeletonLine, solid, { width }]} />
+          </View>
         </View>
-      </View>
+      ))}
     </View>
   );
-}
+});
 
 function DocumentBusyOverlay({ styles, label }: { styles: any; label: string }) {
   return (
@@ -6907,1471 +5753,46 @@ function DocumentBusyOverlay({ styles, label }: { styles: any; label: string }) 
 }
 
 
-function OrdersToolbar({
-  styles,
-  workspace,
-  disabled = false,
-  refreshing = false,
-  onBack,
-  onOpenFilters,
-}: {
-  styles: any;
-  workspace: any;
-  disabled?: boolean;
-  refreshing?: boolean;
-  onBack: () => void;
-  onOpenFilters: () => void;
-}) {
-  const filters = workspace.filters;
-  const setFilters = workspace.setFilters;
-  const activeFilters = countActiveOrderFilters(filters);
-  const [searchDraft, setSearchDraft] = React.useState(filters.search);
-
-  React.useEffect(() => {
-    setSearchDraft(filters.search);
-  }, [filters.search]);
-
-  React.useEffect(() => {
-    if (searchDraft === filters.search) return undefined;
-    const timer = setTimeout(() => {
-      setFilters((prev: any) => (
-        prev.search === searchDraft ? prev : { ...prev, search: searchDraft }
-      ));
-    }, 280);
-    return () => clearTimeout(timer);
-  }, [filters.search, searchDraft, setFilters]);
-
-  const commitSearch = React.useCallback((value: string) => {
-    setFilters((prev: any) => (
-      prev.search === value ? prev : { ...prev, search: value }
-    ));
-  }, [setFilters]);
-
-  return (
-    <Surface mode="flat" style={styles.ordersToolbar}>
-      <View style={styles.ordersCompactToolbarRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Назад к сервисам"
-          disabled={disabled}
-          onPress={onBack}
-          hitSlop={4}
-          style={({ pressed }) => [
-            styles.ordersBackButton,
-            disabled && styles.ordersToolbarButtonDisabled,
-            pressed && !disabled && styles.ordersBackButtonPressed,
-          ]}
-        >
-          <MaterialCommunityIcons name="arrow-left" size={22} color="#334155" />
-        </Pressable>
-        <Searchbar
-          mode="bar"
-          style={styles.ordersSearchbar}
-          inputStyle={styles.ordersSearchbarInput}
-          value={searchDraft}
-          onChangeText={setSearchDraft}
-          onClearIconPress={() => {
-            setSearchDraft('');
-            commitSearch('');
-          }}
-          onSubmitEditing={() => commitSearch(searchDraft)}
-          placeholder="Поиск по номеру или клиенту"
-          editable={!disabled}
-          loading={!disabled && !refreshing && workspace.loadingOrders && workspace.ordersInitialLoadDone}
-          elevation={0}
-          iconColor="#475569"
-          icon={({ color }) => <MaterialCommunityIcons name="magnify" size={22} color={color} />}
-          placeholderTextColor="#64748B"
-          searchAccessibilityLabel="Поиск по номеру или клиенту"
-          clearAccessibilityLabel="Очистить поиск"
-          {...SEARCH_TEXT_INPUT_PROPS}
-          right={() => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={activeFilters ? `Открыть фильтры, применено: ${activeFilters}` : 'Открыть фильтры'}
-              disabled={disabled}
-              onPress={onOpenFilters}
-              hitSlop={4}
-              style={({ pressed }) => [
-                styles.ordersSearchFilterButton,
-                disabled && styles.ordersToolbarButtonDisabled,
-                pressed && !disabled && styles.ordersSearchFilterButtonPressed,
-              ]}
-            >
-              <MaterialCommunityIcons name="tune-variant" size={22} color={activeFilters ? '#2563EB' : '#475569'} />
-              {activeFilters ? (
-                <View style={styles.ordersFilterBadge}>
-                  <Text style={styles.ordersFilterBadgeText}>{activeFilters}</Text>
-                </View>
-              ) : null}
-            </Pressable>
-          )}
-        />
-      </View>
-      {workspace.ordersError ? (
-        <View accessibilityLiveRegion="polite" style={styles.ordersErrorBanner}>
-          <MaterialCommunityIcons name="alert-circle-outline" size={17} color="#B91C1C" />
-          <Text selectable style={styles.ordersErrorBannerText}>
-            {normalizeClientOrderUserErrorMessage(workspace.ordersError, 'Не удалось загрузить список документов')}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Закрыть сообщение об ошибке"
-            hitSlop={6}
-            onPress={() => workspace.setOrdersError(null)}
-            style={({ pressed }) => [styles.ordersErrorDismissButton, pressed && styles.flatPressed]}
-          >
-            <MaterialCommunityIcons name="close" size={17} color="#991B1B" />
-          </Pressable>
-        </View>
-      ) : null}
-      {Platform.OS === 'web' ? <SendDeviceOrdersButton
-        count={workspace.queuedDeviceDraftsCount}
-        online={workspace.online}
-        sending={workspace.syncingDeviceDrafts}
-        disabled={disabled || workspace.submitting}
-        onPress={() => void workspace.syncDeviceDrafts({ force: true })}
-      /> : null}
-    </Surface>
-  );
-}
-
-function OrdersBottomBar({
-  styles,
-  entranceProgress,
-  safeBottom,
-  summary,
-  loadingMetrics,
-  calculatingProfit,
-  disabled,
-  onCalculateProfit,
-  onCreate,
-}: {
-  styles: any;
-  entranceProgress: Animated.Value;
-  safeBottom: number;
-  summary: ClientOrdersTodaySummary | null;
-  loadingMetrics: boolean;
-  calculatingProfit: boolean;
-  disabled: boolean;
-  onCalculateProfit: () => void;
-  onCreate: () => void;
-}) {
-  const backgroundColor = useThemeColor({}, 'background');
-  const textColor = useThemeColor({}, 'text');
-  const surfaceColor = withColorOpacity(backgroundColor, 0.9);
-  const borderColor = withColorOpacity(textColor, 0.18);
-  const createOpacity = entranceProgress.interpolate({
-    inputRange: [0, 0.12, 0.65, 1],
-    outputRange: [0, 0.2, 1, 1],
-    extrapolate: 'clamp',
-  });
-  const createTranslateY = entranceProgress.interpolate({
-    inputRange: [0, 0.65, 1],
-    outputRange: [50, 0, 0],
-    extrapolate: 'clamp',
-  });
-  const currency = summary?.currency || 'RUB';
-  const ordersCount = summary ? String(Math.max(0, Math.trunc(Number(summary.ordersCount) || 0))) : '—';
-  const clientsCount = summary ? String(Math.max(0, Math.trunc(Number(summary.clientsCount) || 0))) : '—';
-  const totalAmount = summary && Number.isFinite(Number(summary.totalAmount))
-    ? formatMoney(Number(summary.totalAmount), currency)
-    : '—';
-  const profit = summary?.profitAvailable && Number.isFinite(Number(summary.profit))
-    ? formatMoney(Number(summary.profit), currency)
-    : null;
-  const markupPercent = getOrderMarkupPercent(summary);
-  const profitColor = !summary?.profitAvailable
-    ? '#64748B'
-    : Number(summary.profit) < 0
-      ? '#DC2626'
-      : '#16A34A';
-
-  return (
-    <View style={styles.ordersBottomBar}>
-      <Animated.View
-        style={[
-          styles.ordersBottomCreateWrap,
-          { opacity: createOpacity, transform: [{ translateY: createTranslateY }] },
-        ]}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Создать новый заказ клиента"
-          disabled={disabled}
-          onPress={onCreate}
-          style={({ pressed }) => [
-            styles.ordersBottomCreateButton,
-            disabled && styles.ordersToolbarButtonDisabled,
-            pressed && !disabled && styles.flatPressed,
-          ]}
-        >
-          <MaterialCommunityIcons name="file-document-plus-outline" size={23} color="#2563EB" />
-          <Text style={styles.ordersBottomCreateText}>Новый заказ клиента</Text>
-        </Pressable>
-      </Animated.View>
-      <LiquidGlassSurface
-        borderColor={borderColor}
-        overlayColor={surfaceColor}
-        blurTint="light"
-        blurIntensity={36}
-        webBackdropFilter="blur(22px) saturate(160%)"
-        style={[styles.ordersBottomGlass, { paddingBottom: Math.max(safeBottom, 8) + 8 }]}
-      >
-        <View style={styles.ordersBottomMetrics}>
-          <View style={styles.ordersBottomMetricsRow}>
-            <OrdersBottomMetric
-              styles={styles}
-              icon="file-document-outline"
-              label="Заказы"
-              value={ordersCount}
-              loading={loadingMetrics}
-              color="#2563EB"
-            />
-            <OrdersBottomMetric
-              styles={styles}
-              icon="cash-multiple"
-              label="Сумма"
-              value={totalAmount}
-              loading={loadingMetrics}
-              color="#2563EB"
-            />
-          </View>
-          <View style={styles.ordersBottomMetricsRow}>
-            <OrdersBottomMetric
-              styles={styles}
-              icon="account-multiple-outline"
-              label="Клиенты"
-              value={clientsCount}
-              loading={loadingMetrics}
-              color="#7C3AED"
-            />
-            <OrdersBottomMetric
-              styles={styles}
-              icon="chart-line"
-              label="Прибыль"
-              labelSuffix={markupPercent === null ? null : formatMarkupPercent(markupPercent)}
-              value={profit ?? 'Рассчитать'}
-              loading={loadingMetrics || (calculatingProfit && profit === null)}
-              color={profitColor}
-              action={profit === null && !loadingMetrics && !calculatingProfit ? onCalculateProfit : undefined}
-            />
-          </View>
-        </View>
-        <ReadSnapshotLabel hint={summaryFreshnessHint(summary)} label={summary?.refreshPending ? 'Предыдущие данные · обновляются' : 'Предыдущие данные'} />
-      </LiquidGlassSurface>
-    </View>
-  );
-}
-
-function OrdersBottomMetric({
-  styles,
-  icon,
-  label,
-  labelSuffix,
-  value,
-  loading,
-  color,
-  action,
-}: {
-  styles: any;
-  icon: string;
-  label: string;
-  labelSuffix?: string | null;
-  value: string;
-  loading: boolean;
-  color: string;
-  action?: () => void;
-}) {
-  const content = (
-    <View style={[styles.ordersBottomMetric, action && styles.ordersBottomMetricPressable]}>
-      <View style={styles.ordersBottomMetricIcon}>
-        <MaterialCommunityIcons name={icon as any} size={20} color={color} />
-      </View>
-      <View style={styles.ordersBottomMetricText}>
-        <View style={styles.metricLabelRow}>
-          <Text style={styles.ordersBottomMetricLabel} numberOfLines={1}>{label}</Text>
-          {labelSuffix ? <Text style={[styles.metricLabelSuffix, { color }]} numberOfLines={1}>{labelSuffix}</Text> : null}
-        </View>
-        {loading
-          ? <View style={styles.ordersBottomMetricValueSkeleton} />
-          : (
-            <Text
-              style={[styles.ordersBottomMetricValue, action && styles.ordersBottomMetricAction, { color }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.72}
-            >
-              {value}
-            </Text>
-          )}
-      </View>
-    </View>
-  );
-  return action ? (
-    <Pressable accessibilityRole="button" accessibilityLabel="Рассчитать прибыль" onPress={action} style={({ pressed }) => [styles.ordersBottomMetricActionWrap, pressed && styles.flatPressed]}>
-      {content}
-    </Pressable>
-  ) : content;
-}
-
-const PRIMARY_ORDER_FILTER_STATUSES = ['DRAFT', 'QUEUED', 'TO_SHIP', 'SHIPPING_IN_PROGRESS', 'IN_RESERVE', 'CLOSED', 'CANCELLED'];
-
-function emptyUiOrderFilters(search = '') {
-  return {
-    search,
-    statuses: [] as string[],
-    counterpartyGuid: '',
-    amountMin: '',
-    amountMax: '',
-    deliveryDateFrom: '',
-    deliveryDateTo: '',
-    updatedFrom: '',
-    updatedTo: '',
-    itemsMin: '',
-    itemsMax: '',
-    syncState: '',
-    organizationGuid: '',
-    warehouseGuid: '',
-    priceTypeGuid: '',
-    hasNumber1c: '',
-    onlyProblems: false,
-  };
-}
-
-function FilterDateField({
-  styles,
-  label,
-  value,
-  onChange,
-}: {
-  styles: any;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <View style={styles.filtersInputWrap}>
-      <Text style={styles.filtersFieldLabel}>{label}</Text>
-      <DateTimeInput
-        value={value || undefined}
-        includeTime={false}
-        quickActions={false}
-        allowClear
-        onClear={() => onChange('')}
-        onChange={(iso) => onChange(String(iso || '').slice(0, 10))}
-        renderTrigger={({ open, displayValue }) => (
-          <FilterFieldFrame
-            styles={styles}
-            icon="calendar-outline"
-            onPress={open}
-            right={value ? (
-              <Pressable
-                hitSlop={8}
-                style={styles.filtersInlineClear}
-                onPress={(event) => {
-                  event.stopPropagation();
-                  onChange('');
-                }}
-              >
-                <MaterialCommunityIcons name="close" size={18} color="#475569" />
-              </Pressable>
-            ) : (
-              <MaterialCommunityIcons name="calendar-month-outline" size={18} color="#64748B" />
-            )}
-          >
-            <Text style={styles.filtersSelectText} numberOfLines={1}>{displayValue || 'Не выбрано'}</Text>
-          </FilterFieldFrame>
-        )}
-      />
-    </View>
-  );
-}
-
-function FilterStatusMultiField({
-  styles,
-  labels,
-  value,
-  onChange,
-}: {
-  styles: any;
-  labels: Record<string, string>;
-  value: string[];
-  onChange: (value: string[]) => void;
-}) {
-  const [showAll, setShowAll] = React.useState(false);
-  const selected = new Set(value || []);
-  const allOptions = Object.entries(labels).map(([status, label]) => ({ status, label }));
-  const primary = PRIMARY_ORDER_FILTER_STATUSES
-    .filter((status) => labels[status])
-    .map((status) => ({ status, label: labels[status] }));
-  const options = showAll ? allOptions : primary;
-  const toggle = (status: string) => {
-    const next = new Set(selected);
-    if (next.has(status)) next.delete(status);
-    else next.add(status);
-    onChange(Array.from(next));
-  };
-  return (
-    <View>
-      <View style={styles.filtersSectionHeaderRow}>
-        <Text style={styles.filtersFieldLabel}>Статус документа</Text>
-        {selected.size ? (
-          <Pressable onPress={() => onChange([])} hitSlop={8}>
-            <Text style={styles.filtersLinkText}>Сбросить</Text>
-          </Pressable>
-        ) : null}
-      </View>
-      <View style={styles.filtersStatusGrid}>
-        {options.map((item) => {
-          const active = selected.has(item.status);
-          const icon = filterStatusIcon(item.status);
-          return (
-            <Pressable
-              key={item.status}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: active }}
-              onPress={() => toggle(item.status)}
-              style={({ pressed }) => [styles.filtersStatusChip, active && styles.filtersStatusChipActive, pressed && styles.flatPressed]}
-            >
-              <MaterialCommunityIcons name={icon.name as any} size={15} color={active ? '#2563EB' : icon.color} />
-              <Text style={[styles.filtersStatusChipText, active && styles.filtersStatusChipTextActive]} numberOfLines={1}>{item.label}</Text>
-              {active ? <MaterialCommunityIcons name="check" size={14} color="#2563EB" /> : null}
-            </Pressable>
-          );
-        })}
-      </View>
-      <Pressable onPress={() => setShowAll((prev) => !prev)} style={styles.filtersShowAllButton}>
-        <Text style={styles.filtersShowAllText}>{showAll ? 'Скрыть редкие статусы' : 'Показать все статусы'}</Text>
-        <MaterialCommunityIcons name={showAll ? 'chevron-up' : 'chevron-down'} size={18} color="#2563EB" />
-      </Pressable>
-    </View>
-  );
-}
-
-function OrdersFiltersFullscreen({
-  styles,
-  visible,
-  filters,
-  statusLabels,
-  syncLabels,
-  organizations,
-  filterOrganization,
-  filterCounterparty,
-  filterWarehouse,
-  filterPriceType,
-  searchCounterparties,
-  searchWarehouses,
-  searchPriceTypes,
-  onApply,
-  onReset,
-  onClose,
-}: {
-  styles: any;
-  visible: boolean;
-  topOffset: number;
-  filters: any;
-  statusLabels: Record<string, string>;
-  syncLabels: Record<string, string>;
-  organizations: ClientOrderOrganization[];
-  filterOrganization: ClientOrderOrganization | null;
-  filterCounterparty: ClientOrderCounterpartyOption | null;
-  filterWarehouse: ClientOrderWarehouseOption | null;
-  filterPriceType: ClientOrderPriceTypeOption | null;
-  searchCounterparties: (args: { search: string; limit: number; offset: number }) => Promise<{ items: ClientOrderCounterpartyOption[] }>;
-  searchWarehouses: (args: { search: string; limit: number; offset: number }) => Promise<{ items: ClientOrderWarehouseOption[] }>;
-  searchPriceTypes: (args: { search: string; limit: number; offset: number }) => Promise<{ items: ClientOrderPriceTypeOption[] }>;
-  onApply: (value: {
-    filters: any;
-    organization: ClientOrderOrganization | null;
-    counterparty: ClientOrderCounterpartyOption | null;
-    warehouse: ClientOrderWarehouseOption | null;
-    priceType: ClientOrderPriceTypeOption | null;
-  }) => void;
-  onReset: () => void;
-  onClose: () => void;
-}) {
-  const insets = useSafeAreaInsets();
-  const [draft, setDraft] = React.useState<any>(filters);
-  const [draftOrganization, setDraftOrganization] = React.useState<ClientOrderOrganization | null>(filterOrganization);
-  const [draftCounterparty, setDraftCounterparty] = React.useState<ClientOrderCounterpartyOption | null>(filterCounterparty);
-  const [draftWarehouse, setDraftWarehouse] = React.useState<ClientOrderWarehouseOption | null>(filterWarehouse);
-  const [draftPriceType, setDraftPriceType] = React.useState<ClientOrderPriceTypeOption | null>(filterPriceType);
-  const [showAdvanced, setShowAdvanced] = React.useState(false);
-  const [lookupKind, setLookupKind] = React.useState<'status' | 'organization' | 'counterparty' | 'warehouse' | null>(null);
-
-  React.useEffect(() => {
-    if (!visible) return;
-    setDraft({ ...filters, statuses: Array.isArray(filters.statuses) ? filters.statuses : [] });
-    setDraftOrganization(filterOrganization || organizations.find((item) => item.guid === filters.organizationGuid) || null);
-    setDraftCounterparty(filterCounterparty);
-    setDraftWarehouse(filterWarehouse);
-    setDraftPriceType(filterPriceType);
-    setShowAdvanced(false);
-    setLookupKind(null);
-  }, [filterCounterparty, filterOrganization, filterPriceType, filterWarehouse, filters, organizations, visible]);
-
-  React.useEffect(() => {
-    if (!visible || Platform.OS === 'web') return undefined;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (lookupKind) {
-        setLookupKind(null);
-        return true;
-      }
-      onClose();
-      return true;
-    });
-    return () => sub.remove();
-  }, [lookupKind, onClose, visible]);
-
-  const patchDraft = React.useCallback((patch: Record<string, unknown>) => {
-    setDraft((prev: any) => ({ ...prev, ...patch }));
-  }, []);
-
-  const searchOrganizations = React.useCallback(async ({ search, limit, offset }: { search: string; limit: number; offset: number }) => {
-    const normalized = search.trim().toLocaleLowerCase('ru');
-    const source = normalized
-      ? organizations.filter((item) => [item.name, item.code, item.guid].some((value) => String(value || '').toLocaleLowerCase('ru').includes(normalized)))
-      : organizations;
-    return { items: source.slice(offset, offset + limit) };
-  }, [organizations]);
-
-  const resetDraft = React.useCallback(() => {
-    const next = emptyUiOrderFilters(filters.search || '');
-    setDraft(next);
-    setDraftOrganization(null);
-    setDraftCounterparty(null);
-    setDraftWarehouse(null);
-    setDraftPriceType(null);
-    onReset();
-  }, [filters.search, onReset]);
-
-  const applyDraft = React.useCallback(() => {
-    onApply({
-      filters: {
-        ...draft,
-        statuses: Array.isArray(draft.statuses) ? draft.statuses : [],
-        organizationGuid: draftOrganization?.guid || '',
-        counterpartyGuid: draftCounterparty?.guid || '',
-        warehouseGuid: draftWarehouse?.guid || '',
-        priceTypeGuid: draftPriceType?.guid || '',
-      },
-      organization: draftOrganization,
-      counterparty: draftCounterparty,
-      warehouse: draftWarehouse,
-      priceType: draftPriceType,
-    });
-  }, [draft, draftCounterparty, draftOrganization, draftPriceType, draftWarehouse, onApply]);
-
-  const syncOptions = React.useMemo<FilterSelectOption[]>(() => [
-    { value: '', label: 'Любая синхронизация', icon: 'sync', color: '#2563EB' },
-    ...Object.entries(syncLabels).map(([value, label]) => ({
-      value,
-      label: String(label),
-      icon: value === 'ERROR' || value === 'CONFLICT' || value === 'FAILED' ? 'alert-circle-outline' : 'sync',
-      color: value === 'ERROR' || value === 'CONFLICT' || value === 'FAILED' ? '#B91C1C' : '#64748B',
-    })),
-  ], [syncLabels]);
-  const numberOptions = React.useMemo<FilterSelectOption[]>(() => [
-    { value: '', label: 'Любой номер 1С', icon: 'numeric', color: '#2563EB' },
-    { value: 'yes', label: 'Есть номер 1С', icon: 'check-circle-outline', color: '#166534' },
-    { value: 'no', label: 'Без номера 1С', icon: 'minus-circle-outline', color: '#B91C1C' },
-  ], []);
-  const draftStatuses = React.useMemo(
-    () => (Array.isArray(draft.statuses) ? draft.statuses.filter(Boolean) : []),
-    [draft.statuses]
-  );
-  const statusFieldValue = React.useMemo(() => {
-    if (!draftStatuses.length) return 'Все статусы';
-    if (draftStatuses.length === 1) return statusLabels[draftStatuses[0]] || draftStatuses[0];
-    return `${draftStatuses.length} выбрано`;
-  }, [draftStatuses, statusLabels]);
-
-  if (!visible) return null;
-
-  return (
-    <Portal>
-      <View style={styles.filtersFullscreenRoot}>
-        <Surface mode="flat" style={[styles.filtersFullscreenHeader, { paddingTop: Math.max(insets.top, 10) + 8 }]}>
-          <View style={styles.filtersFullscreenHeaderRow}>
-            <Text style={styles.filtersFullscreenTitle}>Фильтр документов</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Закрыть фильтр" onPress={onClose} style={({ pressed }) => [styles.filtersCloseButton, pressed && styles.flatPressed]}>
-              <MaterialCommunityIcons name="close" size={22} color="#0F172A" />
-            </Pressable>
-          </View>
-        </Surface>
-
-        <ScrollView
-          style={styles.filtersFullscreenScroll}
-          contentContainerStyle={[styles.filtersFullscreenContent, { paddingBottom: Math.max(insets.bottom, 10) + 84 }]}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-        >
-          <View style={styles.filtersDocumentFieldsBlock}>
-            <FlatDocumentField
-              label="Статус документа"
-              value={statusFieldValue}
-              icon="filter-variant"
-              onPress={() => setLookupKind('status')}
-              onReset={draftStatuses.length ? () => patchDraft({ statuses: [] }) : undefined}
-              resetIcon="close"
-            />
-            <FlatDocumentField
-              label="Организация"
-              value={draftOrganization?.name || 'Все организации'}
-              icon="office-building-outline"
-              onPress={() => setLookupKind('organization')}
-              onReset={draftOrganization ? () => {
-                setDraftOrganization(null);
-                patchDraft({ organizationGuid: '' });
-              } : undefined}
-              resetIcon="close"
-            />
-            <FlatDocumentField
-              label="Контрагент"
-              value={draftCounterparty?.name || 'Все контрагенты'}
-              icon="account-outline"
-              onPress={() => setLookupKind('counterparty')}
-              onReset={draftCounterparty ? () => {
-                setDraftCounterparty(null);
-                patchDraft({ counterpartyGuid: '' });
-              } : undefined}
-              resetIcon="close"
-            />
-            <FlatDocumentField
-              label="Склад"
-              value={draftWarehouse?.name || 'Все склады'}
-              icon="warehouse"
-              onPress={() => setLookupKind('warehouse')}
-              onReset={draftWarehouse ? () => {
-                setDraftWarehouse(null);
-                patchDraft({ warehouseGuid: '' });
-              } : undefined}
-              resetIcon="close"
-            />
-          </View>
-
-          <View style={styles.filtersAmountRow}>
-            <FilterDateField styles={styles} label="Отгрузка с" value={draft.deliveryDateFrom || ''} onChange={(deliveryDateFrom) => patchDraft({ deliveryDateFrom })} />
-            <FilterDateField styles={styles} label="Отгрузка по" value={draft.deliveryDateTo || ''} onChange={(deliveryDateTo) => patchDraft({ deliveryDateTo })} />
-          </View>
-
-          <View style={styles.filtersAmountRow}>
-            <FilterInputField styles={styles} label="Сумма от" value={draft.amountMin || ''} onChange={(amountMin) => patchDraft({ amountMin })} placeholder="От" icon="cash" keyboardType="decimal-pad" />
-            <FilterInputField styles={styles} label="Сумма до" value={draft.amountMax || ''} onChange={(amountMax) => patchDraft({ amountMax })} placeholder="До" icon="cash" keyboardType="decimal-pad" />
-          </View>
-
-          <Pressable onPress={() => setShowAdvanced((prev) => !prev)} style={styles.filtersAdvancedToggle}>
-            <Text style={styles.filtersAdvancedToggleText}>{showAdvanced ? 'Скрыть дополнительные фильтры' : 'Показать все фильтры'}</Text>
-            <MaterialCommunityIcons name={showAdvanced ? 'chevron-up' : 'chevron-down'} size={20} color="#2563EB" />
-          </Pressable>
-
-          {showAdvanced ? (
-            <View style={styles.filtersAdvancedBlock}>
-              <FilterSelectField styles={styles} label="Синхронизация" value={draft.syncState || ''} options={syncOptions} onChange={(syncState) => patchDraft({ syncState })} />
-              <FilterFieldFrame
-                styles={styles}
-                icon="alert-circle-outline"
-                onPress={() => patchDraft({ onlyProblems: !draft.onlyProblems })}
-                right={draft.onlyProblems ? <MaterialCommunityIcons name="check" size={18} color="#2563EB" /> : <MaterialCommunityIcons name="chevron-right" size={18} color="#94A3B8" />}
-              >
-                <Text style={[styles.filtersToggleText, draft.onlyProblems && styles.filtersToggleTextActive]}>Только проблемные</Text>
-              </FilterFieldFrame>
-              <FilterLookupField
-                styles={styles}
-                label="Вид цены"
-                icon="tag-outline"
-                selected={draftPriceType}
-                placeholder="Начните вводить вид цены"
-                search={searchPriceTypes}
-                onChange={(priceType) => {
-                  setDraftPriceType(priceType);
-                  patchDraft({ priceTypeGuid: priceType?.guid || '' });
-                }}
-              />
-              <View style={styles.filtersAmountRow}>
-                <FilterDateField styles={styles} label="Изменен от" value={draft.updatedFrom || ''} onChange={(updatedFrom) => patchDraft({ updatedFrom })} />
-                <FilterDateField styles={styles} label="Изменен до" value={draft.updatedTo || ''} onChange={(updatedTo) => patchDraft({ updatedTo })} />
-              </View>
-              <View style={styles.filtersAmountRow}>
-                <FilterInputField styles={styles} label="Позиций от" value={draft.itemsMin || ''} onChange={(itemsMin) => patchDraft({ itemsMin })} placeholder="От" icon="format-list-numbered" keyboardType="number-pad" />
-                <FilterInputField styles={styles} label="Позиций до" value={draft.itemsMax || ''} onChange={(itemsMax) => patchDraft({ itemsMax })} placeholder="До" icon="format-list-numbered" keyboardType="number-pad" />
-              </View>
-              <FilterSelectField styles={styles} label="Номер 1С" value={draft.hasNumber1c || ''} options={numberOptions} onChange={(hasNumber1c) => patchDraft({ hasNumber1c })} />
-            </View>
-          ) : null}
-        </ScrollView>
-
-        <Surface mode="flat" style={[styles.filtersFullscreenFooter, { paddingBottom: Math.max(insets.bottom, 10) + 8 }]}>
-          <PaperButton mode="outlined" onPress={resetDraft} style={styles.filtersFullscreenFooterButton} labelStyle={styles.filtersFullscreenFooterLabel} contentStyle={styles.filtersFullscreenFooterContent}>
-            Сбросить
-          </PaperButton>
-          <PaperButton mode="contained" onPress={applyDraft} buttonColor="#2563EB" textColor="#FFFFFF" style={styles.filtersFullscreenFooterButton} labelStyle={styles.filtersFullscreenFooterLabel} contentStyle={styles.filtersFullscreenFooterContent}>
-            Готово
-          </PaperButton>
-        </Surface>
-        {lookupKind === 'status' ? (
-          <FilterStatusPickerPanel
-            styles={styles}
-            topInset={insets.top}
-            bottomInset={insets.bottom}
-            labels={statusLabels}
-            value={draftStatuses}
-            onChange={(statuses) => patchDraft({ statuses })}
-            onApply={applyDraft}
-            onClose={() => setLookupKind(null)}
-          />
-        ) : lookupKind ? (
-          <FilterLookupPickerPanel
-            renderSearch={(props) => <CompactSearchbar {...props} />}
-            styles={styles}
-            topInset={insets.top}
-            bottomInset={insets.bottom}
-            title={lookupKind === 'organization' ? 'Организация' : lookupKind === 'warehouse' ? 'Склад' : 'Контрагент'}
-            icon={lookupKind === 'organization' ? 'office-building-outline' : lookupKind === 'warehouse' ? 'warehouse' : 'account-outline'}
-            selectedGuid={lookupKind === 'organization' ? draftOrganization?.guid : lookupKind === 'warehouse' ? draftWarehouse?.guid : draftCounterparty?.guid}
-            placeholder={lookupKind === 'organization' ? 'Название или код' : lookupKind === 'warehouse' ? 'Название склада' : 'Название, ИНН или КПП'}
-            search={(lookupKind === 'organization' ? searchOrganizations : lookupKind === 'warehouse' ? searchWarehouses : searchCounterparties) as any}
-            onApply={applyDraft}
-            onReset={() => {
-              if (lookupKind === 'organization') {
-                setDraftOrganization(null);
-                patchDraft({ organizationGuid: '' });
-              } else if (lookupKind === 'warehouse') {
-                setDraftWarehouse(null);
-                patchDraft({ warehouseGuid: '' });
-              } else if (lookupKind === 'counterparty') {
-                setDraftCounterparty(null);
-                patchDraft({ counterpartyGuid: '' });
-              }
-            }}
-            onClose={() => setLookupKind(null)}
-            onSelect={(item: any) => {
-              if (lookupKind === 'organization') {
-                const organization = item as ClientOrderOrganization;
-                setDraftOrganization(organization);
-                patchDraft({ organizationGuid: organization.guid });
-              } else if (lookupKind === 'warehouse') {
-                const warehouse = item as ClientOrderWarehouseOption;
-                setDraftWarehouse(warehouse);
-                patchDraft({ warehouseGuid: warehouse.guid });
-              } else {
-                const counterparty = item as ClientOrderCounterpartyOption;
-                setDraftCounterparty(counterparty);
-                patchDraft({ counterpartyGuid: counterparty.guid });
-              }
-            }}
-          />
-        ) : null}
-      </View>
-    </Portal>
-  );
-}
-
-function FilterStatusPickerPanel({
-  styles,
-  topInset,
-  bottomInset,
-  labels,
-  value,
-  onChange,
-  onApply,
-  onClose,
-}: {
-  styles: any;
-  topInset: number;
-  bottomInset: number;
-  labels: Record<string, string>;
-  value: string[];
-  onChange: (value: string[]) => void;
-  onApply: () => void;
-  onClose: () => void;
-}) {
-  const [showAll, setShowAll] = React.useState(false);
-  const selected = React.useMemo(() => new Set(value || []), [value]);
-  const allOptions = React.useMemo(() => Object.entries(labels).map(([status, label]) => ({ status, label })), [labels]);
-  const primary = React.useMemo(() => PRIMARY_ORDER_FILTER_STATUSES
-    .filter((status) => labels[status])
-    .map((status) => ({ status, label: labels[status] })), [labels]);
-  const options = showAll ? allOptions : primary;
-  const toggleStatus = React.useCallback((status: string) => {
-    const next = new Set(selected);
-    if (next.has(status)) next.delete(status);
-    else next.add(status);
-    onChange(Array.from(next));
-  }, [onChange, selected]);
-
-  return (
-    <View style={styles.filtersLookupOverlay}>
-      <Surface mode="flat" style={[styles.filtersFullscreenHeader, { paddingTop: Math.max(topInset, 10) + 8 }]}>
-        <View style={styles.filtersFullscreenHeaderRow}>
-          <View style={styles.filtersLookupTitleRow}>
-            <MaterialCommunityIcons name="filter-variant" size={20} color="#2563EB" />
-            <Text style={styles.filtersFullscreenTitle}>Статус документа</Text>
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Закрыть выбор статусов" onPress={onClose} style={({ pressed }) => [styles.filtersCloseButton, pressed && styles.flatPressed]}>
-            <MaterialCommunityIcons name="close" size={22} color="#0F172A" />
-          </Pressable>
-        </View>
-      </Surface>
-      <View style={styles.filtersStatusPickerToolbar}>
-        <Pressable onPress={() => onChange([])} disabled={!selected.size} style={({ pressed }) => [styles.filtersStatusResetButton, !selected.size && styles.disabled, pressed && !!selected.size && styles.flatPressed]}>
-          <Text style={styles.filtersStatusResetText}>Сбросить</Text>
-        </Pressable>
-        <Pressable onPress={() => setShowAll((prev) => !prev)} style={({ pressed }) => [styles.filtersStatusResetButton, pressed && styles.flatPressed]}>
-          <Text style={styles.filtersStatusResetText}>{showAll ? 'Основные' : 'Все статусы'}</Text>
-        </Pressable>
-      </View>
-      <ScrollView
-        style={styles.filtersLookupList}
-        contentContainerStyle={[styles.filtersLookupListContent, { paddingBottom: Math.max(bottomInset, 10) + 86 }]}
-      >
-        {options.map((item) => {
-          const active = selected.has(item.status);
-          const icon = filterStatusIcon(item.status);
-          return (
-            <Pressable
-              key={item.status}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: active }}
-              onPress={() => toggleStatus(item.status)}
-              style={({ pressed }) => [styles.filtersLookupRow, active && styles.filtersLookupRowSelected, pressed && styles.flatPressed]}
-            >
-              <MaterialCommunityIcons name={icon.name as any} size={19} color={active ? '#2563EB' : icon.color} />
-              <View style={styles.filtersLookupRowText}>
-                <Text style={styles.filtersLookupRowTitle} numberOfLines={1}>{item.label}</Text>
-              </View>
-              {active ? (
-                <MaterialCommunityIcons name="check-circle" size={21} color="#16A34A" />
-              ) : (
-                <MaterialCommunityIcons name="checkbox-blank-circle-outline" size={21} color="#CBD5E1" />
-              )}
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-      <Surface mode="flat" style={[styles.filtersFullscreenFooter, { paddingBottom: Math.max(bottomInset, 10) + 8 }]}>
-        <PaperButton mode="outlined" onPress={() => onChange([])} disabled={!selected.size} style={styles.filtersFullscreenFooterButton} labelStyle={styles.filtersFullscreenFooterLabel} contentStyle={styles.filtersFullscreenFooterContent}>
-          Сбросить
-        </PaperButton>
-        <PaperButton mode="contained" onPress={onApply} buttonColor="#2563EB" textColor="#FFFFFF" style={styles.filtersFullscreenFooterButton} labelStyle={styles.filtersFullscreenFooterLabel} contentStyle={styles.filtersFullscreenFooterContent}>
-          Готово
-        </PaperButton>
-      </Surface>
-    </View>
-  );
-}
-
-
-function OrdersFiltersBottomSheet({
-  styles,
-  visible,
-  topOffset,
-  status,
-  amountMin,
-  amountMax,
-  deliveryDateFrom,
-  deliveryDateTo,
-  updatedFrom,
-  updatedTo,
-  itemsMin,
-  itemsMax,
-  syncState,
-  organizationGuid,
-  hasNumber1c,
-  onlyProblems,
-  statusLabels,
-  syncLabels,
-  organizations,
-  filterCounterparty,
-  filterWarehouse,
-  filterPriceType,
-  onStatusChange,
-  onAmountMinChange,
-  onAmountMaxChange,
-  onDeliveryDateFromChange,
-  onDeliveryDateToChange,
-  onUpdatedFromChange,
-  onUpdatedToChange,
-  onItemsMinChange,
-  onItemsMaxChange,
-  onSyncStateChange,
-  onOrganizationChange,
-  onHasNumber1cChange,
-  onOnlyProblemsChange,
-  onCounterpartyChange,
-  onWarehouseChange,
-  onPriceTypeChange,
-  searchCounterparties,
-  searchWarehouses,
-  searchPriceTypes,
-  onReset,
-  onClose,
-}: {
-  styles: any;
-  visible: boolean;
-  topOffset: number;
-  status: string;
-  amountMin: string;
-  amountMax: string;
-  deliveryDateFrom: string;
-  deliveryDateTo: string;
-  updatedFrom: string;
-  updatedTo: string;
-  itemsMin: string;
-  itemsMax: string;
-  syncState: string;
-  organizationGuid: string;
-  hasNumber1c: string;
-  onlyProblems: boolean;
-  statusLabels: Record<string, string>;
-  syncLabels: Record<string, string>;
-  organizations: ClientOrderOrganization[];
-  filterCounterparty: ClientOrderCounterpartyOption | null;
-  filterWarehouse: ClientOrderWarehouseOption | null;
-  filterPriceType: ClientOrderPriceTypeOption | null;
-  onStatusChange: (status: string) => void;
-  onAmountMinChange: (value: string) => void;
-  onAmountMaxChange: (value: string) => void;
-  onDeliveryDateFromChange: (value: string) => void;
-  onDeliveryDateToChange: (value: string) => void;
-  onUpdatedFromChange: (value: string) => void;
-  onUpdatedToChange: (value: string) => void;
-  onItemsMinChange: (value: string) => void;
-  onItemsMaxChange: (value: string) => void;
-  onSyncStateChange: (value: string) => void;
-  onOrganizationChange: (value: string) => void;
-  onHasNumber1cChange: (value: string) => void;
-  onOnlyProblemsChange: (value: boolean) => void;
-  onCounterpartyChange: (counterparty: ClientOrderCounterpartyOption | null) => void;
-  onWarehouseChange: (warehouse: ClientOrderWarehouseOption | null) => void;
-  onPriceTypeChange: (priceType: ClientOrderPriceTypeOption | null) => void;
-  searchCounterparties: (args: { search: string; limit: number; offset: number }) => Promise<{ items: ClientOrderCounterpartyOption[] }>;
-  searchWarehouses: (args: { search: string; limit: number; offset: number }) => Promise<{ items: ClientOrderWarehouseOption[] }>;
-  searchPriceTypes: (args: { search: string; limit: number; offset: number }) => Promise<{ items: ClientOrderPriceTypeOption[] }>;
-  onReset: () => void;
-  onClose: () => void;
-}) {
-  const [filtersScrollOffset, setFiltersScrollOffset] = React.useState(0);
-  const [keyboardVisible, setKeyboardVisible] = React.useState(false);
-  const { height: windowHeight } = useWindowDimensions();
-  const filtersScrollRef = React.useRef<any>(null);
-  const filtersKeyboardTopRef = React.useRef<number | null>(null);
-  const filtersFocusedFieldRef = React.useRef<FilterKeyboardFieldKey | null>(null);
-  const filtersFocusedInputRef = React.useRef<FilterKeyboardInputRef | null>(null);
-  const filtersFieldLayoutsRef = React.useRef<Partial<Record<FilterKeyboardFieldKey, { y: number; height: number }>>>({});
-  const filtersFocusTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
-  const insets = useSafeAreaInsets();
-  const filtersFooterBottomPadding = Math.max(insets.bottom, 10) + 8;
-  const filtersKeyboardPadding = Math.min(420, Math.max(280, Math.round(windowHeight * 0.36)));
-  const filtersContentBottomPadding = keyboardVisible ? filtersKeyboardPadding : 10;
-
-  const clearFiltersFocusTimers = React.useCallback(() => {
-    filtersFocusTimersRef.current.forEach((timer) => clearTimeout(timer));
-    filtersFocusTimersRef.current = [];
-  }, []);
-
-  const scrollFilterFieldIntoView = React.useCallback((key: FilterKeyboardFieldKey, inputRef?: FilterKeyboardInputRef | null) => {
-    const keyboardTop = filtersKeyboardTopRef.current;
-    if (keyboardTop === null) return;
-    const field = filtersFieldLayoutsRef.current[key];
-    const scrollView = filtersScrollRef.current;
-    const scrollResponder = scrollView?.getScrollResponder?.() || scrollView;
-    const inputNode = inputRef?.current;
-
-    const liftField = () => {
-      setKeyboardVisible(true);
-      if (inputNode && scrollResponder?.scrollResponderScrollNativeHandleToKeyboard) {
-        try {
-          scrollResponder.scrollResponderScrollNativeHandleToKeyboard(inputNode, 112, true);
-          return;
-        } catch {
-          // Fallback ниже использует сохранённую позицию поля.
-        }
-      }
-      if (field) {
-        scrollView?.scrollTo?.({
-          y: Math.max(0, field.y - 72),
-          animated: true,
-        });
-      }
-    };
-
-    if (!inputNode) {
-      if (field) liftField();
-      return;
-    }
-    measureTargetInWindow(inputNode, (rect) => {
-      const fieldBottom = rect.y + rect.height;
-      const visibleBottom = keyboardTop - 24;
-      if (fieldBottom <= visibleBottom) return;
-      liftField();
-    });
-  }, []);
-
-  const scheduleFilterFieldScroll = React.useCallback((key: FilterKeyboardFieldKey, inputRef?: FilterKeyboardInputRef) => {
-    filtersFocusedFieldRef.current = key;
-    filtersFocusedInputRef.current = inputRef || null;
-    clearFiltersFocusTimers();
-    [0, 80, 180, 320, 520, 760].forEach((delay) => {
-      const timer = setTimeout(() => scrollFilterFieldIntoView(key, inputRef || filtersFocusedInputRef.current), delay);
-      filtersFocusTimersRef.current.push(timer);
-    });
-  }, [clearFiltersFocusTimers, scrollFilterFieldIntoView]);
-
-  const handleFilterFieldLayout = React.useCallback((key: FilterKeyboardFieldKey, event: LayoutChangeEvent) => {
-    const { y, height } = event.nativeEvent.layout;
-    filtersFieldLayoutsRef.current[key] = { y, height };
-  }, []);
-
-  React.useEffect(() => {
-    if (visible) {
-      setFiltersScrollOffset(0);
-      filtersFocusedFieldRef.current = null;
-      filtersFocusedInputRef.current = null;
-    } else {
-      setKeyboardVisible(false);
-      filtersKeyboardTopRef.current = null;
-      clearFiltersFocusTimers();
-    }
-  }, [clearFiltersFocusTimers, visible]);
-
-  React.useEffect(() => {
-    const showSubscription = Keyboard.addListener('keyboardDidShow', (event) => {
-      filtersKeyboardTopRef.current = event.endCoordinates?.screenY ?? null;
-      const focusedField = filtersFocusedFieldRef.current;
-      if (focusedField) {
-        scheduleFilterFieldScroll(focusedField, filtersFocusedInputRef.current || undefined);
-      }
-    });
-    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
-      setKeyboardVisible(false);
-      filtersKeyboardTopRef.current = null;
-      filtersFocusedFieldRef.current = null;
-      filtersFocusedInputRef.current = null;
-      clearFiltersFocusTimers();
-    });
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-      clearFiltersFocusTimers();
-    };
-  }, [clearFiltersFocusTimers, scheduleFilterFieldScroll]);
-
-  const statusOptions = React.useMemo<FilterSelectOption[]>(() => [
-    { value: '', label: 'Все статусы', icon: 'filter-variant', color: '#2563EB' },
-    ...Object.entries(statusLabels).map(([value, label]) => ({ value, label: String(label), icon: filterStatusIcon(value).name, color: filterStatusIcon(value).color })),
-  ], [statusLabels]);
-  const syncOptions = React.useMemo<FilterSelectOption[]>(() => [
-    { value: '', label: 'Любая синхронизация', icon: 'sync', color: '#2563EB' },
-    ...Object.entries(syncLabels).map(([value, label]) => ({ value, label: String(label), icon: value === 'ERROR' || value === 'FAILED' ? 'alert-circle-outline' : 'sync', color: value === 'ERROR' || value === 'FAILED' ? '#B91C1C' : '#64748B' })),
-  ], [syncLabels]);
-  const organizationOptions = React.useMemo<FilterSelectOption[]>(() => [
-    { value: '', label: 'Все организации', icon: 'office-building-outline', color: '#2563EB' },
-    ...organizations.map((item) => ({ value: item.guid, label: item.name, icon: 'office-building-outline', color: '#64748B' })),
-  ], [organizations]);
-  const numberOptions = React.useMemo<FilterSelectOption[]>(() => [
-    { value: '', label: 'Любой номер 1С', icon: 'numeric', color: '#2563EB' },
-    { value: 'yes', label: 'Есть номер 1С', icon: 'check-circle-outline', color: '#166534' },
-    { value: 'no', label: 'Без номера 1С', icon: 'minus-circle-outline', color: '#B91C1C' },
-  ], []);
-
-  return (
-    <PickerBottomSheet
-      styles={styles}
-      visible={visible}
-      topOffset={topOffset}
-      title="Фильтры"
-      onClose={onClose}
-      minHeight={360}
-      sheetStyle={styles.filtersPickerSheet}
-      contentScrollOffset={filtersScrollOffset}
-      enableContentDrag
-      closeDragDistance={8}
-      closeOnDragMove
-      initialSnapIndex={1}
-      keyboardTopInset={topOffset}
-      keyboardBehavior="interactive"
-      keyboardBlurBehavior="restore"
-      androidKeyboardInputMode="adjustPan"
-      enableBlurKeyboardOnGesture
-    >
-      <SheetScrollView
-        ref={filtersScrollRef}
-        style={styles.filtersScroll}
-        contentContainerStyle={[styles.filtersForm, { paddingBottom: filtersContentBottomPadding }]}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        nestedScrollEnabled
-        scrollEventThrottle={16}
-        onScroll={(event: NativeSyntheticEvent<NativeScrollEvent>) => setFiltersScrollOffset(event.nativeEvent.contentOffset.y <= 1 ? 0 : 2)}
-      >
-        <FilterSelectField styles={styles} label="Статус" value={status} options={statusOptions} onChange={onStatusChange} />
-        <FilterSelectField styles={styles} label="Синхронизация" value={syncState} options={syncOptions} onChange={onSyncStateChange} />
-        <FilterSelectField styles={styles} label="Номер 1С" value={hasNumber1c} options={numberOptions} onChange={onHasNumber1cChange} />
-        <FilterFieldFrame
-          styles={styles}
-          icon="alert-circle-outline"
-          onPress={() => onOnlyProblemsChange(!onlyProblems)}
-          right={onlyProblems ? (
-            <Pressable
-              onPress={(event) => {
-                event.stopPropagation();
-                onOnlyProblemsChange(false);
-              }}
-              hitSlop={8}
-              style={styles.filtersInlineClear}
-            >
-              <MaterialCommunityIcons name="close" size={18} color="#475569" />
-            </Pressable>
-          ) : (
-            <MaterialCommunityIcons name="chevron-right" size={18} color="#94A3B8" />
-          )}
-        >
-          <Text style={[styles.filtersToggleText, onlyProblems && styles.filtersToggleTextActive]}>Только проблемные</Text>
-        </FilterFieldFrame>
-        <View style={styles.filtersAmountRow} onLayout={(event) => handleFilterFieldLayout('deliveryDates', event)}>
-          <FilterInputField styles={styles} label="Дата отгрузки от" value={deliveryDateFrom} onChange={onDeliveryDateFromChange} placeholder="От" icon="calendar-outline" onInputFocus={(inputRef) => scheduleFilterFieldScroll('deliveryDates', inputRef)} />
-          <FilterInputField styles={styles} label="Дата отгрузки до" value={deliveryDateTo} onChange={onDeliveryDateToChange} placeholder="До" icon="calendar-outline" onInputFocus={(inputRef) => scheduleFilterFieldScroll('deliveryDates', inputRef)} />
-        </View>
-        <View style={styles.filtersAmountRow} onLayout={(event) => handleFilterFieldLayout('updatedDates', event)}>
-          <FilterInputField styles={styles} label="Дата изменения от" value={updatedFrom} onChange={onUpdatedFromChange} placeholder="От" icon="calendar-clock-outline" onInputFocus={(inputRef) => scheduleFilterFieldScroll('updatedDates', inputRef)} />
-          <FilterInputField styles={styles} label="Дата изменения до" value={updatedTo} onChange={onUpdatedToChange} placeholder="До" icon="calendar-clock-outline" onInputFocus={(inputRef) => scheduleFilterFieldScroll('updatedDates', inputRef)} />
-        </View>
-        <View style={styles.filtersAmountRow} onLayout={(event) => handleFilterFieldLayout('amount', event)}>
-          <FilterInputField styles={styles} label="Сумма от" value={amountMin} onChange={onAmountMinChange} placeholder="От" icon="cash" keyboardType="decimal-pad" onInputFocus={(inputRef) => scheduleFilterFieldScroll('amount', inputRef)} />
-          <FilterInputField styles={styles} label="Сумма до" value={amountMax} onChange={onAmountMaxChange} placeholder="До" icon="cash" keyboardType="decimal-pad" onInputFocus={(inputRef) => scheduleFilterFieldScroll('amount', inputRef)} />
-        </View>
-        <View style={styles.filtersAmountRow} onLayout={(event) => handleFilterFieldLayout('items', event)}>
-          <FilterInputField styles={styles} label="Позиций от" value={itemsMin} onChange={onItemsMinChange} placeholder="От" icon="format-list-numbered" keyboardType="number-pad" onInputFocus={(inputRef) => scheduleFilterFieldScroll('items', inputRef)} />
-          <FilterInputField styles={styles} label="Позиций до" value={itemsMax} onChange={onItemsMaxChange} placeholder="До" icon="format-list-numbered" keyboardType="number-pad" onInputFocus={(inputRef) => scheduleFilterFieldScroll('items', inputRef)} />
-        </View>
-        <FilterLookupField styles={styles} label="Контрагент" icon="account-outline" selected={filterCounterparty} placeholder="Начните вводить название" search={searchCounterparties} onChange={onCounterpartyChange} onFieldLayout={(event) => handleFilterFieldLayout('counterparty', event)} onInputFocus={(inputRef) => scheduleFilterFieldScroll('counterparty', inputRef)} />
-        <FilterSelectField styles={styles} label="Организация" value={organizationGuid} options={organizationOptions} onChange={onOrganizationChange} />
-        <FilterLookupField styles={styles} label="Склад" icon="warehouse" selected={filterWarehouse} placeholder="Начните вводить склад" search={searchWarehouses} onChange={onWarehouseChange} onFieldLayout={(event) => handleFilterFieldLayout('warehouse', event)} onInputFocus={(inputRef) => scheduleFilterFieldScroll('warehouse', inputRef)} />
-        <FilterLookupField styles={styles} label="Вид цены" icon="tag-outline" selected={filterPriceType} placeholder="Начните вводить вид цены" search={searchPriceTypes} onChange={onPriceTypeChange} onFieldLayout={(event) => handleFilterFieldLayout('priceType', event)} onInputFocus={(inputRef) => scheduleFilterFieldScroll('priceType', inputRef)} />
-      </SheetScrollView>
-      <View style={[styles.filtersSheetActions, { paddingBottom: filtersFooterBottomPadding }]}>
-        <PaperButton mode="outlined" onPress={onReset} style={styles.filtersSheetActionButton} labelStyle={styles.filtersSheetActionLabel} contentStyle={styles.filtersSheetActionContent}>
-          Сбросить
-        </PaperButton>
-        <PaperButton mode="contained" onPress={onClose} buttonColor="#0F172A" textColor="#FFFFFF" style={styles.filtersSheetActionButton} labelStyle={styles.filtersSheetActionLabel} contentStyle={styles.filtersSheetActionContent}>
-          Готово
-        </PaperButton>
-      </View>
-    </PickerBottomSheet>
-  );
-}
-
-const OrderCard = React.memo(function OrderCard({
-  wide,
-  order,
-  onPressOrder,
-  onContextAction,
-  loading = false,
-  disabled = false,
-}: {
-  wide: boolean;
-  order: ClientOrder;
-  onPressOrder: (order: ClientOrder) => void;
-  onContextAction: (order: ClientOrder, action: OrderListContextAction) => void;
-  loading?: boolean;
-  disabled?: boolean;
-}) {
-  const scale = React.useRef(new Animated.Value(1)).current;
-  const displayStatus = getOrderDisplayStatus(order);
-  const isDeviceOrder = order.origin === 'device';
-  const offlineDraftStatus = String((order as any).offlineDraftStatus || 'ON_DEVICE');
-  const isPlainDeviceDraft = isDeviceOrder && offlineDraftStatus === 'ON_DEVICE';
-  const isApplicationOnlyDraft = !order.number1c;
-  const hasDebtProblem = displayStatus === 'DEBT';
-  const statusTone = hasDebtProblem ? displayStatus
-    : isPlainDeviceDraft ? 'DRAFT'
-      : isDeviceOrder ? 'QUEUED' : displayStatus;
-  const statusIcon = isPlainDeviceDraft && !hasDebtProblem
-    ? orderStatusIcon('DRAFT')
-    : isDeviceOrder && !hasDebtProblem
-    ? { name: 'cellphone-check', color: '#1D4ED8' }
-    : orderStatusIcon(displayStatus);
-  const submittedVersion = isDeviceOrder ? submittedVersionOf(order) : null;
-  const submissionError = isDeviceOrder ? persistedOrderSubmissionError(order, { includeSubmittedVersion: false }) : null;
-  const hasProblem = hasDebtProblem || !!submissionError || (!isDeviceOrder && orderHasVisibleProblem(order));
-  const itemsCount = getClientOrderItemsCount(order);
-  const offlineStatusLabel: Record<string, string> = {
-    ON_DEVICE: 'Черновик',
-    READY_TO_SEND: 'В очереди на устройстве',
-    PRICE_REVIEW: 'Цены изменились',
-    NEEDS_EDIT: 'Требует исправления',
-    SENDING: 'Отправляется',
-    API_ACCEPTED: 'Принят API · обработка',
-    SEND_ERROR: 'Ошибка отправки',
-  };
-  const statusLabel = isDeviceOrder && !hasDebtProblem
-    ? amendmentStatusLabel(order) || offlineStatusLabel[offlineDraftStatus] || 'Черновик'
-    : getOrderDisplayStatusLabelWithQueue(order);
-  const invoice = getClientOrderInvoicePresentation(order);
-  const profitAvailable = order.profitAvailable === true
-    && order.profit !== null
-    && order.profit !== undefined
-    && Number.isFinite(Number(order.profit));
-  const profit = profitAvailable ? Number(order.profit) : null;
-  const markupPercent = getOrderMarkupPercent(order);
-  const listProfit = profit === null ? null : formatOrderProfitFigure(profit, order.currency, markupPercent);
-  const interactionDisabled = disabled || loading;
-  const queuedForSending = order.syncState === 'QUEUED';
-  const sendFailed = !!(
-    (order.last1cError || order.lastExportError)
-    && (order.number1c || order.sentTo1cAt || Number(order.exportAttempts || 0) > 0)
-  );
-  const isDraft = order.status === 'DRAFT' || (!order.number1c && (order.origin === 'device' || order.origin === 'local'));
-  const canSend = !queuedForSending
-    && !order.hasRealization
-    && order.status !== 'CANCELLED'
-    && ((isDraft && !order.readOnly) || sendFailed);
-  const invoiceAvailable = !!order.invoiceDownloadAvailable || getDownloadableClientOrderInvoices(order).length > 0;
-  const canRequestInvoice = !isDraft
-    && !queuedForSending
-    && order.status !== 'CANCELLED'
-    && !!getClientOrderInvoiceIdentifier(order)
-    && !invoiceAvailable;
-  const contextItems = React.useMemo<ContextMenuItem<OrderListContextAction>[]>(() => [
-    {
-      key: 'order-share',
-      label: 'Поделиться с клиентом',
-      action: 'order-share',
-      icon: 'link-outline',
-      onSelect: () => onContextAction(order, 'order-share'),
-    },
-    {
-      key: 'submit',
-      label: submittedVersion ? 'Проверить и отправить изменения' : sendFailed ? 'Проверить и отправить' : 'Отправить в 1С',
-      action: 'submit',
-      icon: sendFailed ? 'refresh-outline' : 'cloud-upload-outline',
-      visible: canSend,
-      onSelect: () => onContextAction(order, 'submit'),
-    },
-    {
-      key: 'unqueue',
-      label: 'Отменить отправку',
-      action: 'unqueue',
-      icon: 'close-circle-outline',
-      visible: queuedForSending,
-      destructive: true,
-      onSelect: () => onContextAction(order, 'unqueue'),
-    },
-    {
-      key: 'copy',
-      label: 'Копировать',
-      action: 'copy',
-      icon: 'copy-outline',
-      onSelect: () => onContextAction(order, 'copy'),
-    },
-    {
-      key: 'invoice-download',
-      label: 'Скачать счёт',
-      action: 'invoice-download',
-      icon: 'download-outline',
-      visible: invoiceAvailable,
-      onSelect: () => onContextAction(order, 'invoice-download'),
-    },
-    {
-      key: 'invoice-share',
-      label: 'Отправить счёт',
-      action: 'invoice-share',
-      icon: 'share-social-outline',
-      visible: invoiceAvailable,
-      onSelect: () => onContextAction(order, 'invoice-share'),
-    },
-    {
-      key: 'invoice-request',
-      label: 'Запросить счёт',
-      action: 'invoice-request',
-      icon: 'document-text-outline',
-      visible: canRequestInvoice,
-      disabled: invoice.pending || !!order.invoiceRequestPending,
-      onSelect: () => onContextAction(order, 'invoice-request'),
-    },
-  ], [canRequestInvoice, canSend, invoice.pending, invoiceAvailable, onContextAction, order, queuedForSending, sendFailed]);
-  const animateScale = React.useCallback((value: number) => {
-    Animated.spring(scale, {
-      toValue: value,
-      speed: 42,
-      bounciness: 0,
-      useNativeDriver: true,
-    }).start();
-  }, [scale]);
-  return (
-    <ContextMenuTrigger items={contextItems} disabled={interactionDisabled}>
-      {(contextTriggerProps) => (
-        <Animated.View style={[styles.orderCardPressable, { transform: [{ scale }] }]}>
-          <Pressable
-            {...(contextTriggerProps as any)}
-            accessibilityRole="button"
-            accessibilityLabel={`${orderTitle(order)}. Удерживайте для действий`}
-            disabled={interactionDisabled}
-            onPress={() => onPressOrder(order)}
-            onPressIn={() => {
-              if (!interactionDisabled) animateScale(0.986);
-            }}
-            onPressOut={() => animateScale(1)}
-            style={({ pressed }) => [pressed && !interactionDisabled && styles.orderCardPressed]}
-          >
-        <Surface
-          mode="flat"
-          style={[
-            styles.orderCardPaper,
-            isApplicationOnlyDraft && styles.orderCardPaperLocal,
-            hasProblem && styles.orderCardPaperProblem,
-            loading && styles.orderCardPaperLoading,
-          ]}
-        >
-          <View style={styles.orderCardContentPaper}>
-        <View style={styles.orderCardBody}>
-          <View style={[styles.orderCardTopRow, wide && { alignItems: 'center', gap: 16 }]}>
-            {wide ? (
-              <>
-                <View style={{flex: 1.25, minWidth: 0, gap: 4}}>
-                  <Text style={styles.orderTitle} numberOfLines={2}>{order.counterparty?.name || 'Контрагент не выбран'}</Text>
-                  <Text style={styles.orderMetaCompact} numberOfLines={1}>{orderTitle(order)} · {itemsCount} поз.</Text>
-                </View>
-                <Text style={[styles.orderMetaCompact, {flex: 1.1, fontSize: 14, lineHeight: 19}]} numberOfLines={3}>
-                  {getClientOrderDeliveryType(order.deliveryMethod) === 'pickup' ? 'Самовывоз'
-                    : order.deliveryAddress?.fullAddress || order.deliveryAddress?.name || '—'}
-                </Text>
-                <View style={{flex: 0.78, minWidth: 0, gap: 3}}>
-                  <Text style={[styles.orderStatusText, {color: statusIcon.color, fontSize: 14, lineHeight: 18}]} numberOfLines={2}>{statusLabel}</Text>
-                  <Text style={styles.orderMetaCompact}>{formatDateOnly(order.deliveryDate)}</Text>
-                  {invoice.visible && <Text style={[styles.orderMetaCompact, {color: invoice.color}]}>{invoice.listLabel}</Text>}
-                </View>
-              </>
-            ) : (
-              <View style={styles.orderTitleWrap}>
-              <View style={styles.orderDocumentRow}>
-                <MaterialCommunityIcons name="file-document-outline" size={13} color="#2563EB" />
-                <Text style={styles.orderTitle} numberOfLines={1}>{orderTitle(order)}</Text>
-              </View>
-              <View style={styles.orderCounterpartyRow}>
-                <View style={styles.orderCounterpartyIcon}>
-                  <MaterialCommunityIcons name="account-outline" size={12} color="#64748B" />
-                </View>
-                <Text style={styles.orderCounterparty} numberOfLines={1}>{order.counterparty?.name || 'Контрагент не выбран'}</Text>
-              </View>
-            </View>
-            )}
-            <View style={[styles.orderAmountWrap, wide && {width: 165}]}>
-              <Text style={[styles.orderAmount, wide && {fontSize: 17, lineHeight: 21, color: '#0F172A'}]} numberOfLines={1}>{formatMoney(order.totalAmount || 0, order.currency)}</Text>
-              {listProfit && <OrderProfitBadge figure={listProfit} edgeExtension={12} />}
-              <ReadSnapshotLabel hint={orderProfitFreshnessHint(order)} label="Предыдущий расчёт" />
-            </View>
-          </View>
-          {submittedVersion ? (
-            <Text style={styles.orderMetaCompact}>
-              {submittedVersion.number1c ? 'В 1С' : 'В API'}: {submittedVersion.itemsCount} поз. · {formatMoney(submittedVersion.totalAmount || 0, order.currency)}
-              {' · '}На телефоне: {itemsCount} поз.
-            </Text>
-          ) : null}
-          {!wide && (
-          <View style={styles.orderCardBottomRow}>
-            <View style={[styles.orderStatusPill, orderStatusTone(statusTone), hasProblem && styles.orderStatusProblem]}>
-              <MaterialCommunityIcons name={statusIcon.name as any} size={14} color={statusIcon.color} />
-              <Text style={[styles.orderStatusText, { color: statusIcon.color }]} numberOfLines={1}>
-                {statusLabel}
-              </Text>
-            </View>
-            <View style={styles.orderMetaRow}>
-              <View style={styles.orderMetaItem}>
-                <MaterialCommunityIcons name="format-list-numbered" size={13} color="#64748B" />
-                <Text style={styles.orderMetaCompact} numberOfLines={1}>{itemsCount} поз.</Text>
-              </View>
-              <View style={styles.orderMetaItem}>
-                <MaterialCommunityIcons name="truck-outline" size={13} color="#64748B" />
-                <Text style={styles.orderMetaCompact} numberOfLines={1}>{formatDateOnly(order.deliveryDate)}</Text>
-              </View>
-              {invoice.visible ? (
-                <View style={styles.orderMetaItem}>
-                  <MaterialCommunityIcons name={invoice.icon as any} size={13} color={invoice.color} />
-                  <Text style={[styles.orderMetaCompact, { color: invoice.color }]} numberOfLines={1}>
-                    {invoice.listLabel}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          </View>
-          )}
-          {hasProblem ? (
-            <View style={styles.orderProblemRow}>
-              <MaterialCommunityIcons name="alert-circle-outline" size={14} color="#B91C1C" />
-              <Text style={styles.orderProblemText} numberOfLines={2}>
-                {order.shipmentProhibited && !order.isPostedIn1c && !submittedVersion?.isPostedIn1c
-                  ? (order.debtReason || 'Контрагент имеет просроченную задолженность')
-                  : normalizeClientOrderUserErrorMessage(submissionError || order.lastExportError || order.last1cError, 'Документ требует проверки')}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-          </View>
-          {loading ? (
-            <View pointerEvents="none" style={styles.orderCardLoadingOverlay}>
-              <View style={styles.orderCardLoadingScrim} />
-              <ActivityIndicator size={22} color="#2563EB" />
-            </View>
-          ) : null}
-        </Surface>
-          </Pressable>
-        </Animated.View>
-      )}
-    </ContextMenuTrigger>
-  );
-});
-
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { padding: 12, gap: 10 },
+  documentFrame: { position: 'absolute', top: 0, bottom: 0 },
+  documentDock: { position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 80 },
   referenceOverlay: { ...StyleSheet.absoluteFill, zIndex: 380, elevation: 380 },
-  referencePane: { position: 'absolute', left: 0, bottom: 0, borderRightWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  referencePane: { position: 'absolute', bottom: 0, borderRightWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   editorStage: { flex: 1, minHeight: 0, zIndex: 1 },
+  documentCopyLoading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
+  documentCopyLoadingLabel: { fontSize: 13, fontWeight: '500' },
   editorStageHidden: { ...StyleSheet.absoluteFill, opacity: 0 },
   editorPager: { flex: 1, minHeight: 0, width: '100%' },
   editorPagerPage: { flex: 1, minHeight: 0 },
   editorPageScroll: { flex: 1, minHeight: 0 },
   editorItemsContent: { flexGrow: 1 },
   ordersStage: { flex: 1 },
-  ordersStageHidden: { ...StyleSheet.absoluteFill, opacity: 0 },
-  ordersContent: { paddingHorizontal: 0, paddingVertical: 4, gap: 0, paddingBottom: 150 },
-  ordersStickyToolbar: { flexShrink: 0, paddingTop: 8, paddingBottom: 8, backgroundColor: 'transparent', zIndex: 2 },
+  ordersStageHidden: { opacity: 0 },
   contentTablet: { maxWidth: 760, alignSelf: 'center', width: '100%' },
   panelCard: { borderColor: '#DBEAFE', overflow: 'hidden' },
   cardContent: { paddingTop: 0, paddingBottom: 0 },
   panel: { borderRadius: 18, borderWidth: 1, borderColor: '#DBEAFE', padding: 12, gap: 10, shadowColor: '#0F172A', shadowOpacity: 0.06, shadowRadius: 12, elevation: 2 },
   cardStack: { gap: 0 },
-  documentHeaderSlot: { gap: 7 },
-  documentTopTitleRow: { flex: 1, minWidth: 0, minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  documentTopStatusButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  documentTopQueueBadge: { position: 'absolute', top: -5, right: -7, minWidth: 18, height: 18, borderRadius: 999, paddingHorizontal: 4, backgroundColor: '#2563EB', borderWidth: 1.5, borderColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  documentTopQueueBadgeText: { color: '#FFFFFF', fontSize: 9.5, lineHeight: 11, fontWeight: '900', includeFontPadding: false },
-  documentTopTitle: { flex: 1, minWidth: 0, color: '#0F172A', fontSize: 15.5, lineHeight: 19, fontWeight: '900', includeFontPadding: false },
-  documentTopStatusSkeleton: { width: 36, height: 36, borderRadius: 10, backgroundColor: '#E2E8F0' },
-  documentTopNumberSkeleton: { flex: 1, maxWidth: 190, height: 17, borderRadius: 6, backgroundColor: '#E2E8F0' },
-  documentTopActionSkeleton: { width: 32, height: 32, borderRadius: 10, backgroundColor: '#E2E8F0' },
-  documentStatusMenuPaper: { borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  documentStatusMenuText: { fontSize: 13, lineHeight: 17, fontWeight: '900' },
-  documentStatusMenuErrorText: { color: '#B91C1C' },
+  documentHeaderSlot: { gap: 6 },
+  documentTopTitleRow: { flex: 1, minWidth: 0, minHeight: MOBILE_ORDER_DOCUMENT_ACTION_SIZE, flexDirection: 'row', alignItems: 'center', gap: APP_TOOLBAR_LAYOUT.gap },
+  documentTopTitleButton: { flex: 1, minWidth: 0, minHeight: MOBILE_ORDER_DOCUMENT_ACTION_SIZE, justifyContent: 'center' },
+  documentTopTitle: { fontSize: 16, lineHeight: 20, fontWeight: '600', includeFontPadding: false },
+  documentTopStatusSkeleton: { width: 34, height: 34, borderRadius: 17 },
+  documentTopNumberSkeleton: { flex: 1, maxWidth: 165, height: 14, borderRadius: 7 },
+  documentTopActionSkeleton: { width: MOBILE_ORDER_DOCUMENT_ACTION_SIZE, height: MOBILE_ORDER_DOCUMENT_ACTION_SIZE, borderRadius: MOBILE_ORDER_DOCUMENT_ACTION_SIZE / 2 },
+  documentMenu: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
   documentHeaderRightActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  documentHeaderMoreButton: { width: 40, height: 40, borderRadius: 12, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center' },
-  documentHeaderTopMoreButton: { width: 32, height: 32, borderRadius: 10, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center' },
   documentTabsRow: { minHeight: MOBILE_ORDER_DOCUMENT_TABS_HEIGHT },
-  documentTabIndicator: { position: 'absolute', left: 3, top: 3, bottom: 3, borderRadius: 9, backgroundColor: '#DBEAFE', shadowColor: '#1D4ED8', shadowOpacity: 0.14, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
   documentTab: { flex: 1, minWidth: 0, minHeight: MOBILE_ORDER_DOCUMENT_TABS_HEIGHT - 2 * ORDER_DOCUMENT_SEGMENT_INSET, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 4 },
-  documentTabContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
-  documentTabIcon: { width: 16, height: 16, position: 'relative', alignItems: 'center', justifyContent: 'center' },
-  documentTabIconLayer: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   documentTabText: { flexShrink: 1, fontSize: 13, fontWeight: '600', includeFontPadding: false },
   documentTabCountBadge: { minWidth: 20, minHeight: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
   documentTabCountSkeleton: { width: 20, height: 18, borderRadius: 9 },
   documentTabCountText: { fontSize: 11, lineHeight: 13, fontWeight: '600', includeFontPadding: false, fontVariant: ['tabular-nums'] },
-  documentErrorBanner: { minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: '#FECACA', backgroundColor: '#FEF2F2', paddingLeft: 10, paddingRight: 4, paddingVertical: 6, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  documentErrorBannerText: { flex: 1, minWidth: 0, color: '#B91C1C', fontSize: 12.5, lineHeight: 17, fontWeight: '800' },
-  documentErrorDismissButton: { width: 30, height: 30, marginTop: -1, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  documentErrorBanner: { minHeight: 40, borderRadius: 12, paddingLeft: 10, paddingRight: 4, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  documentErrorBannerText: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 17, fontWeight: '500' },
+  documentErrorDismissButton: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   invoicePickerList: { paddingHorizontal: 10, paddingVertical: 8, gap: 6 },
   invoicePickerItem: { minHeight: 58, borderRadius: 8, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#FFFFFF', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 9 },
   invoicePickerIcon: { width: 32, height: 32, borderRadius: 8, backgroundColor: '#FEF2F2', alignItems: 'center', justifyContent: 'center' },
@@ -8419,49 +5840,34 @@ const styles = StyleSheet.create({
   documentBottomSubmitButtonCompact: { minWidth: 62, paddingHorizontal: 7, gap: 4 },
   documentBottomSubmitLabel: { fontSize: 13, fontWeight: '700' },
   flatPressed: { opacity: 0.78 },
-  compactSearchShell: { height: 34, minHeight: 34, flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 2, gap: 6, overflow: 'hidden' },
-  compactSearchInputBase: { flex: 1, minWidth: 0, height: 32, paddingHorizontal: 0, paddingVertical: 0, margin: 0, color: '#0F172A', fontSize: 13, lineHeight: 16, fontWeight: '800', includeFontPadding: false, textAlignVertical: 'center' },
-  compactSearchLoading: { width: 24, height: 28, alignItems: 'center', justifyContent: 'center' },
-  compactSearchClear: { width: 28, height: 28, marginRight: 0, alignItems: 'center', justifyContent: 'center' },
-  compactSearchTrailing: { height: 32, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
-  flatField: { minHeight: 52, borderWidth: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0', backgroundColor: 'transparent', borderRadius: 0, paddingLeft: 8, paddingRight: 5, paddingVertical: 6, flexDirection: 'row', alignItems: 'center' },
-  flatFieldInvalid: { borderBottomWidth: 1.5, borderBottomColor: '#F87171', backgroundColor: '#FFF8F8' },
-  flatFieldIcon: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center', marginRight: 7 },
-  flatFieldTextWrap: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  flatField: { minHeight: 52, borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 7, flexDirection: 'row', alignItems: 'center' },
+  fieldLoadingValue: { height: 19, justifyContent: 'center' },
+  fieldLoadingBar: { height: 10, borderRadius: 5, maxWidth: 220 },
+  fieldLoadingSwitch: { width: 40, height: 20, borderRadius: 10 },
+  fieldLoadingHint: { width: 16, height: 3, borderRadius: 2, opacity: 0.55 },
+  flatFieldIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  flatFieldTextWrap: { flex: 1, minWidth: 0, justifyContent: 'center', gap: 1 },
   flatFieldLabelRow: { minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  flatFieldLabel: { marginBottom: 1, fontSize: 10.5, color: '#64748B', fontWeight: '900', textTransform: 'uppercase' },
-  flatFieldValue: { fontSize: 13, lineHeight: 16, color: '#0F172A', fontWeight: '900' },
-  flatFieldLabelDebtBadge: { marginBottom: 1, flexShrink: 0, color: '#B91C1C', fontSize: 10.5, lineHeight: 13, fontWeight: '900' },
-  flatFieldHelper: { marginTop: 2, fontSize: 11, lineHeight: 13, color: '#64748B', fontWeight: '700' },
-  flatFieldDebtText: { color: '#B91C1C' },
-  flatFieldActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  flatFieldAction: { width: 30, height: 30, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
-  invoiceReadyField: { minHeight: 58, paddingRight: 0 },
+  flatFieldLabel: { fontSize: 11, lineHeight: 14, includeFontPadding: false },
+  flatFieldValue: { fontSize: 14, lineHeight: 19, fontWeight: '600', includeFontPadding: false },
+  flatFieldLabelDebtBadge: { flexShrink: 0, fontSize: 11, lineHeight: 14, fontWeight: '600', includeFontPadding: false },
+  flatFieldHelper: { fontSize: 12, lineHeight: 16, includeFontPadding: false },
+  flatFieldActions: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 6 },
+  invoiceAutoSendControl: { width: 54, height: 38, marginLeft: 6, alignItems: 'flex-end', justifyContent: 'center' },
+  flatFieldAction: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   invoiceFileActions: { flexDirection: 'row', alignItems: 'stretch', alignSelf: 'stretch', gap: 0, marginLeft: 0 },
   invoiceFileAction: { width: 48, minHeight: 44, borderRadius: 0, borderWidth: 0, backgroundColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   invoiceFileActionDivider: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: 'rgba(148, 163, 184, 0.55)' },
-  flatSegmentedField: { minHeight: 58, borderWidth: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0', backgroundColor: 'transparent', borderRadius: 0, paddingLeft: 8, paddingRight: 6, paddingVertical: 6, flexDirection: 'row', alignItems: 'center' },
+  flatSegmentedField: { minHeight: 62 },
   flatSegmentedContent: { flex: 1, minWidth: 0, gap: 4 },
-  flatSegmentedHeader: { minHeight: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
-  flatSegmentedControl: { minHeight: 30, borderRadius: 0, borderWidth: 0, overflow: 'hidden', flexDirection: 'row', gap: 3, backgroundColor: 'transparent' },
-  flatSegmentedOption: { flex: 1, minWidth: 0, minHeight: 28, borderRadius: 7, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center', borderWidth: 0 },
-  flatSegmentedOptionLast: { borderRightWidth: 0 },
-  flatSegmentedOptionActive: { backgroundColor: '#DBEAFE' },
-  flatSegmentedOptionDisabled: { backgroundColor: 'transparent' },
-  flatSegmentedOptionActiveReadOnly: { backgroundColor: 'rgba(219, 234, 254, 0.58)' },
-  flatSegmentedOptionText: { color: '#334155', fontSize: 11.5, lineHeight: 14, fontWeight: '900', includeFontPadding: false },
-  flatSegmentedOptionTextActive: { color: '#1D4ED8' },
-  flatSegmentedOptionTextActiveReadOnly: { color: 'rgba(29, 78, 216, 0.72)' },
-  flatSegmentedUnsupported: { color: '#B45309', fontSize: 10.5, lineHeight: 13, fontWeight: '800', includeFontPadding: false },
+  flatSegmentedOption: { flex: 1, minWidth: 0, minHeight: 30, borderRadius: 15, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  flatSegmentedOptionText: { fontSize: 12, lineHeight: 16, fontWeight: '600', includeFontPadding: false },
   flatResetButton: { width: 42, alignSelf: 'stretch', minHeight: 48, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#FFFFFF', borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   flatDateInput: { borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#FFFFFF', borderRadius: 4, paddingHorizontal: 8, paddingTop: 5, paddingBottom: 6, gap: 3 },
-  flatCommentInput: { width: '100%', alignSelf: 'stretch', minHeight: 58, backgroundColor: 'transparent', fontSize: 13 },
-  flatCommentInputContent: { width: '100%', minHeight: 58, paddingTop: 8, paddingBottom: 8, textAlignVertical: 'top' },
+  flatCommentText: { fontSize: 14, lineHeight: 19, includeFontPadding: false },
+  flatCommentMeasure: { minHeight: 19, opacity: 0 },
+  flatCommentInput: { ...StyleSheet.absoluteFill, margin: 0, padding: 0, backgroundColor: 'transparent', textAlignVertical: 'top' },
   flatInputOutline: { borderRadius: 4, borderColor: '#D8E2F0' },
-  readOnlyFieldSurface: { borderBottomColor: 'rgba(203, 213, 225, 0.64)', backgroundColor: 'transparent' },
-  readOnlyFieldLabel: { color: 'rgba(100, 116, 139, 0.6)' },
-  readOnlyFieldValue: { color: 'rgba(15, 23, 42, 0.62)' },
-  readOnlyInputContent: { color: 'rgba(15, 23, 42, 0.62)' },
   readOnlyInputOutline: { borderColor: 'transparent' },
   title: { fontSize: 19, fontWeight: '900', color: '#1F2937' },
   subtitle: { color: '#64748B', fontSize: 12, fontWeight: '700' },
@@ -8474,7 +5880,6 @@ const styles = StyleSheet.create({
   statsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   mobileMenuWrap: { position: 'relative' },
-  mobileMenuPaper: { borderRadius: 16, backgroundColor: '#FFFFFF' },
   menuAnchorButton: { margin: 0, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DBEAFE' },
   mobileMenuItem: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8 },
   mobileMenuItemText: { fontSize: 14, fontWeight: '800' },
@@ -8503,156 +5908,42 @@ const styles = StyleSheet.create({
   filterGroup: { gap: 8 },
   statusChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   filterChip: { backgroundColor: '#F8FAFC' },
-  ordersToolbar: { backgroundColor: 'transparent', borderRadius: 0, borderWidth: 0, padding: 0, gap: 0, marginBottom: 1 },
-  ordersErrorBanner: { minHeight: 38, marginTop: 7, borderRadius: 10, borderWidth: 1, borderColor: '#FECACA', backgroundColor: '#FEF2F2', paddingLeft: 9, paddingRight: 3, paddingVertical: 6, flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
-  ordersErrorBannerText: { flex: 1, minWidth: 0, color: '#B91C1C', fontSize: 12, lineHeight: 16, fontWeight: '800' },
-  ordersErrorDismissButton: { width: 28, height: 26, alignItems: 'center', justifyContent: 'center' },
-  filtersPickerSheet: { paddingHorizontal: 0, paddingBottom: 0 },
-  filtersScroll: { flex: 1, minHeight: 0 },
-  filtersForm: { gap: 7, paddingHorizontal: 8, paddingBottom: 10 },
-  filtersSection: { gap: 7 },
-  filtersSectionTitle: { display: 'none' },
-  filtersFieldLabel: { marginBottom: 3, fontSize: 10.5, lineHeight: 12, color: '#64748B', fontWeight: '800', textTransform: 'uppercase', includeFontPadding: false },
-  filtersUnifiedField: { height: 42, borderRadius: 4, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', paddingLeft: 8, paddingRight: 8, flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
-  filtersFieldIconSlot: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', marginRight: 8 },
-  filtersFieldContent: { flex: 1, minWidth: 0, height: 40, justifyContent: 'center' },
-  filtersFieldRightSlot: { width: 24, height: 28, alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
-  filtersSelectField: { height: 42, borderRadius: 4, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  filtersSelectText: { width: '100%', minWidth: 0, fontSize: 12, lineHeight: 16, fontWeight: '800', color: '#0F172A', includeFontPadding: false },
-  filtersSelectMenu: { marginTop: 3, borderRadius: 4, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#FFFFFF', overflow: 'hidden' },
-  filtersSelectOption: { minHeight: 34, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#EEF2F7' },
-  filtersSelectOptionSelected: { backgroundColor: '#EFF6FF' },
-  filtersSelectOptionText: { flex: 1, minWidth: 0, fontSize: 11.5, fontWeight: '800', color: '#334155' },
-  filtersSelectOptionTextSelected: { color: '#1D4ED8', fontWeight: '900' },
-  filtersInlineClear: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center' },
-  filtersInputWrap: { flex: 1, minWidth: 0 },
-  filtersTextInput: { height: 42, backgroundColor: '#FFFFFF', fontSize: 12 },
-  filtersTextInputContent: { fontSize: 12, fontWeight: '800', color: '#0F172A' },
-  filtersInnerTextInput: { height: 40, minHeight: 40, backgroundColor: 'transparent', margin: 0, padding: 0 },
-  filtersInnerTextInputContent: { width: '100%', height: 40, minHeight: 40, paddingHorizontal: 0, paddingVertical: 0, paddingTop: 3, margin: 0, fontSize: 12, lineHeight: 16, fontWeight: '800', color: '#0F172A', includeFontPadding: false, textAlignVertical: 'center' },
-  filtersInputOutline: { borderRadius: 4, borderColor: '#CBD5E1' },
-  filtersSuggestions: { marginTop: 3, borderWidth: 1, borderColor: '#D8E2F0', borderRadius: 4, overflow: 'hidden', backgroundColor: '#FFFFFF' },
-  filtersSuggestionItem: { minHeight: 34, paddingVertical: 0 },
-  filtersSuggestionTitle: { fontSize: 11.5, fontWeight: '800', color: '#0F172A' },
-  filtersAmountRow: { flexDirection: 'row', gap: 6 },
-  filtersAmountInput: { flex: 1 },
-  filtersToggle: { height: 42, borderRadius: 4, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  filtersToggleActive: { borderColor: '#BFDBFE', backgroundColor: '#EFF6FF' },
-  filtersToggleText: { width: '100%', minWidth: 0, fontSize: 12, lineHeight: 16, fontWeight: '800', color: '#334155', includeFontPadding: false },
-  filtersToggleTextActive: { color: '#1D4ED8' },
-  filtersSheetActions: { flexShrink: 0, flexDirection: 'row', gap: 6, paddingTop: 8, paddingHorizontal: 8, borderTopWidth: 1, borderTopColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  filtersSheetActionButton: { flex: 1, borderRadius: 4, borderColor: '#CBD5E1' },
-  filtersSheetActionContent: { height: 34 },
-  filtersSheetActionLabel: { fontSize: 12, fontWeight: '900', marginVertical: 0 },
-  filtersFullscreenRoot: { ...StyleSheet.absoluteFill, zIndex: 360, elevation: 360, backgroundColor: '#F8FAFC' },
-  filtersFullscreenHeader: { borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingBottom: 10 },
-  filtersFullscreenHeaderRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  filtersFullscreenTitle: { flex: 1, color: '#0F172A', fontSize: 18, lineHeight: 22, fontWeight: '900' },
-  filtersCloseButton: { width: 40, height: 40, borderRadius: 13, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' },
-  filtersFullscreenScroll: { flex: 1 },
-  filtersFullscreenContent: { paddingHorizontal: 14, paddingTop: 14, gap: 12 },
-  filtersFullscreenFooter: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  filtersFullscreenFooterButton: { flex: 1, borderRadius: 12, borderColor: '#CBD5E1' },
-  filtersFullscreenFooterContent: { minHeight: 44 },
-  filtersFullscreenFooterLabel: { fontSize: 13, fontWeight: '900', marginVertical: 0 },
-  filtersDocumentFieldsBlock: { gap: 8 },
-  filtersLookupOverlay: { ...StyleSheet.absoluteFill, zIndex: 380, elevation: 380, backgroundColor: '#F8FAFC' },
-  filtersLookupTitleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  filtersLookupSearchArea: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8, backgroundColor: '#F8FAFC' },
-  filtersLookupSearch: { height: 40, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', elevation: 0 },
-  productPickerFullscreenList: { flex: 1, minHeight: 0, backgroundColor: '#FFFFFF' },
+  productPickerFullscreenList: { flex: 1, minHeight: 0 },
+  productPickerFooter: { flexDirection: 'row', alignItems: 'center', gap: APP_TOOLBAR_LAYOUT.gap },
+  productPickerFooterAction: { flex: 1, minWidth: 0 },
   productPickerClearSelectionButton: { width: 44, height: 44, borderRadius: 12, borderWidth: 1, borderColor: '#FCA5A5', backgroundColor: '#FEF2F2', alignItems: 'center', justifyContent: 'center' },
   productPickerInitialLoader: { minHeight: 220, flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
-  filtersLookupList: { flex: 1 },
-  filtersLookupListContent: { paddingHorizontal: 14, gap: 6 },
   filtersLookupStateRow: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
   filtersLookupEmpty: { paddingVertical: 22, color: '#64748B', fontSize: 13, lineHeight: 17, fontWeight: '800', textAlign: 'center' },
-  filtersLookupRow: { minHeight: 52, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  filtersLookupRowSelected: { borderColor: '#93C5FD', backgroundColor: '#EFF6FF' },
-  filtersLookupRowText: { flex: 1, minWidth: 0, gap: 2 },
-  filtersLookupRowTitle: { color: '#0F172A', fontSize: 13, lineHeight: 17, fontWeight: '900' },
-  filtersLookupRowMeta: { color: '#64748B', fontSize: 11, lineHeight: 14, fontWeight: '800' },
-  filtersStatusPickerToolbar: { minHeight: 52, paddingHorizontal: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#F8FAFC' },
-  filtersStatusResetButton: { minHeight: 34, borderRadius: 999, borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#EFF6FF', paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
-  filtersStatusResetText: { color: '#2563EB', fontSize: 12, lineHeight: 15, fontWeight: '900' },
-  filtersSectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  filtersLinkText: { color: '#2563EB', fontSize: 12, lineHeight: 15, fontWeight: '900' },
-  filtersStatusGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  filtersStatusChip: { maxWidth: '100%', minHeight: 34, borderRadius: 999, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#FFFFFF', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  filtersStatusChipActive: { borderColor: '#93C5FD', backgroundColor: '#EFF6FF' },
-  filtersStatusChipText: { maxWidth: 190, color: '#334155', fontSize: 12, lineHeight: 15, fontWeight: '800' },
-  filtersStatusChipTextActive: { color: '#1D4ED8' },
-  filtersShowAllButton: { alignSelf: 'flex-start', minHeight: 32, borderRadius: 999, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, backgroundColor: '#EFF6FF' },
-  filtersShowAllText: { color: '#2563EB', fontSize: 12, lineHeight: 15, fontWeight: '900' },
-  filtersAdvancedToggle: { minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#EFF6FF', paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  filtersAdvancedToggleText: { color: '#1D4ED8', fontSize: 13, lineHeight: 17, fontWeight: '900' },
-  filtersAdvancedBlock: { gap: 12 },
   ordersTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   ordersTitle: { fontSize: 16, fontWeight: '900', color: '#0F172A' },
   ordersSubtitle: { marginTop: 1, fontSize: 10.5, fontWeight: '700', color: '#64748B' },
-  ordersCompactToolbarRow: { minHeight: 44, flexDirection: 'row', gap: 7, alignItems: 'center' },
-  ordersSearchbar: { flex: 1, height: 44, minHeight: 44, maxHeight: 44, backgroundColor: '#F4F6F8', borderRadius: 14, borderWidth: 1, borderColor: '#E5EAF0', elevation: 0 },
-  ordersSearchbarInput: { height: 42, minHeight: 0, maxHeight: 42, paddingVertical: 0, marginVertical: 0, fontSize: 14, lineHeight: 18, color: '#0F172A', fontWeight: '800', includeFontPadding: false, textAlignVertical: 'center' },
   ordersActionRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
-  ordersBackButton: { width: 44, height: 44, borderRadius: 14, borderWidth: 1, borderColor: '#E5EAF0', backgroundColor: '#F4F6F8', alignItems: 'center', justifyContent: 'center' },
-  ordersBackButtonPressed: { backgroundColor: '#E9EDF2', transform: [{ scale: 0.97 }] },
-  ordersSearchFilterButton: { width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  ordersSearchFilterButtonPressed: { backgroundColor: '#E5EAF0' },
-  ordersToolbarButtonDisabled: { opacity: 0.56 },
-  ordersFilterBadge: { position: 'absolute', top: 1, right: 0, minWidth: 17, height: 17, borderRadius: 999, paddingHorizontal: 3, backgroundColor: '#2563EB', borderWidth: 1.5, borderColor: '#F4F6F8', alignItems: 'center', justifyContent: 'center' },
-  ordersFilterBadgeText: { color: '#FFFFFF', fontSize: 9, lineHeight: 11, fontWeight: '900' },
-  ordersBottomBar: { position: 'absolute', left: 0, right: 0, bottom: 0, width: '100%', zIndex: 30, elevation: 16, borderTopLeftRadius: 22, borderTopRightRadius: 22, shadowColor: '#0F172A', shadowOpacity: 0.16, shadowRadius: 18, shadowOffset: { width: 0, height: -6 } },
-  ordersBottomGlass: { position: 'relative', zIndex: 2, elevation: 2, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 10, paddingTop: 8 },
-  ordersBottomCreateWrap: { position: 'absolute', left: 10, right: 10, top: -52, height: 44, zIndex: 1, elevation: 0 },
-  ordersBottomCreateButton: { width: '100%', height: 44, borderRadius: 12, borderWidth: 1, borderColor: '#93C5FD', backgroundColor: '#EFF6FF', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, shadowColor: '#0F172A', shadowOpacity: 0.09, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 0 },
-  ordersBottomCreateText: { color: '#1D4ED8', fontSize: 14.5, lineHeight: 18, fontWeight: '900', includeFontPadding: false },
-  ordersBottomMetrics: { minHeight: 88, justifyContent: 'center', rowGap: 2 },
-  ordersBottomMetricsRow: { flexDirection: 'row', alignItems: 'center', columnGap: 10 },
-  ordersBottomMetric: { flex: 1, minWidth: 0, minHeight: 42, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  ordersBottomMetricPressable: { width: '100%' },
-  ordersBottomMetricActionWrap: { flex: 1, minWidth: 0 },
-  ordersBottomMetricIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-  ordersBottomMetricText: { flex: 1, minWidth: 0, gap: 2 },
-  ordersBottomMetricLabel: { color: '#64748B', fontSize: 10.5, lineHeight: 12, fontWeight: '900', textTransform: 'uppercase', includeFontPadding: false },
-  ordersBottomMetricValue: { color: '#0F172A', fontSize: 14.5, lineHeight: 17, fontWeight: '900', includeFontPadding: false },
-  ordersBottomMetricAction: { textDecorationLine: 'underline' },
-  ordersBottomMetricValueSkeleton: { width: '58%', height: 14, borderRadius: 5, backgroundColor: '#DCE4ED' },
   ordersEmptyState: { minHeight: 148, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, paddingVertical: 22, gap: 6 },
   ordersEmptyIcon: { width: 42, height: 42, borderRadius: 999, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   ordersEmptyTitle: { color: '#334155', fontSize: 14, lineHeight: 18, fontWeight: '900', includeFontPadding: false },
   ordersEmptySubtitle: { color: '#64748B', fontSize: 12, lineHeight: 15, fontWeight: '700', includeFontPadding: false, textAlign: 'center' },
-  ordersPaginationLoading: { minHeight: 30, alignItems: 'center', justifyContent: 'center', paddingVertical: 4 },
-  ordersPaginationRetry: { alignSelf: 'center', minHeight: 32, borderRadius: 999, borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#FFFFFF', paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-  ordersPaginationRetryText: { color: '#2563EB', fontSize: 12, lineHeight: 15, fontWeight: '900', includeFontPadding: false },
   ordersScreenSkeleton: { gap: 0 },
   ordersSkeletonToolbar: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
   ordersSkeletonSearch: { flex: 1, height: 44, borderRadius: 12, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#EEF4FB' },
   ordersSkeletonAction: { width: 44, height: 44, borderRadius: 12, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#EEF4FB' },
   ordersSkeletonActionPrimary: { borderColor: '#BBF7D0', backgroundColor: '#DCFCE7' },
   ordersSkeletonList: { gap: 0 },
-  ordersSkeletonCard: { minHeight: 95, borderRadius: 0, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingVertical: 13, justifyContent: 'center', gap: 9 },
-  ordersSkeletonLine: { borderRadius: 5, backgroundColor: '#EEF2F7' },
-  ordersSkeletonLineTitle: { width: '46%', height: 14, backgroundColor: '#E2E8F0' },
+  ordersSkeletonBody: { gap: 6 },
+  ordersSkeletonLine: { borderRadius: 5 },
+  ordersSkeletonLineTitle: { width: '46%', height: 14 },
   ordersSkeletonLineTitleShort: { width: '38%' },
   ordersSkeletonLineWide: { width: '72%', height: 12 },
-  ordersSkeletonLineMeta: { width: '54%', height: 11, backgroundColor: '#F1F5F9' },
-  documentSkeleton: { flex: 1, minHeight: 360, paddingTop: 8 },
-  documentHeaderSkeletonGrid: { gap: 0 },
-  documentHeaderFieldSkeleton: { minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0', backgroundColor: 'transparent', paddingHorizontal: 10, paddingVertical: 8, justifyContent: 'center', gap: 7 },
-  documentHeaderFieldSkeletonWide: { minHeight: 88, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0', backgroundColor: 'transparent', paddingHorizontal: 10, paddingVertical: 10, justifyContent: 'center', gap: 8 },
-  documentSkeletonLabel: { height: 9, borderRadius: 4, backgroundColor: '#E2E8F0' },
-  documentSkeletonLine: { height: 15, borderRadius: 5, backgroundColor: '#EEF2F7' },
-  documentSkeletonLineShort: { width: '58%' },
-  documentItemsSkeletonList: { gap: 0, backgroundColor: '#FFFFFF' },
-  documentItemSkeletonRow: { minHeight: 104, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  documentItemImageSkeleton: { width: 78, height: 78, borderRadius: 8, backgroundColor: '#E2E8F0' },
-  documentItemBodySkeleton: { flex: 1, minWidth: 0, gap: 9 },
-  documentItemMetaSkeletonRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  documentItemMetaSkeleton: { width: 82, height: 12, borderRadius: 5, backgroundColor: '#EEF2F7' },
-  documentItemMetaSkeletonShort: { width: 58, height: 12, borderRadius: 5, backgroundColor: '#F1F5F9' },
-  documentItemBottomSkeletonRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  documentItemQuantitySkeleton: { width: 92, height: 15, borderRadius: 5, backgroundColor: '#EEF2F7' },
-  documentItemAmountSkeleton: { width: 74, height: 17, borderRadius: 5, backgroundColor: '#DBEAFE' },
+  ordersSkeletonLineMeta: { width: '54%', height: 11 },
+  documentSkeletonProduct: { height: 84, marginVertical: 6, borderRadius: 10 },
+  documentSkeletonField: { gap: 5 },
+  documentSkeletonIcon: { width: 18, height: 18, borderRadius: 5 },
+  documentSkeletonLine: { height: 12, borderRadius: 4 },
+  documentSkeletonMeta: { height: 8, borderRadius: 3 },
+  editorNotice: { borderRadius: 14, marginBottom: 6, paddingHorizontal: 12, paddingVertical: 9, gap: 2 },
+  editorNoticeText: { fontSize: 12, lineHeight: 17 },
+  editorNoticeAction: { alignSelf: 'flex-start', minHeight: 36, justifyContent: 'center' },
+  editorNoticeActionText: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
   documentBusyOverlay: { ...StyleSheet.absoluteFill, zIndex: 260, elevation: 260, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 22 },
   documentBusyBlur: { ...StyleSheet.absoluteFill, borderWidth: 0 },
   documentBusyCard: { minWidth: 164, minHeight: 92, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(191, 219, 254, 0.82)', backgroundColor: 'rgba(255, 255, 255, 0.86)', alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 18, paddingVertical: 16, shadowColor: '#0F172A', shadowOpacity: 0.13, shadowRadius: 22, shadowOffset: { width: 0, height: 12 }, elevation: 18 },
@@ -8665,52 +5956,15 @@ const styles = StyleSheet.create({
   orderStat: { flex: 1, minHeight: 28, borderRadius: 4, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   orderStatValue: { fontSize: 13, fontWeight: '900', color: '#0F172A', lineHeight: 15 },
   orderStatLabel: { fontSize: 9.5, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' },
-  orderCardPressable: { width: '100%' },
-  orderCardPressed: { opacity: 0.92 },
-  orderCardPaper: { position: 'relative', borderRadius: 0, borderWidth: 0, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF', overflow: 'hidden' },
-  orderCardPaperLocal: { borderBottomColor: '#BFDBFE', backgroundColor: '#F8FBFF' },
-  orderCardPaperProblem: { borderBottomColor: '#FECACA', backgroundColor: '#FFF7F7' },
-  orderCardPaperLoading: { borderBottomColor: '#BFDBFE' },
-  orderCardContentPaper: { padding: 0, paddingHorizontal: 0, paddingVertical: 0 },
   orderStatusRail: { width: 3, backgroundColor: '#E2E8F0' },
   orderStatusRailSelected: { backgroundColor: '#2563EB' },
-  orderCardBody: { flex: 1, minWidth: 0, paddingHorizontal: 12, paddingVertical: 10, gap: 7 },
-  orderCardTopRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  orderTitleWrap: { flex: 1, minWidth: 0, gap: 4 },
-  orderAmountWrap: { maxWidth: 138, alignItems: 'flex-end', gap: 2 },
-  orderCardBottomRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   orderCard: { borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF', padding: 12, gap: 7 },
-  orderDocumentRow: { alignSelf: 'flex-start', maxWidth: '100%', minHeight: 20, paddingHorizontal: 0, paddingVertical: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  orderTitle: { flexShrink: 1, minWidth: 0, fontSize: 14.5, fontWeight: '900', color: '#0F172A', lineHeight: 18 },
-  orderAmount: { fontSize: 14, lineHeight: 17, fontWeight: '900', color: '#2563EB' },
-  orderProfitRow: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 2 },
-  orderProfit: { flexShrink: 1, fontSize: 10.5, lineHeight: 13, fontWeight: '900' },
+  orderTitle: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 20 },
   orderStatusBadge: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center', borderRadius: 999, paddingHorizontal: 0, paddingVertical: 0 },
-  orderStatusPill: { flexShrink: 0, minHeight: 24, borderRadius: 999, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  orderStatusProblem: { backgroundColor: '#FEE2E2' },
-  orderStatusText: { fontSize: 11, lineHeight: 14, fontWeight: '900' },
-  orderStatusNeutral: { backgroundColor: '#F1F5F9' },
-  orderStatusNeutralText: { color: '#334155' },
-  orderStatusInfo: { backgroundColor: '#DBEAFE' },
-  orderStatusInfoText: { color: '#1D4ED8' },
-  orderStatusSuccess: { backgroundColor: '#DCFCE7' },
-  orderStatusSuccessText: { color: '#166534' },
-  orderStatusDanger: { backgroundColor: '#FEE2E2' },
-  orderStatusDangerText: { color: '#B91C1C' },
-  orderCounterpartyRow: { minHeight: 20, paddingLeft: 0, paddingRight: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  orderCounterpartyIcon: { width: 17, height: 17, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
-  orderCounterparty: { flex: 1, minWidth: 0, fontSize: 12.5, color: '#334155', fontWeight: '800', lineHeight: 15 },
-  orderMetaRow: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'nowrap', gap: 6, alignItems: 'center' },
-  orderMetaItem: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  orderMetaCompact: { fontSize: 11.5, color: '#64748B', fontWeight: '800', lineHeight: 14 },
   orderMetricsRow: { flexDirection: 'row', gap: 6 },
   orderMetric: { flex: 1, minWidth: 0, borderRadius: 6, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 7, paddingVertical: 5 },
   orderMetricLabel: { fontSize: 9, fontWeight: '900', color: '#64748B', textTransform: 'uppercase' },
   orderMetricValue: { marginTop: 2, fontSize: 11.5, fontWeight: '900', color: '#0F172A' },
-  orderProblemRow: { minHeight: 24, borderRadius: 8, backgroundColor: '#FEF2F2', paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  orderProblemText: { flex: 1, minWidth: 0, fontSize: 11, lineHeight: 14, fontWeight: '800', color: '#B91C1C' },
-  orderCardLoadingOverlay: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', zIndex: 4, elevation: 4 },
-  orderCardLoadingScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(248, 250, 252, 0.78)' },
   orderMeta: { fontSize: 12, color: '#64748B', fontWeight: '700' },
   loadMoreButton: { marginTop: 2, borderRadius: 12, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
   pillPaper: { backgroundColor: '#F1F5F9' },
@@ -8730,137 +5984,68 @@ const styles = StyleSheet.create({
   detailsButton: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   detailsButtonPaper: { margin: 0 },
   lineList: { backgroundColor: 'transparent', paddingTop: 0, gap: 0 },
-  productPreviewCard: { height: 96, borderRadius: 0, borderWidth: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0', backgroundColor: 'transparent', overflow: 'hidden', flexDirection: 'row', alignItems: 'stretch' },
-  productPreviewCardReadOnly: { borderBottomColor: 'rgba(203, 213, 225, 0.64)', backgroundColor: 'transparent' },
-  productPreviewCardCancelled: { borderBottomColor: '#CBD5E1', backgroundColor: 'rgba(248, 250, 252, 0.58)' },
-  productPreviewCardInvalid: { borderBottomWidth: 1.5, borderBottomColor: '#EF4444', backgroundColor: '#FFF8F8' },
-  productPreviewCardWithIssue: { height: 114 },
-  productPreviewMedia: { width: 84, height: '100%', backgroundColor: 'transparent', overflow: 'visible', alignItems: 'center', justifyContent: 'center' },
-  productPreviewMediaReadOnly: { backgroundColor: 'transparent' },
+  productPreviewCard: { minHeight: 96, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'stretch' },
+  productPreviewCardWithIssue: { minHeight: 108 },
+  productPreviewMedia: { width: 82, alignItems: 'center', justifyContent: 'center' },
   productPreviewIndexBadge: { position: 'absolute', top: 7, left: 7, minWidth: 22, height: 20, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.88)', alignItems: 'center', justifyContent: 'center' },
-  productPreviewIndexBadgeReadOnly: { backgroundColor: 'rgba(255, 255, 255, 0.64)' },
   productPreviewIndex: { color: '#2563EB', fontSize: 11, fontWeight: '900', textAlign: 'center', lineHeight: 14 },
-  productPreviewIndexReadOnly: { color: 'rgba(37, 99, 235, 0.58)' },
-  productPreviewImage: { width: 72, height: 72, borderRadius: 8, backgroundColor: '#F1F5F9' },
-  productPreviewImageReadOnly: { backgroundColor: 'rgba(241, 245, 249, 0.5)', opacity: 0.72 },
+  productPreviewImage: { width: 72, height: 72, borderRadius: 10 },
   productImagePlaceholder: { alignItems: 'center', justifyContent: 'center' },
-  productImageFrame: { position: 'relative', overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
-  productImageObject: { ...StyleSheet.absoluteFill },
-  productImagePlaceholderFill: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  productImageLoadingOverlay: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(248, 250, 252, 0.74)',
-  },
-  productImagePressed: { opacity: 0.82 },
-  productGalleryOverlay: { ...StyleSheet.absoluteFill, zIndex: 80, elevation: 80, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0B1220' },
-  productGalleryBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: '#0B1220' },
-  productGalleryCard: { maxWidth: '100%', maxHeight: '100%', borderRadius: 0, borderWidth: 0, backgroundColor: '#0B1220', overflow: 'hidden' },
-  productGalleryHeader: { position: 'absolute', left: 10, right: 10, zIndex: 3, minHeight: 50, paddingLeft: 13, paddingRight: 7, paddingVertical: 6, borderRadius: 16, backgroundColor: 'rgba(15, 23, 42, 0.82)', flexDirection: 'row', alignItems: 'center', gap: 10 },
-  productGalleryTitleWrap: { flex: 1, minWidth: 0 },
-  productGalleryTitle: { color: '#FFFFFF', fontSize: 14, lineHeight: 18, fontWeight: '900' },
-  productGallerySubtitle: { marginTop: 1, color: '#CBD5E1', fontSize: 11, lineHeight: 14, fontWeight: '800' },
-  productGalleryHeaderActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  productGalleryCounter: { minWidth: 38, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.12)', color: '#FFFFFF', fontSize: 11, lineHeight: 14, fontWeight: '900', textAlign: 'center' },
-  productGalleryCloseButton: { width: 36, height: 36, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center' },
-  productGallerySlide: { position: 'relative', backgroundColor: '#0B1220', alignItems: 'center', justifyContent: 'center' },
-  productGalleryImage: { ...StyleSheet.absoluteFill },
-  productGalleryLoader: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(11, 18, 32, 0.66)' },
-  productGalleryEmpty: { alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 18 },
-  productGalleryEmptyText: { color: '#64748B', fontSize: 12, lineHeight: 16, fontWeight: '800', textAlign: 'center' },
-  productGalleryThumbsScroll: { position: 'absolute', left: 0, right: 0, zIndex: 3, maxHeight: 70 },
-  productGalleryThumbs: { paddingHorizontal: 12, paddingVertical: 8, gap: 8, borderRadius: 16, backgroundColor: 'rgba(15, 23, 42, 0.72)' },
-  productGalleryThumb: { width: 54, height: 54, borderRadius: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)', backgroundColor: '#FFFFFF', overflow: 'hidden' },
-  productGalleryThumbActive: { borderColor: '#2563EB', borderWidth: 2 },
-  productGalleryThumbImage: { width: '100%', height: '100%' },
-  productPreviewBody: { flex: 1, minWidth: 0, justifyContent: 'center', paddingLeft: 10, paddingRight: 10, paddingVertical: 8, gap: 4 },
+  productPreviewBody: { flex: 1, minWidth: 0, justifyContent: 'center', paddingLeft: 8, paddingVertical: 8, gap: 4 },
   productPreviewTitleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  productPreviewTitle: { color: '#0F172A', fontSize: 13, fontWeight: '900', lineHeight: 16, paddingRight: 28 },
-  productPreviewTitleReadOnly: { color: 'rgba(15, 23, 42, 0.62)' },
-  productPreviewRemoveButton: { position: 'absolute', top: 6, right: 6, width: 26, height: 26, alignItems: 'center', justifyContent: 'center', zIndex: 2 },
+  productPreviewTitle: { fontSize: 14, fontWeight: '600', lineHeight: 19, includeFontPadding: false },
+  productPreviewTitleWithAction: { paddingRight: 30 },
+  productPreviewRemoveButton: { position: 'absolute', top: 5, right: 0, width: 25, height: 25, borderRadius: 13, alignItems: 'center', justifyContent: 'center', zIndex: 2 },
   productPreviewMeta: { color: '#64748B', fontSize: 11, fontWeight: '700', lineHeight: 14, paddingRight: 2 },
-  productPreviewMetaReadOnly: { color: 'rgba(100, 116, 139, 0.58)' },
   productPreviewMetrics: { minHeight: 14, flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 2 },
   productPreviewMetric: { minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  productPreviewMetricValue: { minWidth: 0, flexShrink: 1, color: '#475569', fontSize: 11, fontWeight: '700', lineHeight: 14 },
+  productPreviewMetricValue: { minWidth: 0, flexShrink: 1, fontSize: 11, lineHeight: 15, includeFontPadding: false },
   productPreviewBottomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  productPreviewFormulaRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 3 },
-  productPreviewQuantity: { color: '#334155', fontSize: 13, fontWeight: '900', lineHeight: 16, includeFontPadding: false },
-  productPreviewQuantityReadOnly: { color: 'rgba(15, 23, 42, 0.62)' },
-  productPreviewPackage: { maxWidth: 44, color: '#64748B', fontSize: 12, fontWeight: '900', lineHeight: 15, includeFontPadding: false },
-  productPreviewFormulaSeparator: { color: '#94A3B8', fontSize: 12, fontWeight: '800', lineHeight: 15, includeFontPadding: false },
-  productPreviewFormulaSeparatorReadOnly: { color: 'rgba(148, 163, 184, 0.54)' },
-  productPreviewPrice: { flexShrink: 1, minWidth: 0, color: '#334155', fontSize: 13, fontWeight: '900', lineHeight: 16, includeFontPadding: false },
-  productPreviewPriceReadOnly: { color: 'rgba(15, 23, 42, 0.62)' },
-  productPreviewTotals: { flexShrink: 0, maxWidth: 118, alignItems: 'flex-end', justifyContent: 'center' },
-  productPreviewProfitRow: { minWidth: 0, maxWidth: '46%', marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 3 },
-  productPreviewProfit: { flexShrink: 1, fontSize: 10.5, fontWeight: '900', lineHeight: 12, textAlign: 'right', includeFontPadding: false },
-  productPreviewProfitReadOnly: { opacity: 0.68 },
-  productPreviewTotal: { maxWidth: 112, color: '#2563EB', fontSize: 14, fontWeight: '900', lineHeight: 17, textAlign: 'right', includeFontPadding: false },
-  productPreviewTotalReadOnly: { color: 'rgba(37, 99, 235, 0.58)' },
-  productPreviewIssueText: { color: '#DC2626', fontSize: 10.5, fontWeight: '800', lineHeight: 13, marginTop: 2 },
-  productPreviewCancelledText: { color: '#64748B' },
-  productEditorSheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: 0, paddingTop: 0, overflow: 'hidden', shadowOpacity: 0.08, shadowRadius: 20, shadowOffset: { width: 0, height: -4 } },
+  productPreviewDetails: { flex: 1, minWidth: 0, gap: 4 },
+  productPreviewFormulaRow: { flexDirection: 'row', alignItems: 'baseline', gap: 3 },
+  productPreviewQuantity: { fontSize: 12, fontWeight: '600', lineHeight: 16, includeFontPadding: false },
+  productPreviewPackage: { maxWidth: 44, fontSize: 12, lineHeight: 16, includeFontPadding: false },
+  productPreviewFormulaSeparator: { fontSize: 12, lineHeight: 16, includeFontPadding: false },
+  productPreviewPrice: { flexShrink: 1, minWidth: 0, fontSize: 12, fontWeight: '600', lineHeight: 16, includeFontPadding: false },
+  productPreviewTotals: { alignSelf: 'flex-start', minHeight: 33, maxWidth: '52%', minWidth: 0, alignItems: 'flex-end', gap: 1 },
+  productPreviewTotal: { maxWidth: '100%', fontSize: 15, fontWeight: '700', lineHeight: 18, fontVariant: ['tabular-nums'], textAlign: 'right', includeFontPadding: false },
+  productPreviewIssueText: { fontSize: 11, lineHeight: 15, includeFontPadding: false },
+  productEditorSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: 0, paddingTop: 0, overflow: 'hidden' },
   productEditorScroll: { flex: 1, minHeight: 0 },
-  productEditorContent: { flexShrink: 0, paddingTop: 12, paddingBottom: 10, gap: 10 },
-  productEditorHeaderBlock: { flexShrink: 0, position: 'relative', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  productEditorHeaderBlockReadOnly: { borderBottomColor: 'rgba(226, 232, 240, 0.66)', backgroundColor: 'rgba(255, 255, 255, 0.66)' },
-  productEditorMediaRow: { position: 'relative', height: 142, flexDirection: 'row', alignItems: 'stretch', paddingLeft: 156, paddingRight: 42 },
-  productEditorImageWrap: { position: 'absolute', top: 0, left: 0, width: 156, height: 142, overflow: 'hidden', backgroundColor: '#F3F4F6', borderTopLeftRadius: 18, borderRightWidth: 1, borderRightColor: '#E2E8F0' },
-  productEditorImageWrapReadOnly: { backgroundColor: 'rgba(241, 245, 249, 0.56)', borderRightColor: 'rgba(226, 232, 240, 0.66)' },
-  productEditorImage: { width: 156, height: 142, borderRadius: 0, backgroundColor: '#F3F4F6' },
-  productEditorImageReadOnly: { backgroundColor: 'rgba(241, 245, 249, 0.5)', opacity: 0.72 },
-  productEditorCloseButton: { position: 'absolute', top: 8, right: 8, width: 30, height: 30, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.92)', alignItems: 'center', justifyContent: 'center', zIndex: 3 },
-  productEditorCloseButtonReadOnly: { backgroundColor: 'rgba(255, 255, 255, 0.62)' },
-  productEditorInfo: { flex: 1, minWidth: 0, paddingLeft: 12, paddingRight: 0, paddingVertical: 14, justifyContent: 'center', gap: 9 },
-  productEditorInfoRow: { gap: 1 },
-  productEditorInfoLabel: { color: '#64748B', fontSize: 9.5, lineHeight: 12, fontWeight: '800', textTransform: 'uppercase' },
-  productEditorInfoValue: { color: '#0F172A', fontSize: 12, lineHeight: 15, fontWeight: '800' },
-  productEditorTitle: { color: '#0F172A', fontSize: 15, fontWeight: '800', lineHeight: 19, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 },
-  productEditorLabel: { color: '#64748B', fontSize: 11, lineHeight: 14, fontWeight: '800', textTransform: 'uppercase' },
-  productEditorLabelReadOnly: { color: 'rgba(100, 116, 139, 0.58)' },
-  productEditorFieldsRow: { paddingHorizontal: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  productEditorAdaptiveField: { flexGrow: 0, flexShrink: 0, gap: 5 },
-  productEditorQtyStepper: { width: '100%', height: 52, borderRadius: 5, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', overflow: 'hidden', flexDirection: 'row', alignItems: 'center' },
-  productEditorQtyButton: { width: 40, height: 50, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F8FAFC' },
-  productEditorQtyInput: { flex: 1, height: 50, minHeight: 50, backgroundColor: '#FFFFFF', textAlign: 'center' },
-  productEditorQtyInputContent: { height: 50, paddingHorizontal: 0, fontSize: 18, color: '#0F172A', fontWeight: '800', textAlign: 'center' },
-  productEditorInputOutline: { borderWidth: 0, borderRadius: 0, borderColor: 'transparent' },
-  productEditorPackageRow: { width: '100%', height: 52, borderRadius: 5, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', flexDirection: 'row', overflow: 'hidden', padding: 2 },
-  productEditorPackageReadonly: { width: '100%', height: 52, borderRadius: 5, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
-  productEditorPackageReadonlyText: { color: '#64748B', fontSize: 11, fontWeight: '800' },
-  productEditorPackageButton: { flex: 1, minWidth: 0, height: 46, borderRadius: 3, borderWidth: 1, borderColor: 'transparent', backgroundColor: 'transparent', paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center' },
-  productEditorPackageButtonActive: { borderColor: '#2563EB', backgroundColor: '#FFFFFF' },
-  productEditorPackageText: { color: '#64748B', fontSize: 11, fontWeight: '700' },
-  productEditorPackageTextActive: { color: '#2563EB', fontWeight: '900' },
+  productEditorContent: { paddingVertical: 12, gap: 8 },
+  productEditorHeaderBlock: { flexShrink: 0, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: APP_TOOLBAR_LAYOUT.inset, paddingTop: 10, paddingBottom: 12, gap: 10 },
+  productEditorTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  productEditorTitle: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21, fontWeight: '700', includeFontPadding: false },
+  productEditorCloseButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  productEditorMediaRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  productEditorImageWrap: { width: 88, height: 88, overflow: 'hidden', borderRadius: 12 },
+  productEditorImage: { width: '100%', height: '100%', borderRadius: 12 },
+  productEditorIndexBadge: { position: 'absolute', top: 4, left: 4, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  productEditorIndexText: { fontSize: 10, lineHeight: 13, fontWeight: '600', includeFontPadding: false },
+  productEditorInfo: { flex: 1, minWidth: 0, gap: 5 },
+  productEditorInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
+  productEditorInfoLabel: { flexShrink: 1, fontSize: 12, lineHeight: 16, includeFontPadding: false },
+  productEditorInfoValue: { flexShrink: 1, fontSize: 13, lineHeight: 17, fontWeight: '600', fontVariant: ['tabular-nums'], includeFontPadding: false },
+  productEditorLabel: { fontSize: 12, lineHeight: 16, fontWeight: '500', includeFontPadding: false },
+  productEditorFieldsRow: { paddingHorizontal: APP_TOOLBAR_LAYOUT.inset, flexDirection: 'row', alignItems: 'flex-start', gap: APP_TOOLBAR_LAYOUT.gap },
+  productEditorAdaptiveField: { flex: 1, minWidth: 0, gap: 5 },
+  productEditorQtyStepper: { height: 48, borderRadius: 24, borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center' },
+  productEditorQtyButton: { width: 37, height: 46, alignItems: 'center', justifyContent: 'center' },
+  productEditorQtyInput: { flex: 1, minWidth: 0, height: 46, paddingHorizontal: 0, paddingVertical: 0, fontSize: 16, lineHeight: 20, fontWeight: '600', fontVariant: ['tabular-nums'], textAlign: 'center' },
+  productEditorPackageRow: { height: 48, borderRadius: 16, flexDirection: 'row', padding: 3, gap: 3 },
+  productEditorPackageReadonly: { height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
+  productEditorPackageButton: { flex: 1, minWidth: 0, borderRadius: 13, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  productEditorPackageText: { fontSize: 13, lineHeight: 17, fontWeight: '600', includeFontPadding: false },
   productEditorPriceSkeleton: { position: 'absolute', left: 10, alignSelf: 'center' },
-  productEditorPriceBox: { height: 52, borderRadius: 5, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingRight: 3 },
-  productEditorPriceBoxInvalid: { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
-  productEditorPriceInput: { flex: 1, height: 50, minHeight: 50, backgroundColor: 'transparent' },
-  productEditorPriceInputContent: { height: 50, paddingHorizontal: 7, fontSize: 17, color: '#0F172A', fontWeight: '800', textAlign: 'center' },
-  productEditorCurrency: { marginRight: 7, color: '#64748B', fontSize: 16, fontWeight: '700' },
-  productEditorPriceReset: { width: 32, height: 36, borderLeftWidth: 1, borderLeftColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
-  productEditorFooter: { borderTopWidth: 1, borderTopColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingTop: 9, paddingBottom: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  productEditorReadOnlySurface: { borderColor: 'rgba(203, 213, 225, 0.6)', backgroundColor: 'rgba(255, 255, 255, 0.62)' },
-  productEditorReadOnlySoftSurface: { borderColor: 'rgba(226, 232, 240, 0.66)', backgroundColor: 'rgba(248, 250, 252, 0.56)' },
-  productEditorReadOnlyButton: { opacity: 0.74 },
-  productEditorReadOnlyButtonActive: { borderColor: 'rgba(37, 99, 235, 0.36)', backgroundColor: 'rgba(255, 255, 255, 0.5)' },
-  productEditorReadOnlyText: { color: 'rgba(15, 23, 42, 0.58)' },
-  productEditorReadOnlyMutedText: { color: 'rgba(100, 116, 139, 0.58)' },
-  productEditorReadOnlyInputText: { color: 'rgba(15, 23, 42, 0.62)' },
-  productEditorReadOnlyIconButton: { borderLeftColor: 'rgba(226, 232, 240, 0.62)' },
-  productEditorReadOnlyStepButton: { backgroundColor: 'rgba(248, 250, 252, 0.5)' },
-  productEditorReadOnlyInputSurface: { backgroundColor: 'rgba(255, 255, 255, 0.35)' },
-  productEditorFooterReadOnly: { borderTopColor: 'rgba(226, 232, 240, 0.66)', backgroundColor: 'rgba(255, 255, 255, 0.66)' },
-  productEditorReadOnlyTotalText: { color: 'rgba(15, 23, 42, 0.66)' },
-  productEditorFooterTotalWrap: { flex: 1, minWidth: 0, gap: 4 },
-  productEditorFooterTotalLabel: { color: '#2563EB', fontSize: 11, lineHeight: 14, fontWeight: '900', textTransform: 'uppercase' },
-  productEditorFooterTotalRow: { height: 52, justifyContent: 'center', alignItems: 'flex-start', gap: 1 },
-  productEditorFooterTotal: { color: '#0F172A', fontSize: 22, lineHeight: 25, fontWeight: '900' },
-  productEditorFooterProfitRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 15 },
-  productEditorFooterProfit: { flexShrink: 1, fontSize: 11.5, lineHeight: 14, fontWeight: '900', includeFontPadding: false },
-  productEditorFooterQuantity: { flexGrow: 0, flexShrink: 0, marginLeft: 'auto', gap: 4 },
+  productEditorPriceBox: { height: 48, borderRadius: 16, borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center', paddingRight: 2 },
+  productEditorPriceInput: { flex: 1, minWidth: 0, height: 46, paddingHorizontal: 8, paddingVertical: 0, fontSize: 15, lineHeight: 19, fontWeight: '600', fontVariant: ['tabular-nums'], textAlign: 'center' },
+  productEditorCurrency: { fontSize: 12, lineHeight: 17, fontWeight: '500', includeFontPadding: false },
+  productEditorPriceReset: { width: 32, height: 38, alignItems: 'center', justifyContent: 'center' },
+  productEditorFooter: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: APP_TOOLBAR_LAYOUT.inset, paddingVertical: 12, flexDirection: 'row', alignItems: 'flex-start', gap: APP_TOOLBAR_LAYOUT.gap },
+  productEditorFooterTotalWrap: { flex: 1, minWidth: 0, gap: 5 },
+  productEditorFooterTotalRow: { minHeight: 48, paddingTop: 4, alignItems: 'flex-start', gap: 2 },
+  productEditorFooterTotal: { fontSize: 19, lineHeight: 23, fontWeight: '700', fontVariant: ['tabular-nums'], includeFontPadding: false },
+  productEditorFooterProfitBadge: { minHeight: 15 },
   lineHeaderRow: { minHeight: 24, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 6, paddingVertical: 4, backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
   lineHeaderText: { fontSize: 9, color: '#64748B', fontWeight: '900', textTransform: 'uppercase' },
   lineHeaderNo: { width: 36 },
@@ -8952,31 +6137,7 @@ const styles = StyleSheet.create({
   invalidInput: { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
   total: { fontSize: 18, color: '#111827', fontWeight: '900' },
   itemsFlatSection: { backgroundColor: 'transparent' },
-  itemsToolbarWrap: { position: 'relative', backgroundColor: '#FFFFFF', zIndex: 30, paddingHorizontal: 10, paddingTop: 7, paddingBottom: 9, borderBottomLeftRadius: 18, borderBottomRightRadius: 18 },
-  itemsToolbarHeaderWrap: { position: 'relative', backgroundColor: '#FFFFFF', zIndex: 2 },
   itemsFlatToolbar: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFF', zIndex: 2 },
-  itemsSearchFlat: { flex: 1, height: 36, backgroundColor: '#F8FAFC', borderRadius: 9, borderWidth: 1, borderColor: '#D8E2F0', elevation: 0 },
-  itemsSearchFlatInput: { fontSize: 13, color: '#0F172A', fontWeight: '700' },
-  itemsToolbarButton: { width: 36, height: 36, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  itemsToolbarButtonSuccess: { backgroundColor: '#16A34A' },
-  itemsToolbarButtonDanger: { backgroundColor: '#DC2626' },
-  itemsSearchResults: { position: 'absolute', top: 47, left: 10, right: 10, zIndex: 30, elevation: 12, maxHeight: 224, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: 'rgba(255,255,255,0.96)', overflow: 'hidden', borderRadius: 12, shadowColor: '#0F172A', shadowOpacity: 0.12, shadowRadius: 12, shadowOffset: { width: 0, height: 6 } },
-  itemsSearchResultsPortal: { position: 'absolute', zIndex: 999, elevation: 18, maxHeight: 224, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: 'rgba(255,255,255,0.98)', overflow: 'hidden', borderRadius: 12, shadowColor: '#0F172A', shadowOpacity: 0.14, shadowRadius: 14, shadowOffset: { width: 0, height: 8 } },
-  itemsSearchResultsScroll: { maxHeight: 224 },
-  itemsSearchStateRow: { minHeight: 34, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  itemsSearchStateText: { paddingHorizontal: 8, paddingVertical: 8, color: '#64748B', fontSize: 11.5, fontWeight: '800' },
-  itemsSearchErrorText: { paddingHorizontal: 8, paddingVertical: 8, color: '#B91C1C', fontSize: 11.5, fontWeight: '800' },
-  itemsSearchResultRow: { minHeight: 42, paddingHorizontal: 8, paddingVertical: 5, borderTopWidth: 1, borderTopColor: '#EEF2F7', flexDirection: 'row', alignItems: 'center', gap: 8 },
-  itemsSearchResultIcon: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center' },
-  itemsSearchResultThumbWrap: { width: 34, height: 34, flexShrink: 0, position: 'relative' },
-  itemsSearchResultThumb: { width: 34, height: 34, borderRadius: 8, backgroundColor: 'transparent' },
-  itemsSearchResultThumbBadge: { position: 'absolute', right: -3, bottom: -3, width: 15, height: 15, borderRadius: 999, borderWidth: 1.5, borderColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  itemsSearchResultThumbBadgeAdd: { backgroundColor: '#2563EB' },
-  itemsSearchResultThumbBadgeSelected: { backgroundColor: '#16A34A' },
-  itemsSearchResultTextWrap: { flex: 1, minWidth: 0 },
-  itemsSearchResultTitle: { color: '#0F172A', fontSize: 12, fontWeight: '900', lineHeight: 15 },
-  itemsSearchResultMeta: { marginTop: 1, color: '#64748B', fontSize: 10.5, fontWeight: '700', lineHeight: 13 },
-  itemsSearchLoadMoreSpacer: { height: 8 },
   searchbar: { backgroundColor: '#FFFFFF', borderRadius: 12, borderWidth: 1, borderColor: '#CBD5E1', elevation: 0 },
   searchbarInput: { minHeight: 0, fontSize: 14, color: '#0F172A' },
   pickerToolbar: { paddingHorizontal: 8, paddingTop: 6, paddingBottom: 4, gap: 6 },
@@ -9000,24 +6161,14 @@ const styles = StyleSheet.create({
   pickerSearchFlat: { flex: 1, minWidth: 0, height: 34, backgroundColor: '#FFFFFF', borderRadius: 4, borderWidth: 1, borderColor: '#CBD5E1', elevation: 0 },
   productPickerSearchFlat: { flex: 1, minWidth: 0 },
   pickerSearchInputFlat: { fontSize: 13, color: '#0F172A', fontWeight: '800' },
-  pickerListContent: { paddingBottom: 20, flexGrow: 1 },
-  pickerFlatRow: { minHeight: 54, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingLeft: 10, paddingRight: 8, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pickerAddressChoice: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pickerAddressAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  pickerAddressFooter: { backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 10, gap: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#CBD5E1' },
-  warehouseGroupHeader: { minHeight: 38, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#D8E2F0', backgroundColor: '#F1F5F9', flexDirection: 'row', alignItems: 'center', gap: 7 },
-  warehouseGroupHeaderText: { color: '#334155', fontSize: 12, lineHeight: 16, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 0.35 },
+  pickerListContent: { flexGrow: 1 },
+  pickerAddressFooter: { gap: 8 },
+  warehouseGroupHeader: { minHeight: 30, paddingHorizontal: APP_TOOLBAR_LAYOUT.inset, paddingVertical: 5, justifyContent: 'center' },
+  warehouseGroupHeaderText: { flexShrink: 1, fontSize: 12, lineHeight: 16, fontWeight: '600' },
   productPickerRow: { minHeight: 84, paddingLeft: 5, paddingRight: 10, paddingVertical: 2, gap: 8 },
-  pickerFlatRowSelected: { borderColor: '#BFDBFE', backgroundColor: '#EFF6FF' },
   productPickerThumb: { width: 80, height: 80, borderRadius: 10, backgroundColor: 'transparent' },
   productPickerQuantityThumb: { width: '100%', flex: 1, borderRadius: 6, backgroundColor: 'transparent' },
   productPickerThumbDisabled: { opacity: 0.55 },
-  pickerFlatTextWrap: { flex: 1, minWidth: 0 },
-  pickerFlatTitle: { color: '#0F172A', fontSize: 12.5, fontWeight: '900', lineHeight: 15 },
-  pickerFlatTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pickerFlatTitleDebt: { color: '#991B1B', flexShrink: 1 },
-  pickerDebtBadge: { color: '#B91C1C', fontSize: 10, lineHeight: 14, fontWeight: '900', backgroundColor: '#FEE2E2', borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1 },
-  pickerFlatMeta: { marginTop: 1, color: '#64748B', fontSize: 10.5, fontWeight: '800', lineHeight: 12.5 },
   productPickerMetaRow: { marginTop: 3, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 10, rowGap: 2 },
   productPickerMetaRowCompact: { marginTop: 1, columnGap: 7, flexWrap: 'nowrap' },
   productPickerMetaItem: { minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 3 },
@@ -9025,11 +6176,6 @@ const styles = StyleSheet.create({
   productPickerMetaValueCompact: { fontSize: 10, lineHeight: 12 },
   productPickerSelectedText: { marginTop: 3, color: '#1D4ED8', fontSize: 11, lineHeight: 13, fontWeight: '900' },
   productPickerAlreadyText: { marginTop: 3, color: '#B91C1C', fontSize: 11, lineHeight: 13, fontWeight: '900' },
-  pickerRowSurface: { backgroundColor: '#FFFFFF' },
-  pickerRowTitle: { color: '#111827', fontSize: 15, fontWeight: '800' },
-  pickerRowMeta: { color: '#64748B', fontSize: 12, fontWeight: '600' },
-  pickerRowDisabled: { color: '#B91C1C' },
-  pickerRowChevron: { alignSelf: 'center', marginVertical: 10 },
   pickerFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14 },
   pickerFooterText: { color: '#64748B', fontSize: 12, fontWeight: '700' },
   productCard: { borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF', padding: 12, gap: 7 },

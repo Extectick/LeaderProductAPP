@@ -1,4 +1,5 @@
 const sensitiveKey = /password|token|authorization|cookie|secret|api.?key|dsn|latitude|longitude|coordinates|(?:^|_)(?:lat|lng|lon)(?:$|_)|address|phone|email|document|payload|body/i;
+export const diagnosticComponentIdentifier = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 
 export function redactDiagnosticText(value: string): string {
   return value
@@ -9,6 +10,24 @@ export function redactDiagnosticText(value: string): string {
     .replace(/https?:\/\/[^\s]+/gi, '[url]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
     .slice(0, 2000);
+}
+
+export function extractAppErrorFrames(componentStack: unknown, jsStack: unknown) {
+  const lines = (stack: unknown) => typeof stack === 'string' ? stack.slice(0, 24000).split('\n', 48) : [];
+  const components = new Set<string>();
+  const jsFrames = new Set<string>();
+  const componentLines = lines(componentStack);
+  for (const line of componentLines) {
+    const name = /^\s*(?:at|in)\s+([A-Za-z_$][\w.$]{0,99})(?=\s|$)/.exec(line)?.[1];
+    if (name && diagnosticComponentIdentifier.test(name) && components.size < 32) components.add(name);
+  }
+  // JS frames come first so production Hermes offsets survive the frame cap.
+  for (const line of [...lines(jsStack).slice(1), ...componentLines]) {
+    const position = /\.(?:bundle|hbc|[cm]?js|tsx?)(?:\?[^\s)]*)?:(\d{1,9}:\d{1,9})(?=\)|\s*$)/.exec(line)?.[1];
+    if (position) jsFrames.add(position);
+    if (jsFrames.size === 24) break;
+  }
+  return { components: [...components], jsFrames: [...jsFrames] };
 }
 
 export function scrubDiagnosticValue(value: unknown, depth = 0): any {

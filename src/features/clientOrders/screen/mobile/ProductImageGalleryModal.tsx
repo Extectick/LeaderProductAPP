@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Pressable, FlatList, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { ActivityIndicator, Portal, Surface, Text } from 'react-native-paper';
 import { Image as ExpoImage } from 'expo-image';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -45,36 +45,57 @@ export function getProductGalleryImages(item: any): ProductGalleryImage[] {
   return result;
 }
 
+const galleryKey = (image: ProductGalleryImage, index: number) => `${index}:${image.key}`;
+
 export function ProductImageGalleryModal({
   styles = galleryStyles,
   gallery,
   onClose,
 }: {
   styles?: any;
-  gallery: { title: string; subtitle?: string | null; images: ProductGalleryImage[]; index: number } | null;
+  gallery: ProductGallery | null;
   onClose: () => void;
+}) {
+  if (!gallery?.images.length) return null;
+  return <GalleryContent key={gallery.images[0].previewUrl + ':' + gallery.index}
+    gallery={gallery} styles={styles} onClose={onClose} />;
+}
+
+function GalleryContent({ gallery, styles, onClose }: {
+  gallery: ProductGallery; styles: typeof galleryStyles; onClose: () => void;
 }) {
   const { width, height } = useWindowDimensions();
   const { top: safeTop, bottom: safeBottom } = useSafeAreaInsets();
-  const scrollRef = React.useRef<any>(null);
-  const [activeIndex, setActiveIndex] = React.useState(gallery?.index || 0);
-  const images = gallery?.images || [];
+  const scrollRef = React.useRef<FlatList<ProductGalleryImage>>(null);
+  const thumbs = React.useRef<FlatList<ProductGalleryImage>>(null);
+  const images = gallery.images;
+  const initial = Math.max(0, Math.min(gallery.index, images.length - 1));
+  const [activeIndex, setActiveIndex] = React.useState(initial);
   const stageWidth = width;
   const stageHeight = height;
+  const pageLayout = React.useCallback((_: unknown, index: number) => ({
+    length: width, offset: width * index, index,
+  }), [width]);
+  const showSlide = React.useCallback(({item}: {item: ProductGalleryImage}) => (
+    <ProductGallerySlide key={item.previewUrl} image={item} width={width} height={height} styles={styles} />
+  ), [height, styles, width]);
 
+  const previousWidth = React.useRef(width);
+  React.useLayoutEffect(() => {
+    if (previousWidth.current === width) return;
+    previousWidth.current = width;
+    scrollRef.current?.scrollToOffset({ offset: activeIndex * width, animated: false });
+  }, [activeIndex, width]);
   React.useEffect(() => {
-    if (!gallery) return;
-    const nextIndex = Math.min(Math.max(gallery.index || 0, 0), Math.max(gallery.images.length - 1, 0));
-    setActiveIndex(nextIndex);
-    requestAnimationFrame(() => scrollRef.current?.scrollTo?.({ x: nextIndex * stageWidth, animated: false }));
-  }, [gallery?.title, gallery?.index, gallery?.images.length, stageWidth]);
+    if (!images || images.length < 2) return;
+    thumbs.current?.scrollToOffset({ offset: Math.max(0, activeIndex * 62 + 39 - width / 2), animated: false });
+  }, [activeIndex, images, width]);
 
-  if (!gallery || !images.length) return null;
 
   const scrollToIndex = (index: number) => {
     const nextIndex = Math.min(Math.max(index, 0), images.length - 1);
     setActiveIndex(nextIndex);
-    scrollRef.current?.scrollTo?.({ x: nextIndex * stageWidth, animated: true });
+    scrollRef.current?.scrollToOffset({ offset: nextIndex * stageWidth, animated: Math.abs(nextIndex - activeIndex) <= 1 });
   };
 
   return (
@@ -96,8 +117,16 @@ export function ProductImageGalleryModal({
               </Pressable>
             </View>
           </View>
-          <ScrollView
+          <FlatList
             ref={scrollRef}
+            data={images}
+            renderItem={showSlide}
+            keyExtractor={galleryKey}
+            initialScrollIndex={initial}
+            getItemLayout={pageLayout}
+            initialNumToRender={1}
+            maxToRenderPerBatch={2}
+            windowSize={3}
             horizontal
             pagingEnabled
             showsHorizontalScrollIndicator={false}
@@ -107,21 +136,21 @@ export function ProductImageGalleryModal({
               setActiveIndex(Math.min(Math.max(nextIndex, 0), images.length - 1));
             }}
             style={{ width: stageWidth }}
-          >
-            {images.map((image) => (
-              <ProductGallerySlide key={image.key} image={image} width={stageWidth} height={stageHeight} styles={styles} />
-            ))}
-          </ScrollView>
+          />
           {images.length > 1 ? (
-            <ScrollView
+            <FlatList
+              ref={thumbs}
               horizontal
+              data={images}
+              extraData={activeIndex}
+              keyExtractor={galleryKey}
+              windowSize={3}
+              initialNumToRender={8}
               showsHorizontalScrollIndicator={false}
               style={[styles.productGalleryThumbsScroll, { bottom: Math.max(safeBottom, 8) + 8 }]}
               contentContainerStyle={styles.productGalleryThumbs}
-            >
-              {images.map((image, index) => (
+              renderItem={({item: image, index}) => (
                 <Pressable
-                  key={`thumb-${image.key}`}
                   accessibilityRole="button"
                   accessibilityLabel={`Показать изображение ${index + 1}`}
                   onPress={() => scrollToIndex(index)}
@@ -131,10 +160,10 @@ export function ProductImageGalleryModal({
                     pressed && styles.flatPressed,
                   ]}
                 >
-                  <ExpoImage source={{ uri: image.thumbUrl }} style={styles.productGalleryThumbImage} contentFit="contain" cachePolicy="memory-disk" />
+                  <ExpoImage source={{ uri: image.thumbUrl }} style={styles.productGalleryThumbImage} contentFit="contain" allowDownscaling cachePolicy={image.thumbUrl === image.previewUrl ? 'disk' : 'memory-disk'} />
                 </Pressable>
-              ))}
-            </ScrollView>
+              )}
+            />
           ) : null}
         </Surface>
       </View>
@@ -156,13 +185,6 @@ function ProductGallerySlide({
   const imageSource = React.useMemo(() => ({ uri: image.previewUrl }), [image.previewUrl]);
   const [loading, setLoading] = React.useState(!loadedProductImageUris.has(image.previewUrl) && !failedProductImageUris.has(image.previewUrl));
   const [failed, setFailed] = React.useState(failedProductImageUris.has(image.previewUrl));
-
-  React.useEffect(() => {
-    const nextFailed = failedProductImageUris.has(image.previewUrl);
-    const nextLoaded = loadedProductImageUris.has(image.previewUrl);
-    setLoading(!nextLoaded && !nextFailed);
-    setFailed(nextFailed);
-  }, [image.previewUrl]);
 
   React.useEffect(() => {
     if (!loading || failed) return undefined;
@@ -195,7 +217,8 @@ function ProductGallerySlide({
           source={imageSource}
           style={styles.productGalleryImage}
           contentFit="contain"
-          cachePolicy="memory-disk"
+          allowDownscaling
+          cachePolicy="disk"
           onLoadStart={() => {
             if (!loadedProductImageUris.has(image.previewUrl) && !failedProductImageUris.has(image.previewUrl)) {
               setLoading(true);

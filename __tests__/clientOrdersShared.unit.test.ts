@@ -665,8 +665,8 @@ describe('clientOrdersShared validation and payload', () => {
   it('maps read-only 1C payment and delivery values to application choices', () => {
     expect(normalizeClientOrderPaymentForm('Безналичная')).toBeNull();
     expect(normalizeClientOrderPaymentForm('Наличная')).toBe('Наличная');
-    expect(normalizeClientOrderDeliveryMethod('СиламиПеревозчика')).toBe('ДоКлиента');
-    expect(normalizeClientOrderDeliveryMethod('Силами перевозчика по адресу')).toBe('ДоКлиента');
+    expect(normalizeClientOrderDeliveryMethod('СиламиПеревозчика')).toBe('СиламиПеревозчика');
+    expect(normalizeClientOrderDeliveryMethod('Силами перевозчика по адресу')).toBe('СиламиПеревозчикаПоАдресу');
     expect(normalizeClientOrderDeliveryMethod('Самовывоз')).toBe('Самовывоз');
 
     expect(normalizeDraftOrder(draft({
@@ -674,7 +674,7 @@ describe('clientOrdersShared validation and payload', () => {
       deliveryMethod: 'СиламиПеревозчика',
     }))).toMatchObject({
       paymentForm: null,
-      deliveryMethod: 'ДоКлиента',
+      deliveryMethod: 'СиламиПеревозчика',
     });
   });
 

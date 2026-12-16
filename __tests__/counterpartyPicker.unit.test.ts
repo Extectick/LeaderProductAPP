@@ -2,9 +2,9 @@ import React from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import TestRenderer, { act } from 'react-test-renderer';
 import { CounterpartyPicker } from '../src/features/clientOrders/screen/mobile/CounterpartyPicker';
-import { SearchPickerScreen } from '../src/features/clientOrders/screen/mobile/OrderDirectoryPickerScreen';
+import { SearchPickerScreen } from '../src/features/clientOrders/screen/mobile/SearchPickerScreen';
 
-jest.mock('../src/features/clientOrders/screen/mobile/OrderDirectoryPickerScreen', () => ({
+jest.mock('../src/features/clientOrders/screen/mobile/SearchPickerScreen', () => ({
   SearchPickerScreen: jest.fn(() => null),
 }));
 jest.mock('../src/features/clientOrders/components/OrderDocumentSegmentedTrack', () => ({

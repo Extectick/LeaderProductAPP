@@ -4,7 +4,7 @@ import type {ClientOrdersFilters} from '../../clientOrdersShared';
 
 function customerFilters(customerGuid:string,organizationGuid:string,query:string,status:string):ClientOrdersFilters {
   return {search:query.trim(),statuses:status?[status]:[],counterpartyGuid:customerGuid,organizationGuid,
-    amountMin:'',amountMax:'',deliveryDateFrom:'',deliveryDateTo:'',updatedFrom:'',updatedTo:'',itemsMin:'',itemsMax:'',
+    amountMin:'',amountMax:'',deliveryMethod: '', deliveryDateFrom:'',deliveryDateTo:'',updatedFrom:'',updatedTo:'',itemsMin:'',itemsMax:'',
     syncState:'',warehouseGuid:'',priceTypeGuid:'',hasNumber1c:'',onlyProblems:false};
 }
 function sameFilters(actual:Partial<ClientOrdersFilters>|undefined,expected:ClientOrdersFilters){

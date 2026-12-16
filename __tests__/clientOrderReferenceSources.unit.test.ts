@@ -73,8 +73,9 @@ it('uses current online records and honors all picker filters instead of old loc
 
 it.each(selectors)('%s remains available immediately offline when cached', async (entity, search) => {
   setServerUnavailable('Network error');
-  readLocal.mockResolvedValue([cached]);
-  await expect(search({ limit: 10 })).resolves.toMatchObject({ items: [{ guid: 'cached' }], localOffline: true });
+  const reference = entity === 'agreements' || entity === 'contracts';
+  readLocal.mockResolvedValue([{...cached, ...(reference ? {status:'Действует',purpose:'Реализация',counterpartyGuid:'client'} : {})}]);
+  await expect(search({ limit: 10, ...(reference ? {counterpartyGuid:'client'} : {}) })).resolves.toMatchObject({ items: [{ guid: 'cached' }], localOffline: true });
   expect(readLocal).toHaveBeenCalledWith(entity);
   expect(api).not.toHaveBeenCalled();
 });
@@ -185,7 +186,7 @@ it('filters and paginates offline records without bypassing the selected organiz
   setServerUnavailable('Network error');
   readLocal.mockResolvedValue([
     { guid: 'wrong', name: 'Договор', organization: { guid: 'other' }, counterparty: { guid: 'client' } },
-    ...['first', 'second', 'third'].map((guid) => ({ guid, name: 'Договор', organization: { guid: 'org' }, counterparty: { guid: 'client' } })),
+    ...['first', 'second', 'third'].map((guid) => ({ guid, name: 'Договор', status:'Действует', purpose:'Реализация', organization: { guid: 'org' }, counterparty: { guid: 'client' } })),
   ]);
   await expect(searchClientOrderContracts({ organizationGuid: 'org', counterpartyGuid: 'client', search: 'договор', limit: 1, offset: 1 }))
     .resolves.toMatchObject({ items: [{ guid: 'second', organizationGuid: 'org', counterpartyGuid: 'client' }], meta: { total: 3, count: 1, hasMore: true } });
@@ -214,4 +215,25 @@ it('keeps concurrent online selector requests deduplicated', async () => {
   resolve({ ok: true, status: 200, data: { items: [online] } });
   expect(await Promise.all([first, second])).toHaveLength(2);
   expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('sanitizes online agreement children without consulting offline catalogs',async()=>{
+ api.mockResolvedValue({ok:true,status:200,data:{items:[{guid:'a',name:'Agreement',warehouse:{guid:'w',name:'Inactive',isActive:false},priceType:{guid:'p'}}]}} as any);
+ expect((await searchClientOrderAgreements({organizationGuid:'org',counterpartyGuid:'client'})).items)
+  .toEqual([{guid:'a',name:'Agreement',warehouse:null,priceType:null}]);
+ expect(readLocal).not.toHaveBeenCalled();
+});
+it('offline agreement children require matching available catalog rows for the same user',async()=>{
+ setServerUnavailable('Network error');
+ readLocal.mockImplementation(async(entity)=>entity==='agreements'?[{guid:'a',name:'Agreement',status:'Действует',organizationGuid:'org',counterpartyGuid:'client',warehouse:{guid:'w'},priceType:{guid:'p'}}]
+  :entity==='warehouses'?[{guid:'w',name:'Warehouse',isActive:true}]
+  :entity==='price-types'?[{guid:'p',name:'Inactive price',isActive:false}]:[]);
+ const result=await searchClientOrderAgreements({organizationGuid:'org',counterpartyGuid:'client'},{expectedUserId:121});
+ expect(result.items).toMatchObject([{guid:'a',warehouse:{guid:'w',name:'Warehouse'},priceType:null,priceTypeGuid:null}]);
+ expect(readLocal).toHaveBeenCalledWith('warehouses',121);expect(readLocal).toHaveBeenCalledWith('price-types',121);expect(api).not.toHaveBeenCalled();
+});
+it('does not use offline agreement or child catalogs to bypass an authorization rejection',async()=>{
+ api.mockResolvedValue({ok:false,status:403,message:'Denied'} as any);
+ await expect(searchClientOrderAgreements({organizationGuid:'org',counterpartyGuid:'client'})).rejects.toMatchObject({status:403});
+ expect(readLocal).not.toHaveBeenCalled();
 });

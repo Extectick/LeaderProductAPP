@@ -1,4 +1,3 @@
-jest.mock('moti/skeleton', () => ({Skeleton: 'Skeleton'}));
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { ProductPickerRow } from '../src/features/clientOrders/screen/mobile/ProductPickerRow';
@@ -6,32 +5,28 @@ import { ProductPickerQuantityControl } from '../src/features/clientOrders/scree
 import { applyProductPickerQuantity, productPickerQuantity, type ProductQuantityChange } from '../src/features/clientOrders/lib/productPickerQuantity';
 import { buildNewItem } from '../src/features/clientOrders/lib/clientOrdersShared';
 
+jest.mock('../context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light' }) }));
 jest.mock('react-native', () => {
-  const React = require('react');
-  const host = (name: string) => ({ children, ...props }: any) => React.createElement(name, props, children);
-  const TextInput = React.forwardRef((props: any, ref: any) => {
+  const React = jest.requireActual('react');
+  const host = (name: string) => function MockHost({ children, ...props }: any) { return React.createElement(name, props, children); };
+  const TextInput = React.forwardRef(function MockTextInput(props: any, ref: any) {
     React.useImperativeHandle(ref, () => ({ blur: () => props.onBlur?.() }));
     return React.createElement('TextInput', props);
   });
-  return { Pressable: host('Pressable'), View: host('View'), TextInput, StyleSheet: { create: (s: any) => s } };
+  return { Platform: { OS: 'ios' }, Pressable: host('Pressable'), View: host('View'), TextInput, StyleSheet: { create: (s: any) => s } };
 });
-const mockMetricRender = jest.fn();
 jest.mock('react-native-paper', () => {
-  const React = require('react');
-  const host = (name: string) => ({ children, ...props }: any) => React.createElement(name, props, children);
-  const Tooltip = (props: any) => {
-    mockMetricRender(props.title);
-    return React.createElement('Tooltip', props, props.children);
-  };
-  return { Text: host('Text'), Tooltip, IconButton: host('IconButton') };
+  const React = jest.requireActual('react');
+  const host = (name: string) => function MockHost({ children, ...props }: any) { return React.createElement(name, props, children); };
+  return { Text: host('Text'), Tooltip: host('Tooltip'), Portal: host('Portal'), IconButton: host('IconButton') };
 });
-jest.mock('@expo/vector-icons', () => ({ MaterialCommunityIcons: (props: any) => require('react').createElement('Icon', props) }));
+jest.mock('@expo/vector-icons', () => ({ MaterialCommunityIcons: (props: any) => jest.requireActual('react').createElement('Icon', props) }));
 
 const item = { guid: 'p', name: 'Угорь', code: 'УТ-123', packages: [], isWeight: true,
   baseUnit: { guid: 'kg', name: 'Килограмм', symbol: 'кг' }, receiptPrice: 1290, basePrice: 1650 };
 const renderThumbnail = jest.fn(() => React.createElement('Thumbnail' as any));
 const noOp = () => {};
-const rowProps = { item, baseQuantity: 0, lastPurchasedDate: null, renderThumbnail,
+const rowProps = { item, quantity: 0, unit: 'кг', fractional: true, renderThumbnail,
   hasPriceType: true, hasWarehouse: true, onChangeQuantity: noOp, onOpen: noOp, onLongPress: noOp };
 const button = (view: TestRenderer.ReactTestRenderer, icon: string) => view.root.findAllByType('IconButton' as any).find(node => node.props.icon === icon)!;
 const input = (view: TestRenderer.ReactTestRenderer) => view.root.findByType('TextInput' as any);
@@ -55,15 +50,18 @@ describe('compact product picker controls', () => {
     const text = view.root.findAllByType('Text' as any).map(node => node.props.children).join(' ');
     expect(text).not.toMatch(/Себест|УТ-123|Уже в заказе/);
     expect(text.replace(/\s/g, '')).toContain('1290₽');
+    const metricProps = view.root.findAllByType('Tooltip' as any).map(node => node.props);
+    expect(metricProps).toHaveLength(3);
     const plusStyle = button(view, 'plus').props.style;
     expect(button(view, 'plus').props.size).toBe(17);
     expect(view.root.findAllByType('IconButton' as any)).toHaveLength(1);
-    mockMetricRender.mockClear();
-    act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, baseQuantity: 3 })));
-    expect(mockMetricRender).not.toHaveBeenCalled();
+    act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, quantity: 3 })));
     expect(button(view, 'plus').props.style).toBe(plusStyle);
     expect(button(view, 'plus').props.size).toBe(17);
     expect(renderThumbnail).toHaveBeenCalledTimes(1);
+    view.root.findAllByType('Tooltip' as any).forEach((node, index) => {
+      expect(node.props).toBe(metricProps[index]);
+    });
     expect(input(view).props.selectTextOnFocus).toBe(true);
     const counter = view.root.findAllByType('View' as any).find(node => node.props.testID === 'product-counter-p')!;
     expect(counter.props.style).toMatchObject({ flexDirection: 'row', minHeight: 36 });
@@ -75,7 +73,7 @@ describe('compact product picker controls', () => {
     let view!: TestRenderer.ReactTestRenderer;
     try {
       act(() => { view = TestRenderer.create(React.createElement(ProductPickerRow, {
-        ...rowProps, lastPurchasedDate: '2026-09-24',
+        ...rowProps, item: { ...item, lastPurchasedDate: '2026-09-24' },
       })); });
       const photo = () => view.root.findAllByType('View' as any).find(node => node.props.testID === 'product-thumbnail-p')!;
       const badge = () => photo().findAllByType('View' as any).find(node => node.props.testID === 'product-history-p')!;
@@ -84,11 +82,11 @@ describe('compact product picker controls', () => {
       expect(badge().props.accessibilityLabel).toBe('Брал 19 дн. назад');
       expect(badge().findByType('Text' as any).props.children.join('')).toBe('19 дн.');
       expect(view.root.findAllByType('Text' as any).map(node => node.props.children).join(' ')).not.toMatch(/Брал|назад/);
-      act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, lastPurchasedDate: '2026-10-13' })));
+      act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, item: { ...item, lastPurchasedDate: '2026-10-13' } })));
       expect(badge().findByType('Text' as any).props.children.join('')).toBe('0 дн.');
       expect(badge().props.accessibilityLabel).toBe('Брал сегодня');
       for (const lastPurchasedDate of [undefined, '2026-10-14', '2026-02-30']) {
-        act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, lastPurchasedDate: lastPurchasedDate ?? null })));
+        act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, item: { ...item, lastPurchasedDate } })));
         expect(badge()).toBeUndefined();
       }
     } finally {
@@ -190,14 +188,121 @@ test('each unknown metric has an accessible skeleton only while its own data is 
   let view!: TestRenderer.ReactTestRenderer;
   act(() => {view = TestRenderer.create(React.createElement(ProductPickerRow, {...rowProps,
     item: {...item, basePrice: null, receiptPrice: null, stock: null, freshness}}));});
-  expect(view.root.findAllByType('Skeleton' as any)).toHaveLength(3);
+  const placeholders = () => view.root.findAllByType('View' as any).filter(node =>
+    node.props.testID?.startsWith('product-metric-loading-'));
+  expect(placeholders()).toHaveLength(3);
+  expect(placeholders().map(node => node.props.style[1].height + 2 * node.props.style[1].marginVertical))
+    .toEqual([24, 16, 16]);
   expect(view.root.findAllByType('View' as any).filter(node => node.props.accessibilityState?.busy)).toHaveLength(3);
   act(() => view.update(React.createElement(ProductPickerRow, {...rowProps,
     item: {...item, stock: {available: 0}, freshness}})));
-  expect(view.root.findAllByType('Skeleton' as any)).toHaveLength(0);
+  expect(placeholders()).toHaveLength(0);
   act(() => view.update(React.createElement(ProductPickerRow, {...rowProps,
     item: {...item, basePrice: null, receiptPrice: null, stock: null, freshness: {...freshness, commercialPending: false, receiptPricePending: false}}})));
-  expect(view.root.findAllByType('Skeleton' as any)).toHaveLength(0);
+  expect(placeholders()).toHaveLength(0);
   expect(view.root.findAllByType('Text' as any).filter(node => node.props.children === '—')).toHaveLength(3);
+  act(() => view.unmount());
+});
+
+it('keeps unrelated metrics mounted without rendering them on photo or individual price updates', () => {
+  let view!: TestRenderer.ReactTestRenderer;
+  const render = (product: typeof item & {imageHash?: string}) =>
+    React.createElement(ProductPickerRow, { ...rowProps, item: product });
+  act(() => { view = TestRenderer.create(render(item)); });
+  const tooltips = () => view.root.findAllByType('Tooltip' as any).map(node => node.props.children);
+  const [sale, stock, cost] = tooltips();
+  expect(sale).toBeDefined();
+  act(() => view.update(render({...item, imageHash: 'image'})));
+  expect(tooltips()[0]).toBe(sale);
+  act(() => view.update(render({...item, basePrice: 1700})));
+  expect(tooltips()[0]).not.toBe(sale);
+  expect(tooltips()[1]).toBe(stock);
+  expect(tooltips()[2]).toBe(cost);
+  act(() => view.unmount());
+});
+
+it('reuses the counter on photo and price updates and dispatches the latest product on tap', async () => {
+  const onChangeQuantity = jest.fn();
+  let view!: TestRenderer.ReactTestRenderer;
+  const props = { ...rowProps, onChangeQuantity };
+  act(() => { view = TestRenderer.create(React.createElement(ProductPickerRow, props)); });
+  const plus = button(view, 'plus').props;
+  const fresh = { ...item, basePrice: 999, imageHash: 'fresh' };
+  act(() => view.update(React.createElement(ProductPickerRow, { ...props, item: fresh })));
+  expect(button(view, 'plus').props).toBe(plus);
+  await act(async () => plus.onPress());
+  expect(onChangeQuantity).toHaveBeenCalledWith(fresh, {delta: 1});
+  act(() => view.unmount());
+});
+
+it('mounts Android hints only on long press and clears them when a cell is recycled', () => {
+  const platform = jest.requireMock('react-native').Platform;
+  platform.OS = 'android';
+  jest.useFakeTimers();
+  let view!: TestRenderer.ReactTestRenderer;
+  try {
+    act(() => { view = TestRenderer.create(React.createElement(ProductPickerRow, rowProps)); });
+    const metric = () => view.root.findAllByType('Pressable' as any).find(node =>
+      node.props.accessibilityLabel?.startsWith('Цена продажи'))!;
+    const show = () => act(() => metric().props.onLongPress({nativeEvent: {pageY: 300}}));
+    expect(view.root.findAllByType('Tooltip' as any)).toHaveLength(0);
+    expect(view.root.findAllByType('Portal' as any)).toHaveLength(0);
+    show();
+    expect(view.root.findAllByType('Portal' as any)).toHaveLength(1);
+    act(() => metric().props.onPressOut());
+    act(() => jest.advanceTimersByTime(1500));
+    expect(view.root.findAllByType('Portal' as any)).toHaveLength(0);
+    show();
+    act(() => view.update(React.createElement(ProductPickerRow, { ...rowProps, item: {...item, guid: 'b'} })));
+    expect(view.root.findAllByType('Portal' as any)).toHaveLength(0);
+    act(() => jest.advanceTimersByTime(6000));
+    act(() => view.update(React.createElement(ProductPickerRow, rowProps)));
+    expect(view.root.findAllByType('Portal' as any)).toHaveLength(0);
+  } finally {
+    platform.OS = 'ios';
+    act(() => view?.unmount());
+    jest.useRealTimers();
+  }
+});
+
+it('recycles add buttons, isolates typing and ignores late native events from an earlier assignment', async () => {
+  const onChangeQuantity = jest.fn();
+  const props = {...rowProps, quantity: 3, onChangeQuantity};
+  const next = {...item, guid: 'second', name: 'Треска'};
+  let view!: TestRenderer.ReactTestRenderer;
+  act(() => { view = TestRenderer.create(React.createElement(ProductPickerRow, props)); });
+  const plus = button(view, 'plus');
+  const oldTap = plus.props.onPress;
+  const oldInput = input(view).props;
+  act(() => { oldInput.onFocus(); oldInput.onChangeText(''); });
+  act(() => view.update(React.createElement(ProductPickerRow, {...props, item: next, quantity: 7})));
+  expect(button(view, 'plus')).toBe(plus);
+  expect(input(view).props.value).toBe('7');
+  act(() => { input(view).props.onFocus(); input(view).props.onChangeText('7,'); });
+  onChangeQuantity.mockClear();
+  await act(async () => { oldTap(); oldInput.onChangeText('3'); oldInput.onBlur(); oldInput.onSubmitEditing(); });
+  expect(onChangeQuantity).not.toHaveBeenCalled();
+  expect(input(view).props.value).toBe('7,');
+  await act(async () => button(view, 'plus').props.onPress());
+  expect(onChangeQuantity).toHaveBeenCalledWith(next, {delta: 1});
+  act(() => view.unmount());
+});
+
+it('skips reformatting unchanged stock and cost from a new network snapshot', () => {
+  const freshness = {stale:false, commercialPending:false, priceStatus:'snapshot', stockStatus:'snapshot'};
+  const render = (price: number, reserved: number) => React.createElement(ProductPickerRow, {
+    ...rowProps, item: {...item, baseUnit:{...item.baseUnit}, stock:{available:5, myReserved:reserved},
+      freshness:{...freshness, commercialCheckedAt:String(price)}, basePrice:price} as any,
+  });
+  let view!: TestRenderer.ReactTestRenderer;
+  act(() => { view = TestRenderer.create(render(20, 1)); });
+  const metrics = () => view.root.findAllByType('Tooltip' as any).map(node => node.props.children);
+  const [sale,stock,cost] = metrics();
+  act(() => view.update(render(25, 1)));
+  expect(metrics()[0]).not.toBe(sale);
+  expect(metrics()[1]).toBe(stock);
+  expect(metrics()[2]).toBe(cost);
+  act(() => view.update(render(25, 2)));
+  expect(metrics()[1]).not.toBe(stock);
   act(() => view.unmount());
 });

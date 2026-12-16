@@ -1,20 +1,21 @@
 import React from 'react';
 import { useOrderLoopStage } from './orderLoopStage';
 import { ClientOrdersErrorBoundary } from './ClientOrdersErrorBoundary';
-import { ActivityIndicator, BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useFocusEffect, useIsFocused } from 'expo-router/react-navigation';
 import { AuthContext } from '@/context/AuthContext';
 import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
 import { useNotificationViewport } from '@/context/NotificationViewportContext';
 import { useServicesHeaderSlot } from '@/src/features/services/headerSlotContext';
+import { useServiceCatalogExit } from '@/src/features/navigation/useServiceCatalogExit';
 import { logger } from '@/utils/logger';
 import { getProfile } from '@/utils/userService';
 import { isClientOrdersOnecUserLinked } from '../lib/clientOrdersAccess';
 import ClientOrdersMobileLayout from './mobile/ClientOrdersMobileLayout';
 import {ClientOrderLinkedScreen} from '../ClientOrderLinkedScreen';
-import ClientOrdersDesktopLayout from './desktop/ClientOrdersDesktopLayout';
 
-function ClientOrdersScreenContent() {
+function ClientOrdersScreenContent({ onExit, routeLeaving }: { onExit: () => void; routeLeaving: boolean }) {
   const linkedParams=useLocalSearchParams<{orderGuid?:string|string[];orderBaseKey?:string|string[]}>();
   const linkedSource=linkedParams.orderBaseKey!==undefined;
   const router = useRouter();
@@ -28,7 +29,10 @@ function ClientOrdersScreenContent() {
   const closeOverlayRef = React.useRef<(() => boolean) | null>(null);
   useOrderLoopStage(linkedSource ? 'linked-order' : Platform.OS === 'web' ? 'web-workspace' : null);
   const isOnecUserMissing = Boolean(!linkedSource && auth && !auth.isLoading && !isClientOrdersOnecUserLinked(auth.profile));
-  const exitToServices = React.useCallback(() => {if(linkedSource&&router.canGoBack())router.back();else router.replace('/services');}, [router,linkedSource]);
+  const exitToServices = React.useCallback(() => {
+    if (linkedSource && router.canGoBack()) router.back();
+    else onExit();
+  }, [linkedSource, onExit, router]);
 
   React.useLayoutEffect(() => {
     if (!isOnecUserMissing) return undefined;
@@ -69,7 +73,7 @@ function ClientOrdersScreenContent() {
     return unsubscribe;
   }, [navigation]);
 
-  React.useEffect(() => {
+  useFocusEffect(React.useCallback(() => {
     if (Platform.OS === 'web') return;
 
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -79,7 +83,7 @@ function ClientOrdersScreenContent() {
     });
 
     return () => subscription.remove();
-  }, [exitToServices]);
+  }, [exitToServices]));
 
   if(linkedSource)return <ClientOrderLinkedScreen orderGuid={linkedParams.orderGuid} orderBaseKey={linkedParams.orderBaseKey} onBack={exitToServices}/>;
 
@@ -137,19 +141,26 @@ function ClientOrdersScreenContent() {
   // The web workspace owns its responsive panes. Replacing it at a breakpoint
   // destroys the live draft/input state while the user is resizing the window.
   if (Platform.OS === 'web') {
+    // Avoid evaluating the desktop workspace and table dependencies on native.
+    const ClientOrdersDesktopLayout = (require('./desktop/ClientOrdersDesktopLayout') as typeof import('./desktop/ClientOrdersDesktopLayout')).default;
     return <ClientOrdersDesktopLayout />;
   }
 
-  return <ClientOrdersMobileLayout registerBackOverlayHandler={registerBackOverlayHandler} />;
+  return <ClientOrdersMobileLayout onExit={onExit} routeLeaving={routeLeaving} registerBackOverlayHandler={registerBackOverlayHandler} />;
 }
 
 export default function ClientOrdersScreen() {
   const router = useRouter();
-  const exitToServices = React.useCallback(() => router.replace('/services'), [router]);
+  const focused = useIsFocused();
+  const { leaving, leave } = useServiceCatalogExit(focused, () => router.dismissTo('/services'));
+  const exitToServices = React.useCallback(() => {
+    Keyboard.dismiss();
+    leave();
+  }, [leave]);
 
   return (
     <ClientOrdersErrorBoundary onExit={exitToServices}>
-      <ClientOrdersScreenContent />
+      <ClientOrdersScreenContent onExit={exitToServices} routeLeaving={leaving} />
     </ClientOrdersErrorBoundary>
   );
 }

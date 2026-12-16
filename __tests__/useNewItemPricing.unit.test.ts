@@ -41,7 +41,7 @@ test('new unknown lines render immediately and fill with one debounced online ba
   expect(draft.items).toHaveLength(2); expect(draft.items[0].basePrice).toBeNull(); expect(batch).not.toHaveBeenCalled();
   await tick();
   expect(batch).toHaveBeenCalledTimes(1);
-  expect(batch).toHaveBeenCalledWith(expect.objectContaining({productGuids: ['p', 'q'], counterpartyGuid: 'client'}), {onlineOnly: true});
+  expect(batch).toHaveBeenCalledWith(expect.objectContaining({productGuids: ['p', 'q'], counterpartyGuid: 'client'}), expect.objectContaining({onlineOnly: true, expectedUserId: 1, signal: expect.any(Object)}));
   expect(draft.items.map(line => line.basePrice)).toEqual([123, 45]);
   expect(draft.items[0]).toMatchObject({productWeight: 2, weightUnit: {guid: 'kg'}});
   expect(draft.items[1].productWeight).toBe(3);

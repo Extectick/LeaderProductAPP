@@ -97,6 +97,8 @@ export const API_ENDPOINTS = {
   },
   CLIENT_ORDERS: {
     LIST: '/api/client-orders',
+    SHIPMENT_DAYS: '/api/client-orders/shipment-days',
+    DIAGNOSTIC: (id: string) => `/api/client-orders/diagnostics/${encodeURIComponent(id)}`,
     BY_CLIENT_ID: (clientOrderId: string) =>
       `/api/client-orders/by-client-id/${encodeURIComponent(clientOrderId)}`,
     OFFLINE_MANIFEST: '/api/client-orders/offline/manifest',

@@ -125,6 +125,22 @@ describe('Help approved prototype tokens and primitive geometry',()=>{
     const button=screen!.root.findByProps({accessibilityRole:'button'});
     expect(StyleSheet.flatten(typeof button.props.style==='function' ? button.props.style({pressed:true}) : button.props.style)).toMatchObject({height:48,borderRadius:24,transform:[{scale:1}]});
   });
+  test('attached primary actions keep their shared edge while pressed', async () => {
+    const press = jest.fn();
+    await act(async () => {
+      screen = TestRenderer.create(React.createElement(HelpPrimaryButton, {
+        text: 'Новый заказ клиента', onPress: press, surfaceStyle: { borderTopLeftRadius: 0, borderTopRightRadius: 0 },
+      }));
+    });
+    const button = screen!.root.findAllByProps({ accessibilityRole: 'button' })
+      .find(node => typeof node.props.style === 'function')!;
+    expect(StyleSheet.flatten(button.parent!.props.style)).toMatchObject({
+      borderRadius: 24, borderTopLeftRadius: 0, borderTopRightRadius: 0, overflow: 'hidden',
+    });
+    expect(StyleSheet.flatten(button.props.style({ pressed: true }))).toMatchObject({ height: 48, transform: [{ scale: 1 }] });
+    await act(async () => button.props.onPress());
+    expect(press).toHaveBeenCalledTimes(1);
+  });
   test('active archive uses a circular soft surface',async()=>{
     await act(async()=>{screen=TestRenderer.create(React.createElement(HelpIcon,{name:'archive',label:'Открытые обращения',active:true}));});
     const button=screen!.root.findByProps({accessibilityLabel:'Открытые обращения'});
@@ -133,8 +149,27 @@ describe('Help approved prototype tokens and primitive geometry',()=>{
   });
   test('dock blur starts at the composer edge and extends through the safe area',async()=>{
     await act(async()=>{screen=TestRenderer.create(React.createElement(HelpDock,{children:null}));});
-    expect(StyleSheet.flatten(screen!.root.findByProps({testID:'help-dock-backdrop'}).props.style).top).toBe(8);
+    expect(StyleSheet.flatten(screen!.root.findByProps({testID:'help-dock-backdrop'}).props.style).top).toBe(-10);
     expect(StyleSheet.flatten(screen!.root.findByProps({testID:'help-dock-backdrop'}).parent!.props.style)).toMatchObject({paddingHorizontal:8,paddingTop:8,paddingBottom:42});
+  });
+  test('an opt-in dock blur feathers above the controls without changing their measured height', async () => {
+    const material = { featherSize: 36, surfaceOpacity: 0.88 };
+    await act(async () => {
+      screen = TestRenderer.create(React.createElement(HelpDock, { edgeMaterial: material, children: null }));
+    });
+    const backdrop = screen!.root.findByProps({ testID: 'help-dock-backdrop' });
+    expect(StyleSheet.flatten(backdrop.props.style).top).toBe(-36);
+    expect(StyleSheet.flatten(backdrop.parent!.props.style)).toMatchObject({ paddingTop: 8, paddingBottom: 42 });
+    expect(backdrop.findByType(HelpBlurSurface).props).toMatchObject(material);
+  });
+  test('a backdrop pinned to the bottom control includes its height and the dock safe area', async () => {
+    await act(async () => {
+      screen = TestRenderer.create(React.createElement(HelpDock, { backdropContentHeight: 48, children: null }));
+    });
+    const backdrop = screen!.root.findByProps({ testID: 'help-dock-backdrop' });
+    const frame = StyleSheet.flatten(backdrop.props.style);
+    expect(frame).toMatchObject({ position: 'absolute', left: 0, right: 0, bottom: 0, height: 90 });
+    expect(frame.top).toBeUndefined();
   });
   test('zero-height keyboard reports cannot remove the dock safe area during opening',async()=>{
     jest.spyOn(Keyboard,'isVisible').mockReturnValue(true);
@@ -196,14 +231,14 @@ describe('Help blur startup and target lifecycle',()=>{
     const next=screen!.root.findAllByType('BlurView' as any).slice(-1)[0].props.blurTarget;
     expect(next).not.toBe(oldBinding);expect(next.current).toBe(second);
   });
-  test('light mode uses the shared panel blur intensity and its own clear color',async()=>{
+  test.each([[undefined, 54], [30, 30]] as const)('light mode supplies its own clear color with requested intensity %s', async (intensity, expected) => {
     mockTheme='light';
-    await act(async()=>{screen=TestRenderer.create(React.createElement(HelpBlurSurface,{target:{current:{} as View}}));});
+    await act(async()=>{screen=TestRenderer.create(React.createElement(HelpBlurSurface,{target:{current:{} as View},intensity}));});
     expect(StyleSheet.flatten(screen!.root.findByProps({testID:'app-blur-preparing'}).props.style).backgroundColor).toBeUndefined();
     await act(async()=>layout());
     const blurs=screen!.root.findAllByType('BlurView' as any);
     expect(blurs).toHaveLength(1);
-    expect(blurs[0].props).toMatchObject({tint:'light',frameClearColor:'#F7F9FC',intensity:54,blurMethod:'dimezisBlurViewSdk31Plus'});
+    expect(blurs[0].props).toMatchObject({tint:'light',frameClearColor:'#F7F9FC',intensity:expected,blurMethod:'dimezisBlurViewSdk31Plus'});
   });
 });
 

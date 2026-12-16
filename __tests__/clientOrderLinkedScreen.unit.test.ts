@@ -5,8 +5,12 @@ import {Colors} from '../constants/Colors';
 let mockParams:any={};
 let mockTheme='light';
 jest.mock('../hooks/useThemeColor',()=>({useThemeColor:(_props:any,key:string)=>require('../constants/Colors').Colors[mockTheme][key]}));
-const mockBack=jest.fn(),mockReplace=jest.fn(),mockHeader=jest.fn();
-jest.mock('expo-router',()=>({useLocalSearchParams:()=>mockParams,useRouter:()=>({back:()=>mockBack(),replace:(...args:any[])=>mockReplace(...args),canGoBack:()=>true}),useNavigation:()=>({addListener:()=>()=>{}})}));
+const mockBack=jest.fn(),mockReplace=jest.fn(),mockDismissTo=jest.fn(),mockHeader=jest.fn();
+jest.mock('expo-router',()=>({useLocalSearchParams:()=>mockParams,useRouter:()=>({back:()=>mockBack(),replace:(...args:any[])=>mockReplace(...args),dismissTo:(...args:any[])=>mockDismissTo(...args),canGoBack:()=>true}),useNavigation:()=>({addListener:()=>()=>{}})}));
+jest.mock('expo-router/react-navigation',()=>({
+ useFocusEffect:(effect:any)=>require('react').useEffect(effect,[effect]),
+ useIsFocused:()=>true,
+}));
 jest.mock('../context/AuthContext',()=>({AuthContext:require('react').createContext(null)}));
 jest.mock('../utils/config',()=>({API_BASE_URL:'https://dev.test'}));
 jest.mock('../utils/clientOrdersService',()=>({getClientOrder:jest.fn()}));
@@ -22,7 +26,7 @@ jest.mock('../utils/logger',()=>({logger:{captureException:jest.fn()}}));
 jest.mock('../src/shared/monitoring',()=>({captureException:jest.fn()}));
 import {AuthContext} from '../context/AuthContext';
 import {getClientOrder} from '../utils/clientOrdersService';
-import ClientOrdersScreen from '../src/features/clientOrders/screen/ClientOrdersScreen';
+import ClientOrdersScreen from '../app/(main)/services/client_orders/index';
 import {ClientOrderLinkedScreen} from '../src/features/clientOrders/ClientOrderLinkedScreen';
 const guid='b8b8cb5c-d9b9-11f1-9d3e-f6ac37589664';
 const order={guid,number1c:'НСК-77',sourceBaseKey:'torg2026',readOnly:true,items:[],events:[]} as any;
@@ -71,4 +75,21 @@ test('linked order loading uses the same dark service surface and accent instead
  await act(async()=>{view=TestRenderer.create(tree(121,ClientOrderLinkedScreen as any));});
  try{const screen=view.root.findByProps({testID:'client-order-linked-screen'});expect(StyleSheet.flatten(screen.props.style).backgroundColor).toBe(Colors.dark.background);}
  finally{await act(async()=>view.unmount());}
+});
+
+
+test('native orders route gives the mobile workspace an exit and prepares it before dismissing',async()=>{
+ mockParams={};
+ let view!:TestRenderer.ReactTestRenderer;
+ await act(async()=>{view=TestRenderer.create(React.createElement(AuthContext.Provider,{
+  value:{isAuthenticated:true,isLoading:false,profile:{id:121,employeeProfile:{onecUserGuid:guid}}} as any,
+ },React.createElement(ClientOrdersScreen)));});
+ try {
+  const workspace=()=>view.root.findAll(node=>node.type==='MutableMobileWorkspace')[0];
+  expect(workspace().props.routeLeaving).toBe(false);
+  await act(async()=>workspace().props.onExit());
+  expect(workspace().props.routeLeaving).toBe(true);
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});
+  expect(mockDismissTo).toHaveBeenCalledWith('/services');
+ }finally{await act(async()=>view.unmount());}
 });

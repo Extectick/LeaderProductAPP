@@ -1,3 +1,5 @@
+jest.mock('moti/skeleton', () => ({Skeleton: 'Skeleton'}));
+jest.mock('../context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light' }) }));
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import {StockEntityCard} from '../src/features/entityCards/StockEntityCard';

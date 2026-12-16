@@ -255,3 +255,21 @@ export function finalizedOrderMatchesDeviceDraft(entry: RecoverableDeviceDraft,
     && currentHeaderMatches(local, current.payload)
     && matchingCommercialLines(local.items, current.payload.items, currentLineMatches);
 }
+
+export function postedOrderConfirmsDuplicateSubmission(entry: RecoverableDeviceDraft, order: ClientOrder, userId: number) {
+  const accepted = order.acceptedClientOperation;
+  if (entry.intent !== 'SUBMIT' || order.origin === 'device' || !order.guid || !order.number1c
+    || order.clientOrderId !== entry.clientOrderId || order.createdByUser?.id !== userId
+    || order.syncState !== 'SYNCED' || order.isPostedIn1c !== true
+    || order.lastExportError || order.last1cError || order.cancelRequestedAt
+    || accepted?.intent !== 'SUBMIT' || !Number.isInteger(accepted.clientRevision)
+    || accepted.clientRevision <= 0 || accepted.clientRevision !== order.clientRevision
+    || accepted.clientRevision >= entry.clientRevision || !entry.payload.items.length) return false;
+
+  // Compare the input acknowledged by the API, since 1C can normalize
+  // the saved document. Exclude transport metadata, but compare all order fields.
+  const { integrity: _integrity, geoEvents: _geo, saveReason: _reason, ...savedInput } = entry.payload;
+  const date = Date.parse(savedInput.deliveryDate ?? '');
+  const draftInput = Number.isFinite(date) ? { ...savedInput, deliveryDate: new Date(date).toISOString() } : savedInput;
+  return canonicalSubmissionJson(draftInput) === canonicalSubmissionJson(accepted.payload);
+}

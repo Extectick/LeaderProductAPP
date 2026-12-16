@@ -8,6 +8,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/AppHeader';
 import {AppDesktopDialog} from '@/components/ui/AppDesktopDialog';
+import { AppPickerListRow } from '@/components/ui/AppPickerListRow';
+import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
 import {APP_LAYOUT} from '@/src/shared/layout/appLayout';
 import { useOptionalTabBarVisibility } from '@/components/Navigation/TabBarVisibilityContext';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
@@ -47,6 +49,7 @@ function ageLabel(value?: string | null) {
 }
 
 export default function TrackingServiceScreen() {
+  const colors = useAppSurfaceTheme();
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -332,14 +335,14 @@ export default function TrackingServiceScreen() {
           onSearchChange={(value) => { setQuery(value); setUsersOffset(0); setUsers([]); setUsersHasMore(false); }}
           data={users} keyExtractor={(user) => String(user.id)} extraData={selectedUser?.id}
           contentContainerStyle={{ paddingBottom: desktopWeb?12:bottomInset }}
-          renderItem={({ item }) => <List.Item
-            title={displayName(item)} titleNumberOfLines={2} description={employeeDescription(item)} descriptionNumberOfLines={2}
-            titleStyle={styles.employeeName} descriptionStyle={styles.employeeDescription}
-            style={[styles.employeeRow, item.id === selectedUser?.id && styles.employeeSelected]}
-            accessibilityLabel={`${displayName(item)}. ${employeeDescription(item)}`} accessibilityState={{ selected: item.id === selectedUser?.id }}
+          renderItem={({ item }) => <AppPickerListRow
+            title={displayName(item)} detail={employeeDescription(item)} selected={item.id === selectedUser?.id}
+            accessibilityLabel={`${displayName(item)}. ${employeeDescription(item)}`}
             onPress={() => { setSelectedUser(item); setPickerVisible(false); }}
-            left={() => <View style={styles.employeeAvatar}>{item.avatarUrl ? <Avatar.Image size={42} source={{ uri: item.avatarUrl }} /> : <Avatar.Text size={42} label={[item.lastName, item.firstName].filter(Boolean).map((part) => part![0]).join('').slice(0, 2) || '?'} style={styles.avatarFallback} color="#2563EB" />}</View>}
-            right={(props) => <List.Icon {...props} icon={item.id === selectedUser?.id ? 'check-circle' : 'chevron-right'} color={item.id === selectedUser?.id ? '#16A34A' : '#94A3B8'} />}
+            leading={item.avatarUrl
+              ? <Avatar.Image size={34} source={{ uri: item.avatarUrl }} />
+              : <Avatar.Text size={34} label={[item.lastName, item.firstName].filter(Boolean).map(part => part![0]).join('').slice(0, 2) || '?'}
+                style={{ backgroundColor: colors.panel }} color={colors.accentText} />}
           />}
           ListEmptyComponent={usersLoading ? null : <View style={styles.empty}><Text style={styles.emptyText}>{usersError || 'Сотрудники не найдены'}</Text></View>}
           ListFooterComponent={usersError ? <Button onPress={() => setUsersRetry((value) => value + 1)}>Повторить загрузку</Button> : usersLoading && usersOffset > 0 ? <ActivityIndicator style={styles.empty} /> : null}
@@ -430,12 +433,7 @@ const styles = StyleSheet.create({
   dateField: { flex: 1, minHeight: 42, justifyContent: 'center' },
   dateValue: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
   dateText: { fontSize: 13, color: '#334155', fontWeight: '700', flexShrink: 1, textAlign: 'center' },
-  employeeRow: { paddingVertical: 4, paddingHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
   employeeSelected: { backgroundColor: '#EFF6FF' },
-  employeeName: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
-  employeeDescription: { fontSize: 12, color: '#64748B' },
-  employeeAvatar: { justifyContent: 'center' },
-  avatarFallback: { backgroundColor: '#EFF6FF' },
   emptyText: { textAlign: 'center', color: '#64748B' },
   stage: { flex: 1, minHeight: 0, position: 'relative' },
   wideStage: { flexDirection: 'row' },

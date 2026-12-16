@@ -53,14 +53,17 @@ async function dataset(entity: OfflineDatasetMeta['entity'], rows: any[], user =
   await offline.replaceOfflineEntity(user, meta(entity), rows);
 }
 
-beforeEach(async () => {
+async function openCatalog() {
   jest.resetModules();
-  directory = mkdtempSync(join(tmpdir(), 'leader-picker-ordering-'));
-  db = new SQLiteTestDatabase(join(directory, 'catalog.db'));
   require('expo-sqlite').openDatabaseAsync.mockResolvedValue(db);
   catalog = require('../src/features/productCatalog/data/catalogDatabase');
   offline = require('../src/features/clientOrders/offline/offlineOrdersDatabase');
   expect(await catalog.getCatalogDatabase()).toBe(db);
+}
+beforeEach(async () => {
+  directory = mkdtempSync(join(tmpdir(), 'leader-picker-ordering-'));
+  db = new SQLiteTestDatabase(join(directory, 'catalog.db'));
+  await openCatalog();
 });
 afterEach(async () => {
   await db.closeAsync();
@@ -274,7 +277,8 @@ it('uses existing lookup indexes with a large catalog and hydrates only one page
   expect(result?.items).toHaveLength(50);
   expect(result?.items.every(item => Number(item.basePrice) > 0 && Number(item.stock?.available) > 0)).toBe(true);
   const calls = [...reads.mock.calls];
-  const pageQuery = calls.find(([sql]) => sql.includes('AS price_priority'))!;
+  const pageQuery = calls.find(([sql]) => sql.includes('FROM catalog_products p') && sql.includes('LIMIT ? OFFSET ?'))!;
+  expect(pageQuery).toBeDefined();
   const plan = await db.getAllAsync<{ detail: string }>('EXPLAIN QUERY PLAN ' + pageQuery[0], ...pageQuery.slice(1));
   const details = plan.map(p => p.detail).join('\n');
   expect(details).toContain('offline_selling_prices_lookup_idx');
@@ -283,4 +287,102 @@ it('uses existing lookup indexes with a large catalog and hydrates only one page
   expect(calls.length).toBeLessThanOrEqual(6);
   expect(calls.filter(([sql]) => sql.includes('product_guid IN'))).toHaveLength(3);
   console.info(`[picker-sqlite] 5000 products, first 50 rows: ${elapsedMs.toFixed(1)} ms (desktop SQLite, not Android)`);
+});
+
+it('seeks consecutive pages within and across price groups with equal names', async () => {
+  const keys = ['a','b','c','d','e','f','g','h','i'];
+  await products(keys.map((key, i) => product(key, i % 2 ? 'milk' : 'Milk')));
+  await dataset('selling-prices', [price('b'), price('e'), price('h')]);
+  const c = { priceTypeGuid: 'client-price' };
+  const reads = jest.spyOn(db, 'getAllAsync');
+  const result = [];
+  for (let offset = 0; offset < keys.length; offset += 2) {
+    result.push(...ids(await catalog.searchCatalogProducts('', 2, offset, c))!);
+  }
+  expect(result).toEqual(['b','e','h','a','c','d','f','g','i']);
+  const seeks = reads.mock.calls.filter(([sql]) => sql.includes('p.name COLLATE NOCASE >= ?'));
+  expect(seeks).toHaveLength(4);
+  const plan = await db.getAllAsync<{detail: string}>('EXPLAIN QUERY PLAN ' + seeks[0][0], ...seeks[0].slice(1));
+  expect(plan.some(row => row.detail.includes('SEARCH p USING INDEX catalog_products_name_idx'))).toBe(true);
+  expect(ids(await catalog.searchCatalogProducts('', 2, 0, c))).toEqual(['b', 'e']);
+  expect(ids(await catalog.searchCatalogProducts('', 2, 2, {priceTypeGuid: 'different'}))).toEqual(['c', 'd']);
+});
+
+it('invalidates page boundaries on same-connection edits and separate sync commits', async () => {
+  await products(['a','b','c','d'].map(key => product(key)));
+  await dataset('selling-prices', [price('d')]);
+  const c = { priceTypeGuid: 'client-price' };
+  expect(ids(await catalog.searchCatalogProducts('', 1, 0, c))).toEqual(['d']);
+  await db.runAsync('UPDATE offline_selling_prices SET price = 0');
+  expect(ids(await catalog.searchCatalogProducts('', 1, 1, c))).toEqual(['b']);
+  await dataset('selling-prices', [price('c')]);
+  expect(ids(await catalog.searchCatalogProducts('', 1, 2, c))).toEqual(['b']);
+});
+
+it('falls back to offsets when a writer commits during a seek', async () => {
+  await products(['a','b','c','d'].map(key => product(key)));
+  await dataset('selling-prices', [price('d')]);
+  const c = { priceTypeGuid: 'client-price' };
+  expect(ids(await catalog.searchCatalogProducts('', 1, 0, c))).toEqual(['d']);
+  const read = db.getAllAsync.bind(db);
+  jest.spyOn(db, 'getAllAsync').mockImplementation(async (sql, ...args) => {
+    if (sql.includes('p.name COLLATE NOCASE >= ?')) await db.runAsync('UPDATE offline_selling_prices SET price = 0');
+    return read(sql, ...args);
+  });
+  expect(ids(await catalog.searchCatalogProducts('', 1, 1, c))).toEqual(['b']);
+});
+
+it('does not expose the old account’s prices when switching users during a batch read', async () => {
+  await products([product('a')]);
+  await dataset('selling-prices', [price('a')]);
+  const read = db.getAllAsync.bind(db);
+  jest.spyOn(db, 'getAllAsync').mockImplementation(async (sql, ...args) => {
+    if (sql.includes('FROM offline_stock')) {
+      await db.runAsync("UPDATE catalog_meta SET value = 'u2' WHERE key = 'offlineActiveUserId'");
+    }
+    return read(sql, ...args);
+  });
+  expect(await catalog.getCatalogProductsByGuids(['a'], { historyUserId: 'u1', priceTypeGuid: 'client-price' })).toEqual([]);
+});
+
+it('reads beyond the first ranked window when a warehouse has only distant matches', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => product('p' + String(i).padStart(2, '0'), 'Молоко'));
+  await products(rows);
+  await dataset('selling-prices', [price('p45')]);
+  await dataset('stock', [stock('p42'), stock('p43'), stock('p45')]);
+  await dataset('manager-stock', []);
+  const noPrice = { ...context, priceTypeGuid: undefined };
+  expect(ids(await catalog.searchCatalogProducts('мо', 1, 0, noPrice))).toEqual(['p42']);
+  const first = await catalog.searchCatalogProducts('МОЛ', 2, 0, context);
+  expect(ids(first)).toEqual(['p45', 'p42']);
+  expect(first?.hasMore).toBe(true);
+  expect(ids(await catalog.searchCatalogProducts('МОЛ', 2, 2, context))).toEqual(['p43']);
+  expect(ids(await catalog.searchCatalogProducts('МОЛ', 2, 3, context))).toEqual([]);
+});
+
+it('rebuilds v6 FTS from products and maintains one searchable row per GUID through delta replays', async () => {
+  const withBarcode = { ...product('a', 'Молоко'), packages: [{ barcode: '4601234567890' }] } as any;
+  await products([withBarcode, product('b', 'Сыр')]);
+  await db.execAsync(`
+    DROP TABLE catalog_products_fts;
+    CREATE VIRTUAL TABLE catalog_products_fts USING fts5(guid UNINDEXED, name, code, article, sku, barcodes);
+    INSERT INTO catalog_products_fts(guid, name) VALUES ('old', 'Старая запись');
+    PRAGMA user_version = 6;
+  `);
+  await openCatalog();
+  expect(ids(await catalog.searchCatalogProducts('460123', 5, 0))).toEqual(['a']);
+  expect(ids(await catalog.searchCatalogProducts('СЫ', 5, 0))).toEqual(['b']);
+  expect(await db.getFirstAsync("SELECT sql FROM sqlite_master WHERE name = 'catalog_products_fts'"))
+    .toEqual({ sql: expect.stringContaining("prefix='2 3'") });
+  const delta = { epoch: 'catalog', revision: '5', schemaVersion: 1, changes: [
+    { operation: 'DELETE' as const, revision: '2', productGuid: 'a', item: null },
+    { operation: 'UPSERT' as const, revision: '3', productGuid: 'a', item: product('a', 'Хлеб') },
+    { operation: 'UPSERT' as const, revision: '4', productGuid: 'a', item: product('a', 'Кефир') },
+    { operation: 'DELETE' as const, revision: '5', productGuid: 'b', item: null },
+  ] };
+  await catalog.applyCatalogChanges(delta);
+  await catalog.applyCatalogChanges(delta);
+  expect(ids(await catalog.searchCatalogProducts('КЕФ', 5, 0))).toEqual(['a']);
+  expect(ids(await catalog.searchCatalogProducts('460123', 5, 0))).toEqual([]);
+  expect(await db.getFirstAsync('SELECT COUNT(*) AS count FROM catalog_products_fts')).toEqual({ count: 1 });
 });

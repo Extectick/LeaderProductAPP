@@ -20,41 +20,64 @@ function stillUnknown(current: DraftItem, original: DraftItem) {
 /** Fill missing automatic prices using the current order terms and a bounded online batch. */
 export function useNewItemPricing(draft: DraftOrder, userId: string | null,
   patchDraft: (patch: (previous: DraftOrder) => DraftOrder) => void, recoverMissingPrices = true) {
-  const [pendingRevision, updatePending] = React.useReducer((revision: number) => revision + 1, 0);
   const latest = React.useRef({ draft, userId, patchDraft, recoverMissingPrices });
-  latest.current = { draft, userId, patchDraft, recoverMissingPrices };
-  const state = React.useRef({ scope: scopeOf(userId, draft, recoverMissingPrices), generation: 0, alive: true,
-    attempted: new Map<string, DraftItem>(), queue: new Map<string, Target>(), active: new Map<string, Target>(),
-    timer: null as ReturnType<typeof setTimeout> | null, running: false });
-  const current = state.current;
   const scope = scopeOf(userId, draft, recoverMissingPrices);
-  if (current.scope !== scope) {
-    current.scope = scope;
-    current.generation += 1;
-    current.queue.clear();
-    current.active.clear();
-    current.attempted.clear();
-  }
-  // Removal/cancellation/manual edits permanently invalidate an in-flight target,
-  // even if the user later restores that line before the response arrives.
-  for (const [key, target] of current.active) {
-    if (!draft.items.some(item => stillUnknown(item, target.item))) current.active.delete(key);
-  }
+  const state = React.useRef({ scope, generation: 0, alive: true, scheduled: false,
+    attempted: new Map<string, DraftItem>(), queue: new Map<string, Target>(), active: new Map<string, Target>(),
+    controller: null as AbortController | null, timer: null as ReturnType<typeof setTimeout> | null, running: false });
+  const [pendingItemPriceKeys, setPending] = React.useState(() => new Set<string>());
+  // A bulk insert can enqueue hundreds of lines in one turn. Publish one
+  // snapshot of pending keys, without reading mutable queue state in render.
+  const updatePending = React.useCallback(() => {
+    const current = state.current;
+    if (current.scheduled) return;
+    current.scheduled = true;
+    void Promise.resolve().then(() => {
+      current.scheduled = false;
+      if (!current.alive) return;
+      const keys = new Set([...current.active.keys(), ...current.queue.keys()]);
+      setPending(previous => previous.size === keys.size && [...keys].every(key => previous.has(key)) ? previous : keys);
+    });
+  }, []);
+  React.useLayoutEffect(() => {
+    latest.current = { draft, userId, patchDraft, recoverMissingPrices };
+  }, [draft, userId, patchDraft, recoverMissingPrices]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
+    const current = state.current;
+    current.scope = scope;
     current.alive = true;
+    if (current.generation) updatePending();
     return () => {
       current.alive = false;
       current.generation += 1;
+      current.controller?.abort();
       current.queue.clear();
       current.active.clear();
       current.attempted.clear();
       if (current.timer) clearTimeout(current.timer);
       current.timer = null;
     };
-  }, [current]);
+  }, [scope, updatePending]);
+
+  // Only committed drafts can invalidate a request. Skip scanning the order
+  // entirely while there are no missing prices.
+  React.useLayoutEffect(() => {
+    const current = state.current;
+    if (!current.active.size && !current.queue.size) return;
+    const byKey = new Map(draft.items.map(item => [item.key, item]));
+    for (const pending of [current.active, current.queue]) {
+      for (const [key, target] of pending) {
+        const line = byKey.get(key);
+        if (line && stillUnknown(line, target.item)) continue;
+        pending.delete(key);
+        updatePending();
+      }
+    }
+  }, [draft.items, updatePending]);
 
   const enqueue = React.useCallback((item: DraftItem) => {
+    const current = state.current;
     const value = latest.current;
     if (!value.userId || !value.draft.organizationGuid || !value.draft.counterpartyGuid
       || !needsPrice(item) || !item.productGuid) return;
@@ -74,17 +97,21 @@ export function useNewItemPricing(draft: DraftOrder, userId: string | null,
           const first = current.queue.values().next().value!;
           const priceTypeGuid = first.item.priceTypeGuid || snapshot.draft.priceTypeGuid || undefined;
           const targets: Target[] = [];
+          const byKey = new Map(snapshot.draft.items.map(item => [item.key, item]));
           for (const [key, target] of current.queue) {
             if ((target.item.priceTypeGuid || snapshot.draft.priceTypeGuid || undefined) !== priceTypeGuid) continue;
             current.queue.delete(key);
-            if (target.generation === generation && snapshot.draft.items.some(line => stillUnknown(line, target.item))) {
+            const line = byKey.get(key);
+            if (target.generation === generation && line && stillUnknown(line, target.item)) {
               targets.push(target);
               current.active.set(key, target);
             }
             if (targets.length === 50) break;
           }
-          if (!targets.length) continue;
+          if (!targets.length) { updatePending(); continue; }
           try {
+            const controller = new AbortController();
+            current.controller = controller;
             const load = () => getClientOrderProductsBatch({
               productGuids: [...new Set(targets.map(target => target.item.productGuid))],
               organizationGuid: snapshot.draft.organizationGuid,
@@ -92,11 +119,13 @@ export function useNewItemPricing(draft: DraftOrder, userId: string | null,
               agreementGuid: snapshot.draft.agreementGuid || undefined,
               warehouseGuid: snapshot.draft.warehouseGuid || undefined,
               priceTypeGuid,
-            }, { onlineOnly: true });
+            }, { onlineOnly: true, signal: controller.signal,
+              expectedUserId: Number(snapshot.userId) > 0 ? Number(snapshot.userId) : undefined });
             let products;
             try {
               products = await load();
             } catch (error) {
+              if (controller.signal.aborted) continue;
               const status = (error as { status?: number } | null)?.status;
               if (!isNetworkUnavailableError(error) && ![408, 502, 503, 504].includes(status ?? -1)) throw error;
               await new Promise(resolve => setTimeout(resolve, 1000));
@@ -131,6 +160,7 @@ export function useNewItemPricing(draft: DraftOrder, userId: string | null,
           } catch {
             // Keep unknown on failure. Ordinary explicit pricing refresh remains available.
           } finally {
+            current.controller = null;
             for (const target of targets) {
               if (current.active.get(target.item.key) === target) current.active.delete(target.item.key);
             }
@@ -140,7 +170,7 @@ export function useNewItemPricing(draft: DraftOrder, userId: string | null,
       } finally { current.running = false; }
     };
     current.timer = setTimeout(() => { void drain(); }, 200);
-  }, [current]);
+  }, [updatePending]);
 
   // Recover when an editor opens a draft or reconnects. Later changes to the header
   // and individual price types already have their own explicit repricing requests.
@@ -155,15 +185,10 @@ export function useNewItemPricing(draft: DraftOrder, userId: string | null,
     if (!draft.items.length || recoveredOrder.current === recoveryKey) return;
     recoveredOrder.current = recoveryKey;
     for (const item of draft.items) {
-      const attempted = current.attempted.get(item.key);
+      const attempted = state.current.attempted.get(item.key);
       if (needsPrice(item) && (!attempted || !stillUnknown(item, attempted))) enqueue(item);
     }
-  }, [recoveryKey, draft.items, current, enqueue]);
-
-  const pendingItemPriceKeys = React.useMemo(() => new Set(draft.items.filter(line => {
-    const target = current.queue.get(line.key) ?? current.active.get(line.key);
-    return target && stillUnknown(line, target.item);
-  }).map(line => line.key)), [draft.items, current, scope, pendingRevision]);
+  }, [recoveryKey, draft.items, enqueue]);
 
   return { enqueue, pendingItemPriceKeys };
 }

@@ -531,6 +531,7 @@ describe("clientOrdersService", () => {
       "/api/client-orders/order-guid/copy",
       {
         method: "POST",
+        networkRetryCount: 0,
         body: { revision: 2 },
       timeoutMs: 65_000,
       },

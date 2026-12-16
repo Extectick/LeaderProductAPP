@@ -642,11 +642,11 @@ it('rolls back a failed schema upgrade and preserves drafts and the previous ver
   expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 2 });
   expect((await db.getFirstAsync<any>('SELECT client_order_id FROM offline_drafts'))?.client_order_id).toBe('client-id');
   expect(await catalog.getCatalogDatabase()).toBe(db);
-  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 6 });
+  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 9 });
   db.closeAsync = realClose;
 });
 
-it.each([3, 5])('upgrades a v%i database without clearing goods or unsent drafts', async version => {
+it.each([3, 5, 6, 8])('upgrades a v%i database without clearing goods or unsent drafts', async version => {
   await offline.upsertOfflineDraft('u1', draft);
   await catalog.replaceCatalog({ epoch: 'existing', revision: '1', schemaVersion: 1,
     products: [{ guid: 'p1', name: 'Milk', isActive: true, revision: '1', packages: [] }] });
@@ -660,7 +660,7 @@ it.each([3, 5])('upgrades a v%i database without clearing goods or unsent drafts
   expect(await catalog.getCatalogDatabase()).toBe(db);
   expect(await offline.readOfflineDrafts('u1')).toEqual([draft]);
   expect((await catalog.searchCatalogProducts('', 10, 0))?.items[0].guid).toBe('p1');
-  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 6 });
+  expect(await db.getFirstAsync('PRAGMA user_version')).toEqual({ user_version: 9 });
   expect(await db.getAllAsync('SELECT * FROM offline_order_draft_history')).toEqual([]);
   expect(await db.getFirstAsync('PRAGMA integrity_check')).toEqual({ integrity_check: 'ok' });
 });

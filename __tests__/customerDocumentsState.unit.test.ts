@@ -4,7 +4,7 @@ import {useCustomerDocuments} from '../src/features/clientOrders/screen/desktop/
 let tree:Renderer.ReactTestRenderer,result:ReturnType<typeof useCustomerDocuments>;
 let customerGuid='customer-a',organizationGuid='org-a',enabled=true,workspace:any;
 const filters=(customer='customer-a',organization='org-a')=>({search:'',statuses:[],counterpartyGuid:customer,organizationGuid:organization,
- amountMin:'',amountMax:'',deliveryDateFrom:'',deliveryDateTo:'',updatedFrom:'',updatedTo:'',itemsMin:'',itemsMax:'',syncState:'',warehouseGuid:'',priceTypeGuid:'',hasNumber1c:'',onlyProblems:false});
+ amountMin:'',amountMax:'',deliveryMethod:'',deliveryDateFrom:'',deliveryDateTo:'',updatedFrom:'',updatedTo:'',itemsMin:'',itemsMax:'',syncState:'',warehouseGuid:'',priceTypeGuid:'',hasNumber1c:'',onlyProblems:false});
 const row=(guid:string,customer='customer-a',organization='org-a')=>({guid,counterparty:{guid:customer},organization:{guid:organization}});
 function Harness(){result=useCustomerDocuments({workspace,customerGuid,organizationGuid,enabled});return null;}
 const render=async()=>{await act(async()=>{if(tree)tree.update(React.createElement(Harness));else tree=Renderer.create(React.createElement(Harness));});};

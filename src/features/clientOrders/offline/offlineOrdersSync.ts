@@ -21,6 +21,7 @@ import {
 
 const PAGE_SIZE = 1000;
 const THROTTLE_MS = 2 * 60_000;
+const expectedUser = (userId: string) => Number.isSafeInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : undefined;
 const pendingByUser = new Map<string, Promise<boolean>>();
 const pendingAddressesByUser = new Map<string, Promise<boolean>>();
 registerAppReloadBlocker(() => pendingByUser.size || pendingAddressesByUser.size ? 'Дождитесь завершения загрузки данных' : null);
@@ -50,7 +51,7 @@ function report(userId: string, status: OfflineSyncProgress) {
   });
 }
 
-async function fullSync(userId: string, remote: OfflineManifestEntry, progress: EntityProgress, expectedUserId?: number) {
+async function fullSync(userId: string, remote: OfflineManifestEntry, progress: EntityProgress) {
   progress(0, { itemsLoaded: 0, itemsTotal: remote.itemCount });
   const stagingUserId = await beginOfflineEntitySnapshot(userId, remote.entity);
   if (!stagingUserId) return false;
@@ -60,9 +61,9 @@ async function fullSync(userId: string, remote: OfflineManifestEntry, progress: 
   try {
     do {
       const params: { cursor: string | null; limit: number } = { cursor, limit: PAGE_SIZE };
-      const page = expectedUserId === undefined
-        ? await fetchOfflineSnapshot(remote.entity, params)
-        : await fetchOfflineSnapshot(remote.entity, params, expectedUserId);
+      const user = expectedUser(userId);
+      const page = user === undefined ? await fetchOfflineSnapshot(remote.entity, params)
+        : await fetchOfflineSnapshot(remote.entity, params, user);
       if (
         page.epoch !== remote.epoch
         || page.schemaVersion !== remote.schemaVersion
@@ -101,7 +102,7 @@ async function fullSync(userId: string, remote: OfflineManifestEntry, progress: 
   }
 }
 
-async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevision: string, progress: EntityProgress, expectedUserId?: number) {
+async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevision: string, progress: EntityProgress) {
   let revision = fromRevision;
   let hasMore = true;
   let itemsLoaded = 0;
@@ -113,13 +114,15 @@ async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevis
       epoch: remote.epoch,
       limit: 100, // A delta page holds the shared SQLite writer through its revision commit.
     };
-    const page = expectedUserId === undefined
-      ? await fetchOfflineChanges(remote.entity, params)
-      : await fetchOfflineChanges(remote.entity, params, expectedUserId);
+    const user = expectedUser(userId);
+    const page = user === undefined ? await fetchOfflineChanges(remote.entity, params)
+      : await fetchOfflineChanges(remote.entity, params, user);
     if (page.epoch !== remote.epoch || page.schemaVersion !== remote.schemaVersion) {
       throw new Error(`Набор ${remote.entity} изменился во время загрузки`);
     }
-    if (BigInt(page.nextRevision) < BigInt(revision) || (page.hasMore && page.nextRevision === revision)) {
+    if (BigInt(page.nextRevision) < BigInt(revision) || BigInt(page.nextRevision) > BigInt(remote.revision)
+      || (page.hasMore && page.nextRevision === revision)
+      || (!page.hasMore && page.nextRevision !== remote.revision)) {
       throw new Error(`Сервер не продвинул ревизию ${remote.entity}`);
     }
     const applied = await applyOfflineChanges(userId, {
@@ -144,7 +147,7 @@ async function deltaSync(userId: string, remote: OfflineManifestEntry, fromRevis
   return true;
 }
 
-async function syncEntity(userId: string, remote: OfflineManifestEntry, progress: EntityProgress, start: (updating: boolean) => void, expectedUserId?: number) {
+async function syncEntity(userId: string, remote: OfflineManifestEntry, progress: EntityProgress, start: (updating: boolean) => void) {
   const local = await readOfflineDatasetMeta(userId, remote.entity);
   const requiresFull = !local
     || local.epoch !== remote.epoch
@@ -154,14 +157,14 @@ async function syncEntity(userId: string, remote: OfflineManifestEntry, progress
     || (local.revision === remote.revision && local.itemCount !== remote.itemCount);
   if (requiresFull) {
     start(!!local);
-    return fullSync(userId, remote, progress, expectedUserId);
+    return fullSync(userId, remote, progress);
   }
   if (BigInt(local.revision) < BigInt(remote.revision)) {
     start(true);
     try {
-      return await deltaSync(userId, remote, local.revision, progress, expectedUserId);
+      return await deltaSync(userId, remote, local.revision, progress);
     } catch (error) {
-      if ((error as { status?: number })?.status === 409) return fullSync(userId, remote, progress, expectedUserId);
+      if ((error as { status?: number })?.status === 409) return fullSync(userId, remote, progress);
       throw error;
     }
   }
@@ -174,12 +177,12 @@ async function syncEntity(userId: string, remote: OfflineManifestEntry, progress
 async function perform(userId: string, force: boolean) {
   if (Platform.OS === 'web') return false;
   if (!force && Date.now() - (lastCheckedAtByUser.get(userId) ?? 0) < THROTTLE_MS) return true;
-  const manifest = await fetchOfflineManifest();
+  const manifest = await fetchOfflineManifest(expectedUser(userId));
   if (!manifest.enabled) throw new OfflineSyncError('Офлайн-загрузка пока недоступна на сервере');
   const byEntity = new Map(manifest.entities.map((entry) => [entry.entity, entry]));
   if (OFFLINE_ENTITIES.some((entity) => {
     const entry = byEntity.get(entity);
-    return !entry || (entry.revision === '0' && !entry.lastSourceUpdateAt && !entry.lastFullReconcileAt);
+    return !entry || entry.referenceCoverage?.complete === false || (entry.revision === '0' && !entry.lastSourceUpdateAt && !entry.lastFullReconcileAt);
   })) throw new OfflineSyncError('Офлайн-данные ещё не подготовлены на сервере. Попробуйте позже');
 
   // Include the existing product catalog downloader in manual offline preparation.
@@ -274,8 +277,8 @@ export function syncOfflineDeliveryAddresses(
   userId: string,
   confirmed?: Parameters<typeof applyConfirmedOfflineDeliveryAddress>[1],
 ) {
-  const expectedUserId = Number(userId);
-  if (Platform.OS === 'web' || !Number.isSafeInteger(expectedUserId) || expectedUserId <= 0) return Promise.resolve(false);
+  const expectedUserId = expectedUser(userId);
+  if (Platform.OS === 'web' || expectedUserId === undefined) return Promise.resolve(false);
   // Serialize the dataset with normal sync. Read the manifest after older
   // downloads finish so a completion never applies an earlier address snapshot.
   const pending = Promise.all([pendingByUser.get(userId), pendingAddressesByUser.get(userId)])
@@ -288,7 +291,7 @@ export function syncOfflineDeliveryAddresses(
       const manifest = await fetchOfflineManifest(expectedUserId);
       const remote = manifest.entities.find(entry => entry.entity === 'delivery-addresses');
       if (!manifest.enabled || !remote || (remote.revision === '0' && !remote.lastSourceUpdateAt && !remote.lastFullReconcileAt)) return false;
-      return syncEntity(userId, remote, () => {}, () => {}, expectedUserId);
+      return syncEntity(userId, remote, () => {}, () => {});
     })
     .catch(error => {
       reportOfflineSyncFailure(error, { stage: 'offline.entity', entity: 'delivery-addresses' });

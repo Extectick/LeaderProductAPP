@@ -7,6 +7,8 @@ import Reanimated,{cancelAnimation,runOnJS,useAnimatedStyle,useSharedValue,withS
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppEdgeBlur } from '@/components/ui/AppScreenBlur';
+import { PANEL_BLUR_EXTENSION, type AppEdgeBlurMaterial } from '@/components/ui/appBlurTokens';
+import { APP_TOOLBAR_LAYOUT } from '@/components/ui/appToolbarLayout';
 import {AppDesktopDialog} from '@/components/ui/AppDesktopDialog';
 import {APP_LAYOUT} from '@/src/shared/layout/appLayout';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -29,12 +31,12 @@ export function HelpAvatar({ id, name, uri, size = 34, muted = false, fallback }
   return <View accessibilityLabel={name} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: muted ? '#747D89' : helpColor(id), opacity:muted ? .7 : 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>{!ready||!uri||uri===failedUri ? fallback ?? <Text style={{ color: '#FFF', fontSize: size * .32, fontWeight: '600' }}>{helpInitials(name) || 'IT'}</Text> : null}{uri&&uri!==failedUri ? <Image onLoad={()=>{if(identity.current.id===id&&identity.current.uri===uri)setLoaded({id,uri});}} onError={()=>{if(identity.current.id===id&&identity.current.uri===uri){setFailedUri(uri);setLoaded(undefined);}}} source={{ uri }} style={{position:'absolute',width:size,height:size,opacity:ready?1:0,...(muted ? {filter:'grayscale(1)'} as any : {})}}/> : null}</View>;
 }
 /** App headers and Help use the same material and edge falloff. */
-export function HelpBlurSurface({target,edge='top',featherSize}:{target?:React.RefObject<View|null>;edge?:'top'|'bottom';featherSize?:number}) {
+export function HelpBlurSurface({target,edge='top',featherSize,surfaceOpacity,intensity}:{target?:React.RefObject<View|null>;edge?:'top'|'bottom'} & Partial<AppEdgeBlurMaterial>) {
   const c=useHelpTheme();
   const enabled=useContext(HelpVisualEffectsContext);
-  return enabled ? <AppEdgeBlur target={target} edge={edge} featherSize={featherSize} dark={c.dark} backgroundColor={c.background} testID="help-blur-surface"/> : null;
+  return enabled ? <AppEdgeBlur target={target} edge={edge} featherSize={featherSize} surfaceOpacity={surfaceOpacity} intensity={intensity} dark={c.dark} backgroundColor={c.background} testID="help-blur-surface"/> : null;
 }
-export function HelpDock({ children, onHeight, onHeightFrame, target, stableKeyboardLayout=false }: { children: React.ReactNode; onHeight?: (height: number) => void; onHeightFrame?:(height:number)=>void; target?: React.RefObject<View | null>; stableKeyboardLayout?:boolean }) {
+export function HelpDock({ children, onHeight, onHeightFrame, target, stableKeyboardLayout=false, variant='chat', diagnostics=variant==='chat', edgeMaterial, backdropContentHeight }: { children: React.ReactNode; onHeight?: (height: number) => void; onHeightFrame?:(height:number)=>void; target?: React.RefObject<View | null>; stableKeyboardLayout?:boolean; variant?:'chat'|'plain'; diagnostics?:boolean; edgeMaterial?:AppEdgeBlurMaterial; backdropContentHeight?:number }) {
   const c = useHelpTheme(); const insets = useSafeAreaInsets();
   const {width}=useWindowDimensions();
   // On Android, safe-area can briefly report navigation-bar space while the
@@ -62,14 +64,47 @@ export function HelpDock({ children, onHeight, onHeightFrame, target, stableKeyb
     const hide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboardVisible(false));
     return () => { show.remove(); hide.remove(); };
   }, [stableKeyboardLayout]);
-  useEffect(() => helpDevState({ keyboardVisible, keyboardHeight: Keyboard.metrics?.()?.height ?? 0 }), [keyboardVisible]);
-  return <View ref={node => helpDevRef('dock', node)} onLayout={e => reportHeight(e.nativeEvent.layout.height)} style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: stableKeyboardLayout ? restingInset.current.bottom+8 : keyboardVisible ? 8 : insets.bottom + 8, position: 'relative' }}>
-    <View testID="help-dock-backdrop" pointerEvents="none" style={[StyleSheet.absoluteFill, {top:8}]}><HelpBlurSurface target={target}/></View>{children}
+  useEffect(() => {
+    if (diagnostics) helpDevState({ keyboardVisible, keyboardHeight: Keyboard.metrics?.()?.height ?? 0 });
+  }, [keyboardVisible, diagnostics]);
+  const paddingBottom = stableKeyboardLayout ? restingInset.current.bottom+8 : keyboardVisible ? 8 : insets.bottom + 8;
+  const backdropFrame = backdropContentHeight === undefined ? [StyleSheet.absoluteFill, { top: edgeMaterial ? -edgeMaterial.featherSize : 8 - PANEL_BLUR_EXTENSION }]
+    : { position: 'absolute' as const, left: 0, right: 0, bottom: 0, height: backdropContentHeight + paddingBottom };
+  return <View ref={diagnostics ? node => helpDevRef('dock', node) : undefined} pointerEvents={variant === 'plain' ? 'box-none' : undefined} onLayout={e => reportHeight(e.nativeEvent.layout.height)} style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom, position: 'relative' }}>
+    {variant === 'chat' ? <View testID="help-dock-backdrop" pointerEvents="none" style={backdropFrame}><HelpBlurSurface target={target} {...edgeMaterial}/></View> : null}
+    {children}
   </View>;
 }
-export function HelpPrimaryButton({ text, icon = 'add-outline', onPress, disabled, variant = 'dock' }: { text: string; icon?: HelpIconName; onPress: () => void; disabled?: boolean; variant?: 'dock'|'sheet' }) {
+export function HelpPrimaryButton({ text, icon = 'add-outline', onPress, disabled, variant = 'dock', surfaceStyle }: {
+  text: string; icon?: HelpIconName; onPress: () => void; disabled?: boolean; variant?: 'dock'|'sheet';
+  surfaceStyle?: React.ComponentProps<typeof Reanimated.View>['style'];
+}) {
   const c = useHelpTheme(); const reduced = useHelpReducedMotion();
-  return <Pressable {...appWebControlProps('filled')} accessibilityRole="button" accessibilityState={{disabled:Boolean(disabled)}} disabled={disabled} onPress={onPress} style={({ pressed }) => ({ height: variant === 'dock' ? 48 : 44, borderRadius: variant === 'dock' ? 24 : 12, backgroundColor: disabled ? c.elevated : c.accent, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, opacity: pressed && !disabled ? .8 : 1, transform: [{ scale: pressed && !disabled && !reduced ? .96 : 1 }] })}><Ionicons {...appWebControlContentProps()} name={icon} size={22} color={disabled ? c.muted : '#FFF'} /><Text {...appWebControlContentProps()} style={{ color: disabled ? c.muted : '#FFF', fontSize: 14 }}>{text}</Text></Pressable>;
+  const dock = variant === 'dock';
+  const radius = dock ? APP_TOOLBAR_LAYOUT.actionSize / 2 : 12;
+  const fill = disabled ? c.elevated : c.accent;
+  const ink = disabled ? c.muted : '#FFF';
+  const framed = surfaceStyle != null;
+  const button = (
+    <Pressable {...appWebControlProps('filled')} accessibilityRole="button" accessibilityLabel={text}
+      accessibilityState={{disabled:Boolean(disabled)}} disabled={disabled} onPress={onPress}
+      style={({ pressed }) => ({
+        height: dock ? APP_TOOLBAR_LAYOUT.actionSize : 44,
+        borderRadius: framed ? 0 : radius,
+        backgroundColor: framed ? (pressed && !disabled ? '#00000014' : 'transparent') : fill,
+        flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+        opacity: !framed && pressed && !disabled ? .8 : 1,
+        transform: [{ scale: !framed && pressed && !disabled && !reduced ? .96 : 1 }],
+      })}>
+      <Ionicons {...appWebControlContentProps()} name={icon} size={22} color={ink} />
+      <Text {...appWebControlContentProps()} style={{ color: ink, fontSize: 14 }}>{text}</Text>
+    </Pressable>
+  );
+  return framed ? (
+    <Reanimated.View style={[{ backgroundColor: fill, borderRadius: radius, overflow: 'hidden' }, surfaceStyle]}>
+      {button}
+    </Reanimated.View>
+  ) : button;
 }
 type HelpSheetProps={title:string;children:React.ReactNode;onClose:()=>void;scrollOffset?:number;resizable?:boolean;maxHeight?:number;maxWidth?:number;scrollable?:boolean};
 export function HelpSheet(props:HelpSheetProps){

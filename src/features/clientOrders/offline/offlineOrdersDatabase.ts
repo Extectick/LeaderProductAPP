@@ -1,10 +1,12 @@
-import type { ClientOrderDeliveryAddressOption } from '@/utils/clientOrdersService';
-import type { SQLiteDatabase } from 'expo-sqlite';
-import { getCatalogDatabase } from '@/src/features/productCatalog/data/catalogDatabase';
-import { withSQLiteWriteTransaction } from '@/src/shared/storage/sqliteWriteQueue';
 import { measureOrderDraftRead } from '@/src/shared/monitoring/orderPerformance';
 import { emitOrderOutboxChange } from './orderOutboxEvents';
 import { ORDER_API_SCOPE, legacyOrderApiScope, localOrderApiScope, initializeOrderApiScope } from './orderOutboxScope';
+import { directoryRows, distanceToAddress, type OfflineDirectoryMode } from './offlineDirectorySearch';
+import { customerEntities, customerKey } from '@/src/features/productCatalog/data/offlineSearchSql';
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { getCatalogDatabase } from '@/src/features/productCatalog/data/catalogDatabase';
+import { withSQLiteWriteTransaction } from '@/src/shared/storage/sqliteWriteQueue';
+import type { ClientOrderDeliveryAddressOption } from '@/utils/clientOrdersService';
 
 export const OFFLINE_ENTITIES = [
   'organizations',
@@ -383,35 +385,72 @@ export async function readOfflineDatasetMeta(userId: string, entity: OfflineEnti
   } satisfies OfflineDatasetMeta;
 }
 
-export async function readOfflineEntityItems<T = any>(userId: string, entity: OfflineEntity): Promise<T[]> {
+type OfflineEntityFilter = { itemKey: string } | { counterpartyGuid: string };
+
+/** One scoped page crosses the SQLite bridge, even for a catalog with thousands of customers. */
+export async function readOfflineCustomerPage<T>(userId: number, search: string, limit: number, offset: number, signal?: AbortSignal, organizationGuid?: string,
+  searchMode: OfflineDirectoryMode = 'counterparties') {
+  if (signal?.aborted) return null;
+  const db = await getCatalogDatabase();
+  if (!db || signal?.aborted) return null;
+  const page = await directoryRows(db,String(userId),search,limit,offset,organizationGuid,searchMode,signal);
+  if (!page?.rows.length || signal?.aborted) return null;
+  const {rows,point} = page;
+  return {
+    total: Number(rows[0].total),
+    items: rows.flatMap(row => {
+      if (!row.payload_json) return [];
+      const item = JSON.parse(row.payload_json);
+      if (row.address_json) {
+        item.deliveryAddress = {...JSON.parse(row.address_json),counterpartyGuid:item.guid,canManage:false};
+        if (point) item.distanceMeters = distanceToAddress(point,item.deliveryAddress.latitude,item.deliveryAddress.longitude);
+      }
+      return [item as T];
+    }),
+  };
+}
+
+export async function readOfflineEntityItems<T = any>(userId: string, entity: OfflineEntity, filter?: OfflineEntityFilter): Promise<T[]> {
   const db = await getCatalogDatabase();
   if (!db) return [];
+  let condition = '';
+  const values: string[] = [userId, entity];
+  if (filter && 'itemKey' in filter) {
+    condition = 'AND item_key = ?';
+    values.push(filter.itemKey);
+  } else if (filter?.counterpartyGuid) {
+    // Generic agreements may still be selected through a customer's source defaults.
+    condition = `AND ${customerEntities} AND ${customerKey} ${entity === 'agreements' ? "IN (?, '')" : '= ?'}`;
+    values.push(filter.counterpartyGuid);
+  }
   const rows = await db.getAllAsync<{ payload_json: string }>(
-    'SELECT payload_json FROM offline_entities WHERE user_id = ? AND entity = ? ORDER BY item_key',
-    userId,
-    entity
+    `SELECT payload_json FROM offline_entities WHERE user_id = ? AND entity = ? ${condition} ORDER BY item_key`,
+    ...values
   );
   return rows.flatMap((row) => {
     try { return [JSON.parse(row.payload_json) as T]; } catch { return []; }
   });
 }
 
-export async function readActiveOfflineEntityItems<T = any>(entity: OfflineEntity): Promise<T[]> {
+export async function readActiveOfflineEntityItems<T = any>(entity: OfflineEntity, expectedUserId?: string | number, filter?: OfflineEntityFilter): Promise<T[]> {
   const db = await getCatalogDatabase();
   if (!db) return [];
   const active = await db.getFirstAsync<{ value: string }>(
     "SELECT value FROM catalog_meta WHERE key = 'offlineActiveUserId'"
   );
-  return active?.value ? readOfflineEntityItems<T>(active.value, entity) : [];
+  if (!active?.value || (expectedUserId !== undefined && active.value !== String(expectedUserId))) return [];
+  const items = await readOfflineEntityItems<T>(active.value, entity, filter);
+  const current = await db.getFirstAsync<{value: string}>("SELECT value FROM catalog_meta WHERE key = 'offlineActiveUserId'");
+  return current?.value === active.value ? items : [];
 }
 
-export async function hasActiveOfflineEntity(entity: OfflineEntity) {
+export async function hasActiveOfflineEntity(entity: OfflineEntity, expectedUserId?: string | number) {
   const db = await getCatalogDatabase();
   if (!db) return false;
   const active = await db.getFirstAsync<{ value: string }>(
     "SELECT value FROM catalog_meta WHERE key = 'offlineActiveUserId'"
   );
-  if (!active?.value) return false;
+  if (!active?.value || (expectedUserId !== undefined && active.value !== String(expectedUserId))) return false;
   const meta = await db.getFirstAsync<{ entity: string }>(
     'SELECT entity FROM offline_dataset_meta WHERE user_id = ? AND entity = ?',
     active.value,
@@ -423,17 +462,17 @@ export async function hasActiveOfflineEntity(entity: OfflineEntity) {
 export async function isOfflineDataReady(userId: string) {
   const db = await getCatalogDatabase();
   if (!db) return false;
-  const [metas, productCount] = await Promise.all([
-    Promise.all(OFFLINE_ENTITIES.map((entity) => readOfflineDatasetMeta(userId, entity))),
-    db.getFirstAsync<{ value: string }>("SELECT value FROM catalog_meta WHERE key = 'productCount'"),
-  ]);
-  const byEntity = new Map(metas.filter(Boolean).map((meta) => [meta!.entity, meta!]));
-  return Boolean(
-    metas.every(Boolean)
-    && (byEntity.get('organizations')?.itemCount ?? 0) > 0
-    && (byEntity.get('warehouses')?.itemCount ?? 0) > 0
-    && number(productCount?.value) > 0
+  // Only sync needs legacy address key detection. Readiness requires the
+  // presence of all datasets and non-empty core directories in one snapshot.
+  const row = await db.getFirstAsync<{ datasets: number; populated: number; productCount: string | null }>(
+    `SELECT COUNT(*) AS datasets,
+            COUNT(CASE WHEN entity IN ('organizations','warehouses') AND item_count > 0 THEN 1 END) AS populated,
+            (SELECT value FROM catalog_meta WHERE key = 'productCount') AS productCount
+       FROM offline_dataset_meta
+      WHERE user_id = ? AND entity IN (${OFFLINE_ENTITIES.map(() => '?').join(',')})`,
+    userId, ...OFFLINE_ENTITIES
   );
+  return row?.datasets === OFFLINE_ENTITIES.length && row.populated === 2 && number(row.productCount) > 0;
 }
 
 // One timestamp for a completely checked local dataset, not a partially loaded page.

@@ -13,7 +13,7 @@ import type {
 import { OrderDocumentSegmentedTrack } from '../../components/OrderDocumentSegmentedTrack';
 import { useCounterpartyPickerMode, type CounterpartyPickerMode as Mode } from '../../hooks/useCounterpartyPickerMode';
 import { getPickerItemMeta } from '../../lib/clientOrdersUi';
-import { SearchPickerScreen } from './OrderDirectoryPickerScreen';
+import { SearchPickerScreen } from './SearchPickerScreen';
 
 type Props = {
   topInset: number;

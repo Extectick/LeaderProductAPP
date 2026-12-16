@@ -70,7 +70,7 @@ export function isTechnicalErrorMessage(value: unknown) {
     isNetworkUnavailableError(value)
     || message.startsWith('{')
     || message.startsWith('[')
-    || message.startsWith('<!DOCTYPE')
+    || isHtmlErrorBody(message)
     || lower.includes('errorid=')
     || lower.includes('internal_error')
     || lower.includes('zoderror')
@@ -88,6 +88,10 @@ export function isTechnicalErrorMessage(value: unknown) {
     || /https?:\/\/\S+/i.test(message)
     || /(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?/.test(message)
   );
+}
+
+export function isHtmlErrorBody(value: string) {
+  return /^\s*<(?:!doctype\b|\?xml\b|\/?[a-z][a-z\d:-]*(?:\s|\/?>))/i.test(value);
 }
 
 export function toUserErrorMessage(value: unknown, fallback: string) {

@@ -13,6 +13,8 @@ export type OfflineManifestEntry = {
   itemCount: number;
   lastSourceUpdateAt: string | null;
   lastFullReconcileAt: string | null;
+  lastVerifiedAt?: string | null;
+  referenceCoverage?: {complete: boolean; revision: string; checkedAt: string | null; fullGeneration: string | null};
 };
 
 export type OfflineManifest = {
@@ -33,10 +35,7 @@ function queryString(params: Record<string, string | number | null | undefined>)
 }
 
 async function requiredResponse<T>(path: string, expectedUserId?: number) {
-  const response = await apiClient<void, T>(path, {
-    timeoutMs: OFFLINE_SYNC_TIMEOUT_MS,
-    ...(expectedUserId === undefined ? {} : { expectedUserId }),
-  });
+  const response = await apiClient<void, T>(path, { timeoutMs: OFFLINE_SYNC_TIMEOUT_MS, ...(expectedUserId === undefined ? {} : {expectedUserId}) });
   if (!response.ok || !response.data) {
     const error = new Error(response.message || 'Не удалось обновить офлайн-данные') as Error & { status?: number };
     error.status = response.status;

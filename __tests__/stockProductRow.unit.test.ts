@@ -1,3 +1,5 @@
+jest.mock('moti/skeleton', () => ({Skeleton: 'Skeleton'}));
+jest.mock('../context/ThemeContext', () => ({ useTheme: () => ({ theme: 'light' }) }));
 import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
 import {StockProductRow} from '../src/features/stockBalances/StockProductRow';
@@ -27,4 +29,20 @@ it('opens the card from the row and all content, but only the image from the pho
   act(()=>buttons.find(n=>n.props.accessibilityLabel==='Изображение Товар')!.props.onPress({stopPropagation}));
   expect(onOpenImages).toHaveBeenCalledWith(item);expect(onOpen).not.toHaveBeenCalled();expect(stopPropagation).toHaveBeenCalledTimes(1);
   act(()=>view.unmount());
+});
+
+
+it('incoming cost shows skeleton only for pending unknown cost, then value or dash', () => {
+  const item = {guid: 'p', name: 'Товар', inStock: 5, reserved: 1, available: 4, incomingCost: null, incomingCostPending: true} as any;
+  let view!: TestRenderer.ReactTestRenderer;
+  const render = (value: any) => React.createElement(StockProductRow, {item: value, onOpen: jest.fn(), onOpenImages: jest.fn()});
+  act(() => {view = TestRenderer.create(render(item));});
+  expect(view.root.findAllByType('Skeleton' as any)).toHaveLength(1);
+  expect(view.root.findAllByType('View' as any).some(node => node.props.accessibilityLabel === 'Входящая цена: загружается')).toBe(true);
+  act(() => view.update(render({...item, incomingCost: {price: 100, currency: 'RUB', source: 'RECEIPT_PRICE'}})));
+  expect(view.root.findAllByType('Skeleton' as any)).toHaveLength(0);
+  act(() => view.update(render({...item, incomingCostPending: false})));
+  expect(view.root.findAllByType('Skeleton' as any)).toHaveLength(0);
+  expect(view.root.findAllByType('Text' as any).some(node => node.props.children === '—')).toBe(true);
+  act(() => view.unmount());
 });

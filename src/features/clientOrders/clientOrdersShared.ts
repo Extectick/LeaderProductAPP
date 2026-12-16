@@ -84,6 +84,8 @@ export type DraftOrder = {
   items: DraftItem[];
 };
 
+export type ClientOrderDeliveryFilter = 'delivery' | 'pickup';
+
 export type ClientOrdersFilters = {
   search: string;
   statuses: string[];
@@ -92,6 +94,7 @@ export type ClientOrdersFilters = {
   amountMax: string;
   deliveryDateFrom: string;
   deliveryDateTo: string;
+  deliveryMethod: ClientOrderDeliveryFilter | '';
   updatedFrom: string;
   updatedTo: string;
   itemsMin: string;
@@ -352,7 +355,7 @@ export function mapOnecOrderStatus(value?: string | null) {
   return null;
 }
 
-export function getOrderDisplayStatus(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'submittedVersion' | 'readState'> | null) {
+export function getOrderDisplayStatus(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'readState' | 'submittedVersion'> | null) {
   if (!order) return 'DRAFT';
   if (order.shipmentProhibited && !order.isPostedIn1c && !order.submittedVersion?.isPostedIn1c) return 'DEBT';
   const onecText = order.currentState1c || order.status1c;
@@ -363,7 +366,7 @@ export function getOrderDisplayStatus(order?: Pick<ClientOrder, 'status' | 'numb
   return order.status || mapOnecOrderStatus(onecText) || 'DRAFT';
 }
 
-export function getOrderDisplayStatusLabel(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'readState'> | null) {
+export function getOrderDisplayStatusLabel(order?: Pick<ClientOrder, 'status' | 'number1c' | 'origin' | 'status1c' | 'currentState1c' | 'documentStatus1c' | 'shipmentProhibited' | 'isPostedIn1c' | 'readState' | 'submittedVersion'> | null) {
   if (!order) return STATUS_LABELS.DRAFT;
   const amendmentLabel = amendmentStatusLabel(order as ClientOrder);
   if (amendmentLabel) return amendmentLabel;
@@ -371,8 +374,7 @@ export function getOrderDisplayStatusLabel(order?: Pick<ClientOrder, 'status' | 
     const localStatus = (order as { offlineDraftStatus?: string }).offlineDraftStatus;
     if (localStatus === 'READY_TO_SEND') return 'В очереди на устройстве';
     if (localStatus === 'ON_DEVICE') return STATUS_LABELS.DRAFT;
-    if (localStatus === 'SENDING') return 'Отправляется';
-    if (localStatus === 'API_ACCEPTED') return 'Принят API · обработка';
+    if (localStatus === 'SENDING') return (order as any).inboxReceipt?.accepted ? 'Принят сервером · проверяется в 1С' : 'Проверяется приём сервером';
     if (localStatus === 'PRICE_REVIEW') return 'Цены изменились';
     if (localStatus === 'NEEDS_EDIT') return 'Требует исправления';
     if (localStatus === 'SEND_ERROR') return 'Ошибка отправки';
@@ -508,19 +510,19 @@ export function normalizeClientOrderDeliveryMethod(value: unknown): string | nul
   const normalized = asInputString(value).trim();
   const key = clientOrderEnumKey(normalized);
   if (!key) return null;
-  if (key === 'самовывоз') return 'Самовывоз';
+  if (key === 'самовывоз' || key === 'самовывозснашегосклада') return 'Самовывоз';
+  if (key === 'силамиперевозчика') return 'СиламиПеревозчика';
+  if (key === 'силамиперевозчикапоадресу') return 'СиламиПеревозчикаПоАдресу';
   if (
     key === 'доклиента'
     || key === 'нашадоставка'
-    || key === 'силамиперевозчика'
-    || key === 'силамиперевозчикапоадресу'
   ) {
     return 'ДоКлиента';
   }
   return normalized;
 }
 
-export function getClientOrderDeliveryType(value: unknown): 'pickup' | 'delivery' | null {
+export function getClientOrderDeliveryType(value: unknown): ClientOrderDeliveryFilter | null {
   const method = normalizeClientOrderDeliveryMethod(value);
   if (!method) return null;
   return method === 'Самовывоз' ? 'pickup' : 'delivery';
@@ -593,11 +595,20 @@ export function normalizeDraftOrder(draft: DraftOrder, previousDraft?: DraftOrde
     items = previousDraft.items;
   } else {
     const sourceItems = Array.isArray(draft.items) ? draft.items : [];
-    const validItems = sourceItems.filter((item): item is DraftItem => !!item && typeof item === 'object');
-    const normalizedItems = validItems.map(normalizeDraftItem);
-    const canReuseSource = validItems.length === sourceItems.length
-      && normalizedItems.every((item, index) => item === sourceItems[index]);
-    items = canReuseSource ? sourceItems : normalizedItems;
+    // The previous draft is already normalized. A single edit usually
+    // replaces just one object, leaving the rest of the array intact.
+    let changed: DraftItem[] | undefined;
+    for (let index = 0; index < sourceItems.length; index++) {
+      const line = sourceItems[index];
+      if (!line || typeof line !== 'object') {
+        changed ??= sourceItems.slice(0, index);
+        continue;
+      }
+      const next = previousDraft?.items[index] === line ? line : normalizeDraftItem(line);
+      if (next !== line) changed ??= sourceItems.slice(0, index);
+      changed?.push(next);
+    }
+    items = changed ?? sourceItems;
   }
 
   const normalized: DraftOrder = {
@@ -858,11 +869,11 @@ export function isValidManualPriceValue(value: unknown) {
   return decimalRegex(2).test(trimmed) && normalizePriceForPayload(trimmed) > 0;
 }
 
-const moneyAmountFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+const currencyFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 
 export function formatMoney(value?: number | null, currency?: string | null) {
   if (value === null || value === undefined) return '—';
-  const formatted = moneyAmountFormatter.format(value);
+  const formatted = currencyFormatter.format(value);
   const label = (currency || DEFAULT_ORDER_CURRENCY).toUpperCase() === 'RUB' ? '₽' : (currency || DEFAULT_ORDER_CURRENCY);
   return `${formatted} ${label}`;
 }
@@ -1099,21 +1110,46 @@ export function computeDraftWeight(draft: DraftOrder) {
   return draft.items.reduce((sum, item) => sum + computeLineWeight(item), 0);
 }
 
-export function computeDraftMetrics(draft: DraftOrder) {
-  return draft.items.reduce((metrics, item) => {
-    const lineTotal = computeLineTotal(item, draft.generalDiscountPercent);
-    metrics.total += lineTotal;
-    metrics.weight += computeLineWeight(item);
-    if (!isCancelledDraftItem(item)) {
-      metrics.activeItems += 1;
-      if (canComputeLineProfit(item)) {
-        metrics.profit += computeLineProfit(item, draft.generalDiscountPercent, lineTotal);
-        metrics.profitBasisAmount += lineTotal;
-        metrics.profitItems += 1;
-        metrics.profitAvailable = true;
-      } else {
-        metrics.skippedProfitItems += 1;
-      }
+function lineMetrics(item: DraftItem, discount: string) {
+  const total = computeLineTotal(item, discount);
+  return {
+    discount, total, weight: computeLineWeight(item),
+    profit: canComputeLineProfit(item) ? computeLineProfit(item, discount, total) : null,
+  };
+}
+
+// The editor replaces line objects on every edit, including stock and package
+// updates. Keep only the most recent discount for each live line. Save and
+// submit validation still run independently against the original source data.
+export function createDraftCalculationCache() {
+  return {
+    metrics: new WeakMap<DraftItem, ReturnType<typeof lineMetrics>>(),
+    lines: new WeakMap<DraftItem, ReturnType<typeof validateLine>>(),
+    validation: new WeakMap<DraftItem[], ReturnType<typeof validateLines>>(),
+  };
+}
+type DraftCalculationCache = ReturnType<typeof createDraftCalculationCache>;
+
+export function computeDraftMetrics(draft: DraftOrder, requireCompleteWeight = false, cache?: DraftCalculationCache) {
+  let weightPending = false;
+  const result = draft.items.reduce((metrics, item) => {
+    if (isCancelledDraftItem(item)) return metrics;
+    let values = cache?.metrics.get(item);
+    if (!values || values.discount !== draft.generalDiscountPercent) {
+      values = lineMetrics(item, draft.generalDiscountPercent);
+      cache?.metrics.set(item, values);
+    }
+    metrics.total += values.total;
+    metrics.weight += values.weight;
+    if (!values.weight && requireCompleteWeight) weightPending = true;
+    metrics.activeItems += 1;
+    if (values.profit !== null) {
+      metrics.profit += values.profit;
+      metrics.profitBasisAmount += values.total;
+      metrics.profitItems += 1;
+      metrics.profitAvailable = true;
+    } else {
+      metrics.skippedProfitItems += 1;
     }
     return metrics;
   }, {
@@ -1126,6 +1162,76 @@ export function computeDraftMetrics(draft: DraftOrder) {
     skippedProfitItems: 0,
     profitAvailable: false,
   });
+  // While rows are loaded on demand, a subtotal would look like the full shipment weight.
+  if (weightPending) result.weight = 0;
+  return result;
+}
+
+function validateLine(item: DraftItem) {
+  const messages: string[] = [];
+  const warnings: string[] = [];
+  const quantity = isValidQuantityValue(item) ? normalizeQuantityForPayload(item) : Number.NaN;
+  const manualPriceInputValue = manualPriceInput(item);
+  const manualPrice = manualPriceInputValue.trim() ? normalizePriceForPayload(manualPriceInputValue) : undefined;
+  const manualPriceShapeValid = isValidManualPriceValue(manualPriceInputValue);
+  const discountPercent = item.discountPercent.trim() ? asNumber(item.discountPercent) : undefined;
+  const selectedPackageMissing = !!item.packageGuid && !getSelectedPackage(item);
+  const effectivePrice = getEffectiveBasePrice(item);
+
+  if (Number.isNaN(quantity) || quantity <= 0) {
+    messages.push('Количество должно быть больше 0.');
+  }
+  if (selectedPackageMissing) {
+    messages.push('Выбранная упаковка недоступна для товара.');
+  }
+  if (manualPrice === undefined && (effectivePrice === null || effectivePrice <= 0)) {
+    messages.push(effectivePrice === null ? MISSING_SELLING_PRICE_MESSAGE : 'Цена должна быть больше 0.');
+  }
+  if (manualPrice !== undefined && (Number.isNaN(manualPrice) || manualPrice <= 0)) {
+    messages.push('Ручная цена должна быть больше 0.');
+  }
+  if (!manualPriceShapeValid) {
+    messages.push('Цена: число больше 0, до 2 знаков после запятой.');
+  }
+  if (
+    discountPercent !== undefined &&
+    (Number.isNaN(discountPercent) || discountPercent < 0 || discountPercent > 100)
+  ) {
+    messages.push('Скидка строки должна быть в диапазоне 0-100.');
+  }
+  const stockShortageMessage = getStockShortageMessage(item);
+  if (stockShortageMessage) {
+    messages.push(stockShortageMessage);
+  }
+  const belowCostWarning = getBelowCostWarning(item);
+  if (belowCostWarning) warnings.push(belowCostWarning);
+  return { selectedPackageMissing, messages, warnings };
+}
+
+function validateLines(items: DraftItem[], cache?: WeakMap<DraftItem, ReturnType<typeof validateLine>>) {
+  const itemMessages: Record<string, string[]> = {};
+  const itemWarnings: Record<string, string[]> = {};
+  let hasSaveBlockingItemErrors = false;
+  let hasItemErrors = false;
+  let hasWarnings = false;
+  for (const item of items) {
+    if (isCancelledDraftItem(item)) continue;
+    let check = cache?.get(item);
+    if (!check) {
+      check = validateLine(item);
+      cache?.set(item, check);
+    }
+    hasSaveBlockingItemErrors ||= check.selectedPackageMissing;
+    if (check.messages.length) {
+      hasItemErrors = true;
+      itemMessages[item.key] = check.messages;
+    }
+    if (check.warnings.length) {
+      hasWarnings = true;
+      itemWarnings[item.key] = check.warnings;
+    }
+  }
+  return { itemMessages, itemWarnings, hasSaveBlockingItemErrors, hasItemErrors, hasWarnings };
 }
 
 export function shouldRecheckAmendmentStock(draft: DraftOrder, order?: ClientOrder | null) {
@@ -1137,7 +1243,7 @@ export function shouldRecheckAmendmentStock(draft: DraftOrder, order?: ClientOrd
     && !!draft.counterpartyGuid && draft.counterpartyGuid === order.counterparty?.guid;
 }
 
-export function validateDraft(draft: DraftOrder, options?: { recheckStock?: boolean; stockCheckedByServer?: boolean }): DraftValidation {
+function validateDraftWithStockReview(draft: DraftOrder, options?: { recheckStock?: boolean; stockCheckedByServer?: boolean }): DraftValidation {
   const itemMessages: Record<string, string[]> = {};
   const itemWarnings: Record<string, string[]> = {};
   let hasSaveBlockingItemErrors = false;
@@ -1276,6 +1382,99 @@ export function validateDraft(draft: DraftOrder, options?: { recheckStock?: bool
   };
 }
 
+
+export function validateDraft(draft: DraftOrder, options?: DraftCalculationCache | { recheckStock?: boolean; stockCheckedByServer?: boolean }): DraftValidation {
+  if (options && !('validation' in options)) return validateDraftWithStockReview(draft, options);
+  const cache = options;
+
+  if (!draft.organizationGuid) {
+    return {
+      canSave: false,
+      canAutosave: false,
+      canSubmit: false,
+      blockingMessage: 'Выберите организацию.',
+      itemMessages: {},
+      itemWarnings: {},
+      warningMessage: null,
+    };
+  }
+
+  if (!draft.counterpartyGuid) {
+    return {
+      canSave: false,
+      canAutosave: false,
+      canSubmit: false,
+      blockingMessage: 'Выберите контрагента.',
+      itemMessages: {},
+      itemWarnings: {},
+      warningMessage: null,
+    };
+  }
+
+  if (!draft.items.some(item => !isCancelledDraftItem(item))) {
+    return {
+      canSave: false,
+      canAutosave: false,
+      canSubmit: false,
+      blockingMessage: 'Добавьте хотя бы одну строку заказа.',
+      itemMessages: {},
+      itemWarnings: {},
+      warningMessage: null,
+    };
+  }
+
+  const generalDiscountPercent = draft.generalDiscountPercent.trim() ? asNumber(draft.generalDiscountPercent) : undefined;
+  if (
+    generalDiscountPercent !== undefined &&
+    (Number.isNaN(generalDiscountPercent) || generalDiscountPercent < 0 || generalDiscountPercent > 100)
+  ) {
+    return {
+      canSave: false,
+      canAutosave: false,
+      canSubmit: false,
+      blockingMessage: 'Общая скидка должна быть в диапазоне 0-100.',
+      itemMessages: {},
+      itemWarnings: {},
+      warningMessage: null,
+    };
+  }
+
+  let checks = cache?.validation.get(draft.items);
+  if (!checks) {
+    checks = validateLines(draft.items, cache?.lines);
+    cache?.validation.set(draft.items, checks);
+  }
+  const { itemMessages, itemWarnings, hasSaveBlockingItemErrors, hasItemErrors, hasWarnings } = checks;
+  const missingSubmitFields: string[] = [];
+  if (!draft.agreementGuid) missingSubmitFields.push('соглашение');
+  if (!draft.contractGuid) missingSubmitFields.push('договор');
+  if (!draft.warehouseGuid) missingSubmitFields.push('склад');
+  if (getClientOrderDeliveryType(draft.deliveryMethod) !== 'pickup' && !draft.deliveryAddressGuid) {
+    missingSubmitFields.push('адрес доставки');
+  }
+  if (!draft.deliveryDate) missingSubmitFields.push('дату отгрузки');
+  if (!draft.deliveryMethod?.trim()) missingSubmitFields.push('способ доставки');
+  const submitHeaderBlockingMessage = missingSubmitFields.length
+    ? `Заполните ${missingSubmitFields.join(', ')}.`
+    : null;
+  const blockingMessage = hasSaveBlockingItemErrors
+    ? 'Исправьте строки с недоступной упаковкой.'
+    : submitHeaderBlockingMessage
+      ? submitHeaderBlockingMessage
+      : hasItemErrors
+        ? 'Исправьте ошибки в строках заказа.'
+        : null;
+  return {
+    canSave: !hasSaveBlockingItemErrors,
+    canAutosave: !hasSaveBlockingItemErrors,
+    canSubmit: !hasItemErrors && !submitHeaderBlockingMessage,
+    blockingMessage,
+    itemMessages,
+    itemWarnings,
+    warningMessage: hasWarnings ? 'Есть товары с ценой ниже себестоимости.' : null,
+  };
+}
+
 export function applyOrderExportValidation(
   draft: DraftOrder,
   validation: DraftValidation,
@@ -1323,7 +1522,9 @@ function mapDraftToPayload(draft: DraftOrder, saveReason: 'manual' | 'autosave')
     agreementGuid: draft.agreementGuid || null,
     contractGuid: draft.contractGuid || null,
     warehouseGuid: draft.warehouseGuid || null,
-    deliveryAddressGuid: getClientOrderDeliveryType(draft.deliveryMethod) === 'pickup' ? null : draft.deliveryAddressGuid || null,
+    deliveryAddressGuid: getClientOrderDeliveryType(draft.deliveryMethod) === 'pickup'
+      ? null
+      : draft.deliveryAddressGuid || null,
     priceTypeGuid: draft.priceTypeGuid || null,
     deliveryDate: draft.deliveryDate || undefined,
     paymentForm: draft.paymentForm || null,

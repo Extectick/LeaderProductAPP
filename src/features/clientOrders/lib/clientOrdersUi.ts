@@ -5,6 +5,7 @@ import type {
   ClientOrderWarehouseOption,
 } from '@/utils/clientOrdersService';
 
+
 export type ClientOrdersPickerKind =
   | 'filterCounterparty'
   | 'organization'
@@ -372,6 +373,26 @@ export function getQuantityInputWidthPx(value: unknown, minWidth: number, maxWid
   const length = String(value ?? '').trim().length;
   const estimated = 18 + Math.max(3, length + 1) * 8;
   return Math.min(maxWidth, Math.max(minWidth, estimated));
+}
+
+// Overlapping pages must not give the recycler two cells with the same key.
+export function orderReferenceRows<T extends { guid?: string }>(rows: T[], selectedGuid?: string | null): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  let selected: T | undefined;
+  for (const row of rows) {
+    if (row.guid) {
+      if (seen.has(row.guid)) continue;
+      seen.add(row.guid);
+      if (row.guid === selectedGuid) {
+        selected = row;
+        continue;
+      }
+    }
+    result.push(row);
+  }
+  if (selected) result.unshift(selected);
+  return result;
 }
 
 export function getSelectedPickerGuid(args: {
