@@ -2960,7 +2960,7 @@ export default function ClientOrdersWebScreen() {
                       value={workspace.draft.deliveryMethod}
                       choices={DELIVERY_METHOD_CHOICES}
                       disabled={editingLocked || !hasOrderContext || workspace.loadingDefaults}
-                      onChange={(value) => workspace.patchDraft({ deliveryMethod: value })}
+                      onChange={workspace.setDeliveryMethod}
                       sx={{
                         bgcolor: 'transparent',
                       }}
@@ -3323,7 +3323,7 @@ export default function ClientOrdersWebScreen() {
                   value={workspace.draft.deliveryMethod}
                   choices={DELIVERY_METHOD_CHOICES}
                   disabled={editingLocked || !hasOrderContext || workspace.loadingDefaults}
-                  onChange={(value) => workspace.patchDraft({ deliveryMethod: value })}
+                  onChange={workspace.setDeliveryMethod}
                 />
               </Box>
               <Box>

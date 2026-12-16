@@ -35,6 +35,7 @@ type Props = {
   route?: OnecLpAppRoutePoint[] | null;
   departurePoint?: TransportTaskDeparturePoint | null;
   draftDeparturePoint?: TransportTaskCoordinatePoint | null;
+  draftPointLabel?: string;
   height?: DimensionValue;
   selectedIndex?: number | null;
   onSelectIndex?: (index: number) => void;
@@ -48,7 +49,9 @@ type Props = {
   focusSelectedCounter?: number;
   focusDepartureCounter?: number;
   showHeader?: boolean;
+  showEmptyMap?: boolean;
   framed?: boolean;
+  controlsTopInset?: number;
 };
 
 function isFiniteCoordinate(latitude: unknown, longitude: unknown): latitude is number {
@@ -141,7 +144,9 @@ function buildHtml(
   departurePickMode?: boolean,
   draftDeparturePoint?: TransportTaskCoordinatePoint | null,
   viewportMode: ViewportMode = 'auto',
-  initialViewport?: MapViewport | null
+  initialViewport?: MapViewport | null,
+  controlsTopInset = 0,
+  draftPointLabel = 'Черновик точки отправления'
 ) {
   const encoded = JSON.stringify(points);
   const selected = selectedIndex ?? -1;
@@ -160,6 +165,7 @@ function buildHtml(
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <style>
       html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .leaflet-top { top: ${controlsTopInset}px; }
       .leaflet-control-attribution { font-size: 10px; }
       .route-marker {
         width: 30px;
@@ -250,6 +256,7 @@ function buildHtml(
       const initialViewport = ${encodedInitialViewport};
       const viewportMode = ${encodedViewportMode};
       const map = L.map('map', { zoomControl: true });
+      ${controlsTopInset > 0 ? "map.attributionControl.setPosition('topright');" : ''}
       L.tileLayer('${OSM_TILE_URL}', {
         attribution: '${OSM_TILE_ATTRIBUTION}',
         maxZoom: 19,
@@ -322,7 +329,7 @@ function buildHtml(
           icon: draftIcon,
           title: '0',
         }).addTo(map);
-        draftMarker.bindTooltip('${escapeHtml('Черновик точки отправления')}', {
+        draftMarker.bindTooltip('${escapeHtml(draftPointLabel)}', {
           direction: 'top',
           offset: [0, -18],
           opacity: 0.92,
@@ -557,6 +564,7 @@ export default function TransportRouteMap({
   route,
   departurePoint,
   draftDeparturePoint,
+  draftPointLabel,
   height = 320,
   selectedIndex,
   onSelectIndex,
@@ -570,7 +578,9 @@ export default function TransportRouteMap({
   focusSelectedCounter = 0,
   focusDepartureCounter = 0,
   showHeader = true,
+  showEmptyMap = false,
   framed = true,
+  controlsTopInset = 0,
 }: Props) {
   const iframeRef = useRef<any>(null);
   const pickModeInitialDraftRef = useRef<TransportTaskCoordinatePoint | null>(null);
@@ -619,9 +629,11 @@ export default function TransportRouteMap({
         departurePickMode,
         htmlDraftDeparturePoint,
         viewportMode,
-        viewportRef.current
+        viewportRef.current,
+        controlsTopInset,
+        draftPointLabel
       ),
-    [departurePickMode, editing, htmlDraftDeparturePoint, mapPoints, saving, selectedIndex, viewportMode]
+    [controlsTopInset, departurePickMode, draftPointLabel, editing, htmlDraftDeparturePoint, mapPoints, saving, selectedIndex, viewportMode]
   );
   const totalCount = (route?.length ?? 0) + (departurePoint ? 1 : 0);
 
@@ -714,7 +726,7 @@ export default function TransportRouteMap({
         </View>
       ) : null}
       <View style={[styles.mapContainer, !framed && styles.mapContainerPlain, { height }]}>
-        {mapPoints.length || departurePickMode ? (
+        {mapPoints.length || departurePickMode || showEmptyMap ? (
           Platform.OS === 'web' ? (
             React.createElement('iframe', {
               ref: iframeRef,

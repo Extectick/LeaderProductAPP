@@ -5,7 +5,7 @@ import {Ionicons} from '@expo/vector-icons';
 import {AppHeader} from '@/components/AppHeader';
 import {APP_TOOLBAR_LAYOUT as layout} from '@/components/ui/appToolbarLayout';
 import {useAppSurfaceTheme} from '@/components/ui/appSurfaceTokens';
-import {servicesTokens} from './servicesTokens';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {COMPANY_WORDMARK_PATH,COMPANY_WORDMARK_VIEWBOX} from '../assets/companyWordmark';
 import {APP_LAYOUT} from '@/src/shared/layout/appLayout';
 
@@ -16,9 +16,11 @@ const wordmarkHeight = 20;
 
 /** The catalogue alone owns the company lockup; service toolbars keep their own controls. */
 export function ServicesHomeHeader({avatar, onProfile}: {avatar?: React.ReactNode; onProfile: () => void}) {
+  const insets = useSafeAreaInsets();
+  const sideInset = Platform.OS === 'web' ? 0 : Math.max(insets.left, insets.right);
   const {soft:avatarBackground,accentText:accent} = useAppSurfaceTheme();
   return <AppHeader title="Лидер Продукт" icon="apps-outline" showBack={false} variant="flat" entranceMotion="none" showServerStatus={false}
-    contentSlot={<View testID="services-home-header" style={styles.row}>
+    contentSlot={<View style={{width:'100%',paddingHorizontal:sideInset}}><View testID="services-home-header" style={styles.row}>
       <View testID="services-company-logo" style={styles.logoViewport}>
         <Image accessible={false} source={require('../../../../assets/images/icon.png')} resizeMode="contain" style={styles.logoImage}/>
       </View>
@@ -34,11 +36,11 @@ export function ServicesHomeHeader({avatar, onProfile}: {avatar?: React.ReactNod
         style={({pressed}) => [styles.avatar, {backgroundColor: avatarBackground, opacity: pressed ? .7 : 1}]}>
         {avatar ?? <Ionicons name="person-outline" size={25} color={accent}/>}
       </Pressable>
-    </View>}/>;
+    </View></View>}/>;
 }
 
 const styles = StyleSheet.create({
-  row: {width: '100%', maxWidth: Platform.OS==='web'?APP_LAYOUT.catalogMaxWidth:servicesTokens.row.maxContentWidth, alignSelf: 'center', paddingHorizontal: layout.inset, paddingTop: layout.top, paddingBottom: layout.bottom, flexDirection: 'row', alignItems: 'center', gap: layout.gap},
+  row: {width: '100%', maxWidth: APP_LAYOUT.catalogMaxWidth, alignSelf: 'center', paddingHorizontal: layout.inset, paddingTop: layout.top, paddingBottom: layout.bottom, flexDirection: 'row', alignItems: 'center', gap: layout.gap},
   logoViewport: {width: layout.actionSize, height: layout.actionSize},
   logoImage: {position:'absolute',width:1024*logoScale,height:1024*logoScale,left:-131*logoScale,top:-89*logoScale},
   identity: {flex: 1, minWidth: 0, justifyContent: 'center', gap: 0},

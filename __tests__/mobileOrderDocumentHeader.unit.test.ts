@@ -5,10 +5,9 @@ import { Stack } from 'expo-router';
 import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { getMockContext } from 'expo-router/build/testing-library/mock-config';
 import 'expo-router/build/testing-library/mocks';
+import { AppHeaderOverlay } from '../components/ui/AppHeaderOverlay';
 import { ServicesHeaderSlotProvider, type ServicesHeaderOverride } from '../src/features/services/headerSlotContext';
 import { MobileOrderDocumentHeader } from '../src/features/clientOrders/components/MobileOrderDocumentHeader';
-
-jest.mock('../components/AppHeader', () => ({ AppHeader: 'AppHeader' }));
 
 const element = React.createElement;
 
@@ -38,22 +37,23 @@ test('document actions and tab content stay local across editor, picker and list
     // Each edit creates new callbacks and tab JSX exactly as changed draft state does.
     return element(MobileOrderDocumentHeader, {
       visible: stage === 'editor', onBack: () => goBack(quantity), titleSlot: element(Text, null, quantity),
-      rightSlot: element(Pressable, { onPress: () => record(quantity) }), bottomSlot: element(Text, null, 'Товары'),
+      rightSlot: element(Pressable, { testID: 'order-header-actions-test', onPress: () => record(quantity) }),
+      bottomSlot: element(Text, null, 'Товары'),
     });
   }
   const context = getMockContext({ _layout: () => element(Stack, {screenOptions: {headerShown: false}}), 'services/_layout': Services, 'services/client_orders': Editor });
   let view!: TestRenderer.ReactTestRenderer;
   await act(async () => { view = TestRenderer.create(element(ExpoRoot, {context, location: '/services/client_orders'})); });
   try {
-    const headers = () => view.root.findAll(node => (node.type as unknown) === 'AppHeader');
+    const headers = () => view.root.findAllByType(AppHeaderOverlay);
     expect(headers()).toHaveLength(0);
     expect(writes.mock.calls).toEqual([[{hidden: true}]]);
     await act(async () => changeMode('editor'));
     for (let n = 1; n <= 12; n++) await act(async () => setQuantity(n));
-    const header = headers()[0].props;
-    header.onBack();
-    header.rightSlot.props.onPress();
-    expect(header.bottomSlot.props.children).toBe('Товары');
+    const header = headers()[0];
+    header.findAll(node => node.props.accessibilityLabel === 'Назад' && typeof node.props.onPress === 'function')[0].props.onPress();
+    header.findAll(node => node.props.testID === 'order-header-actions-test' && typeof node.props.onPress === 'function')[0].props.onPress();
+    expect(header.findAllByType(Text).some(node => node.props.children === 'Товары')).toBe(true);
     expect(goBack).toHaveBeenCalledWith(12);
     expect(record).toHaveBeenCalledWith(12);
     await act(async () => changeMode('picker'));

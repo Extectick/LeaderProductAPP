@@ -1,12 +1,15 @@
+import { devOrientation } from '@/src/features/navigation/devOrientation';
 // app/(auth)/_layout.tsx
-import { Slot } from 'expo-router';
+import { Slot, Stack } from 'expo-router';
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 
 export default function AuthLayout() {
   return (
     <View style={styles.container}>
-      <Slot />
+      {devOrientation.orientation ? (
+        <Stack screenOptions={{ ...devOrientation, headerShown: false, animation: 'none' }} />
+      ) : <Slot />}
     </View>
   );
 }

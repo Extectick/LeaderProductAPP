@@ -462,7 +462,7 @@ export function emptyDraft(): DraftOrder {
     deliveryAddressGuid: '',
     deliveryDate: null,
     paymentForm: null,
-    deliveryMethod: deliveryMethodForNewOrder(),
+    deliveryMethod: null,
     comment: '',
     currency: DEFAULT_ORDER_CURRENCY,
     priceTypeGuid: null,
@@ -520,9 +520,10 @@ export function normalizeClientOrderDeliveryMethod(value: unknown): string | nul
   return normalized;
 }
 
-/** Only new documents/copies get a default; old unknown fields stay unknown. */
-export function deliveryMethodForNewOrder(value?: string | null) {
-  return normalizeClientOrderDeliveryMethod(value) || 'ДоКлиента';
+export function getClientOrderDeliveryType(value: unknown): 'pickup' | 'delivery' | null {
+  const method = normalizeClientOrderDeliveryMethod(value);
+  if (!method) return null;
+  return method === 'Самовывоз' ? 'pickup' : 'delivery';
 }
 
 export function manualPriceInput(item?: Pick<DraftItem, 'manualPrice'> | null) {
@@ -1250,7 +1251,9 @@ export function validateDraft(draft: DraftOrder, options?: { recheckStock?: bool
   if (!draft.agreementGuid) missingSubmitFields.push('соглашение');
   if (!draft.contractGuid) missingSubmitFields.push('договор');
   if (!draft.warehouseGuid) missingSubmitFields.push('склад');
-  if (!draft.deliveryAddressGuid) missingSubmitFields.push('адрес доставки');
+  const deliveryType = getClientOrderDeliveryType(draft.deliveryMethod);
+  if (!deliveryType) missingSubmitFields.push('способ доставки');
+  if (deliveryType === 'delivery' && !draft.deliveryAddressGuid) missingSubmitFields.push('адрес доставки');
   if (!draft.deliveryDate) missingSubmitFields.push('дату отгрузки');
   const submitHeaderBlockingMessage = missingSubmitFields.length
     ? `Заполните ${missingSubmitFields.join(', ')}.`
@@ -1320,7 +1323,7 @@ function mapDraftToPayload(draft: DraftOrder, saveReason: 'manual' | 'autosave')
     agreementGuid: draft.agreementGuid || null,
     contractGuid: draft.contractGuid || null,
     warehouseGuid: draft.warehouseGuid || null,
-    deliveryAddressGuid: draft.deliveryAddressGuid || null,
+    deliveryAddressGuid: getClientOrderDeliveryType(draft.deliveryMethod) === 'pickup' ? null : draft.deliveryAddressGuid || null,
     priceTypeGuid: draft.priceTypeGuid || null,
     deliveryDate: draft.deliveryDate || undefined,
     paymentForm: draft.paymentForm || null,

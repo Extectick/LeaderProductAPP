@@ -8,7 +8,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useThemeColor } from '@/hooks/useThemeColor';
 
 /** One set of edge/material settings for app headers, chat headers and docks. */
-import { APP_EDGE_BLUR } from './appBlurTokens';
+import { APP_EDGE_BLUR, PANEL_BLUR } from './appBlurTokens';
 export { APP_EDGE_BLUR } from './appBlurTokens';
 type Target = React.RefObject<View | null>;
 const BlurContext = createContext<{ target?: Target; bind: (node: View | null) => void; release: (node: View | null) => void }>({ bind: () => {}, release: () => {} });
@@ -38,6 +38,7 @@ export const ScreenBlurTarget = forwardRef<View, ViewProps>(function ScreenBlurT
 export const AppBlurActivityContext = createContext<boolean | undefined>(undefined);
 type AppEdgeBlurProps = {
   target?: Target; edge?: 'top' | 'bottom'; backgroundColor?: string; dark?: boolean; testID?: string; intensity?: number; featherSize?: number;
+  surfaceOpacity?: number;
 };
 
 /** Keep navigation hooks outside the portal-owned rendering path. */
@@ -51,7 +52,7 @@ function RouteFocusedEdgeBlur(props: AppEdgeBlurProps) {
 }
 
 /** A transparent fade at the content edge; never paint an opaque loading plate. */
-function EdgeBlurSurface({ target, edge = 'top', backgroundColor, dark, testID = 'app-edge-blur', intensity = APP_EDGE_BLUR.intensity, featherSize, active: focused }: AppEdgeBlurProps & {active: boolean}) {
+function EdgeBlurSurface({ target, edge = 'top', backgroundColor, dark, testID = 'app-edge-blur', intensity = PANEL_BLUR.intensity, featherSize = PANEL_BLUR.featherSize, surfaceOpacity = PANEL_BLUR.surfaceOpacity, active: focused }: AppEdgeBlurProps & {active: boolean}) {
   const { theme } = useTheme();
   const appBackground = useThemeColor({}, 'background');
   const [surfaceHeight, setSurfaceHeight] = useState(0);
@@ -62,7 +63,7 @@ function EdgeBlurSurface({ target, edge = 'top', backgroundColor, dark, testID =
     const bind = () => {
       if (!alive) return;
       const node = focused ? target?.current ?? null : null;
-      setBoundTarget(previous => previous?.current === node ? previous : node ? { current: node } : undefined);
+      if ((boundTarget?.current ?? null) !== node) setBoundTarget(node ? { current: node } : undefined);
       // A retained/portal target may never attach. Allow the initial native
       // commit to finish, then wait for another render instead of polling forever.
       if (focused && target && !node && ++attempts < 8) frame = requestAnimationFrame(bind);
@@ -74,19 +75,44 @@ function EdgeBlurSurface({ target, edge = 'top', backgroundColor, dark, testID =
   // blur must not keep sampling the incoming page (or its own faded chrome).
   // Also never draw one commit with a previously bound Android capture target.
   const ready = Platform.OS !== 'android' || surfaceHeight > 0 && Boolean(target?.current) && boundTarget?.current === target?.current;
-  const requestedFeather = featherSize ?? (edge === 'top' ? APP_EDGE_BLUR.topFeather : APP_EDGE_BLUR.bottomFeather);
+
   // Short docks still reach full blur at the screen edge. A fixed 104dp
   // gradient must not extend past a 60dp surface and get clipped halfway.
-  const feather = Math.min(requestedFeather, surfaceHeight || requestedFeather);
-  const measureSurface = (event: {nativeEvent: {layout: {width:number;height:number}}}) => {
+  const feather = Math.min(featherSize, surfaceHeight || featherSize);
+  const measureSurface = useCallback((event: {nativeEvent: {layout: {width:number;height:number}}}) => {
     const {width,height}=event.nativeEvent.layout;
     setSurfaceHeight(previous=>width>0&&height>0?Math.abs(previous-height)>.5?height:previous:0);
-  };
+  }, []);
   const mask = `linear-gradient(${edge === 'top' ? 'to bottom' : 'to top'}, transparent 0, #00000018 ${feather * .25}px, #00000080 ${feather * .6}px, #000 ${feather}px)`;
   if (!focused) return null;
-  if (Platform.OS === 'web') return <View testID={testID} pointerEvents="none" onLayout={measureSurface} style={[StyleSheet.absoluteFill, {
-    backdropFilter: `blur(${APP_EDGE_BLUR.webRadius}px)`, WebkitBackdropFilter: `blur(${APP_EDGE_BLUR.webRadius}px)`, maskImage: mask, WebkitMaskImage: mask,
-  } as any]}/>;
+  const surfaceColor = backgroundColor ?? appBackground;
+  // Keep the chrome readable even before Android binds the capture target.
+  // This tint shares the blur mask so both fade at the same edge.
+  if (Platform.OS === 'web') {
+    const surfaceTint = surfaceOpacity === undefined ? null : (
+      <View testID="app-blur-surface-tint" pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: surfaceColor, opacity: surfaceOpacity }]} />
+    );
+    const filter = `blur(${APP_EDGE_BLUR.webRadius * intensity / APP_EDGE_BLUR.intensity}px)`;
+    return <View testID={testID} pointerEvents="none" onLayout={measureSurface} style={[StyleSheet.absoluteFill, {
+      backdropFilter: filter, WebkitBackdropFilter: filter, maskImage: mask, WebkitMaskImage: mask,
+    } as any]}>{surfaceTint}</View>;
+  }
+  return <NativeBlurLayer edge={edge} testID={testID} feather={feather} measureSurface={measureSurface}
+    surfaceColor={surfaceColor} surfaceOpacity={surfaceOpacity} intensity={intensity}
+    dark={dark ?? theme === 'dark'} ready={ready} target={Platform.OS === 'android' ? boundTarget : target} />;
+}
+
+// The outer component still checks the mutable Android target on every commit.
+// Row changes and loading indicators need not rebuild the native mask.
+const NativeBlurLayer = React.memo(function NativeBlurLayer({
+  edge, testID, feather, measureSurface, surfaceColor, surfaceOpacity, ready, target, intensity, dark,
+}: {
+  edge: 'top' | 'bottom'; testID: string; feather: number; measureSurface: ViewProps['onLayout'];
+  surfaceColor: string; surfaceOpacity?: number; ready: boolean; target?: Target; intensity: number; dark: boolean;
+}) {
+  const surfaceTint = surfaceOpacity === undefined ? null : (
+    <View testID="app-blur-surface-tint" pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: surfaceColor, opacity: surfaceOpacity }]} />
+  );
   // One masked blur per edge. Stacking blurred/tinted surfaces compounds the
   // material opacity and adds offscreen render passes on every moving frame.
   return <MaskedView testID={testID} pointerEvents="none" onLayout={measureSurface} style={StyleSheet.absoluteFill}
@@ -94,8 +120,9 @@ function EdgeBlurSurface({ target, edge = 'top', backgroundColor, dark, testID =
       <LinearGradient colors={edge === 'top' ? ['#00000000', '#00000018', '#00000080', '#000000'] : ['#000000', '#00000080', '#00000018', '#00000000']}
         locations={edge === 'top' ? [0, .25, .6, 1] : [0, .4, .75, 1]} style={{ height: feather }}/><View style={{ flex: 1, backgroundColor: '#000' }}/>
     </View>}>
-    {ready ? <BlurView blurTarget={Platform.OS === 'android' ? boundTarget : target} blurMethod="dimezisBlurViewSdk31Plus" noiseEnabled={false}
-      frameClearColor={backgroundColor ?? appBackground} intensity={intensity} tint={(dark ?? theme === 'dark') ? 'dark' : 'light'} style={StyleSheet.absoluteFill}/>
+    {ready ? <BlurView blurTarget={target} blurMethod="dimezisBlurViewSdk31Plus" noiseEnabled={false}
+      frameClearColor={surfaceColor} intensity={intensity} tint={dark ? 'dark' : 'light'} style={StyleSheet.absoluteFill}/>
       : <View testID="app-blur-preparing" style={StyleSheet.absoluteFill}/>}
+    {surfaceTint}
   </MaskedView>;
-}
+});

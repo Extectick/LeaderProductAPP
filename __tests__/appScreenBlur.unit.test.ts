@@ -88,12 +88,13 @@ test.each(['top','bottom'] as const)('short %s surface fits its feather inside t
   expect(gradient.props.colors).toEqual(edge==='top'?['#00000000','#00000018','#00000080','#000000']:['#000000','#00000080','#00000018','#00000000']);
 });
 
-test('web uses the same bounded fade toward the upper screen edge',async()=>{
+test.each([[undefined, 'blur(18px)'], [30, 'blur(10px)']] as const)('web keeps the bounded fade with intensity %s', async (intensity, filter) => {
   jest.replaceProperty(Platform,'OS','web');
-  await act(async()=>{tree=Renderer.create(React.createElement(AppEdgeBlur,{edge:'bottom',featherSize:104}));});
+  await act(async()=>{tree=Renderer.create(React.createElement(AppEdgeBlur,{edge:'bottom',featherSize:104,intensity}));});
   const surface=tree.root.findByProps({testID:'app-edge-blur'});
   await act(async()=>surface.props.onLayout({nativeEvent:{layout:{width:390,height:48}}}));
-  const mask=StyleSheet.flatten(surface.props.style).maskImage;
+  const { maskImage: mask, backdropFilter } = StyleSheet.flatten(surface.props.style);
+  expect(backdropFilter).toBe(filter);
   expect(mask).toMatch(/^linear-gradient\(to top, transparent 0,/);
   expect(mask).toMatch(/#000 48px\)$/);
 });
@@ -107,6 +108,27 @@ test.each(['top','bottom'] as const)('%s edge uses one blur/tint pass and a tran
  const mask=tree.root.findByType('MaskedView' as any).props.maskElement,gradient=mask.props.children[0];
  expect(gradient.props.colors[edge==='top'?0:3]).toBe('#00000000');
  expect(gradient.props.colors[edge==='top'?3:0]).toBe('#000000');
+});
+
+test.each(['top','bottom'] as const)('%s chrome uses the same themed tint before and after capture', async edge => {
+  const target = { current: { id: 'orders' } as any };
+  const render = () => React.createElement(AppEdgeBlur, {
+    target, edge, featherSize: 36, surfaceOpacity: 0.88, backgroundColor: '#151B22',
+  });
+  await act(async () => { tree = Renderer.create(render()); });
+  const tint = () => StyleSheet.flatten(tree.root.findByProps({ testID: 'app-blur-surface-tint' }).props.style);
+  expect(tint()).toMatchObject({ backgroundColor: '#151B22', opacity: 0.88 });
+  expect(tree.root.findAllByType('BlurView' as any)).toHaveLength(0);
+  const layout = tree.root.findByType('MaskedView' as any).props.onLayout;
+  await act(async () => layout({ nativeEvent: { layout: { width: 390, height: 144 } } }));
+  const mask = tree.root.findByType('MaskedView' as any).props.maskElement;
+  expect(StyleSheet.flatten(mask.props.children[0].props.style).height).toBe(36);
+  expect(tree.root.findAllByType('BlurView' as any)).toHaveLength(1);
+  expect(mockCaptures).toEqual(['orders']);
+  expect(tint()).toMatchObject({ backgroundColor: '#151B22', opacity: 0.88 });
+  mockFocused = false;
+  await act(async () => tree.update(render()));
+  expect(tree.toJSON()).toBeNull();
 });
 
 test('a target that never attaches cannot keep requesting animation frames',async()=>{
@@ -123,4 +145,20 @@ test('a target that never attaches cannot keep requesting animation frames',asyn
  target.current={id:'late-help'};
  await act(async()=>tree.update(React.createElement(AppEdgeBlur,{target})));
  expect(tree.root.findAllByType('BlurView' as any)).toHaveLength(1);
+});
+
+test('unrelated list updates reuse the native mask and blur until geometry or material changes', async () => {
+  const target = {current: {id: 'orders'} as any};
+  await mount(target);
+  const mask = () => tree.root.findByType('MaskedView' as any).props.maskElement;
+  const initial = mask();
+  mockCaptures.length = 0;
+  for (let index = 0; index < 20; index++) {
+    await act(async () => tree.update(React.createElement(AppEdgeBlur, {target, backgroundColor: '#F7F9FC'})));
+  }
+  expect(mockCaptures).toHaveLength(0);
+  expect(mask()).toBe(initial);
+  await act(async () => tree.update(React.createElement(AppEdgeBlur, {target, backgroundColor: '#F7F9FC', featherSize: 6})));
+  expect(mask()).not.toBe(initial);
+  expect(mockCaptures).toEqual(['orders']);
 });

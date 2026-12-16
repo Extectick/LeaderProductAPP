@@ -14,7 +14,7 @@ jest.mock('../src/features/clientOrders/offline/offlineOrdersDatabase', () => ({
 import { syncProductCatalog } from '../src/features/productCatalog';
 import * as api from '../src/features/clientOrders/offline/offlineOrdersApi';
 import * as db from '../src/features/clientOrders/offline/offlineOrdersDatabase';
-import { isOfflineOrderDataSyncing, resetOfflineOrderSyncThrottle, syncOfflineOrderData } from '../src/features/clientOrders/offline/offlineOrdersSync';
+import { isOfflineOrderDataSyncing, resetOfflineOrderSyncThrottle, syncOfflineDeliveryAddresses, syncOfflineOrderData } from '../src/features/clientOrders/offline/offlineOrdersSync';
 import { OFFLINE_SYNC_RETRY_MESSAGE, offlineSyncErrorMessage } from '../src/features/clientOrders/offline/offlineSyncError';
 const sourceTime = '2026-09-17T06:00:00.000Z';
 const entry = (entity: string) => ({ entity, epoch: 'e', revision: '2', minAvailableRevision: '0', schemaVersion: 1, itemCount: 2, lastSourceUpdateAt: sourceTime, lastFullReconcileAt: sourceTime });
@@ -37,6 +37,20 @@ beforeEach(() => {
   jest.mocked(db.abortOfflineEntitySnapshot).mockResolvedValue(true);
   jest.mocked(db.isOfflineDataReady).mockResolvedValue(true);
   jest.mocked(db.markOfflineDataSynced).mockResolvedValue(true);
+});
+
+it('refreshes only the address directory with the requesting account after confirmation', async () => {
+  const addressEntry = entry('delivery-addresses');
+  jest.mocked(api.fetchOfflineManifest).mockResolvedValue({
+    enabled: true, entities: [...manifest().entities, addressEntry],
+  } as any);
+  expect(await syncOfflineDeliveryAddresses('42')).toBe(true);
+  expect(api.fetchOfflineManifest).toHaveBeenCalledWith(42);
+  expect(api.fetchOfflineSnapshot).toHaveBeenCalledTimes(1);
+  expect(api.fetchOfflineSnapshot).toHaveBeenCalledWith('delivery-addresses', { cursor: null, limit: 1000 }, 42);
+  expect(db.commitOfflineEntitySnapshot).toHaveBeenCalledWith('42', expect.objectContaining({ entity: 'delivery-addresses' }));
+  expect(syncProductCatalog).not.toHaveBeenCalled();
+  expect(db.markOfflineDataSynced).not.toHaveBeenCalled();
 });
 
 it('reports page/commit progress and marks complete only after all data is on the phone', async () => {

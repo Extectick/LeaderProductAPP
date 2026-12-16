@@ -1,3 +1,4 @@
+jest.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 jest.mock('../src/features/help/components/HelpPrimitives', () => ({ HelpSheet: 'HelpSheet' }));
 jest.mock('../components/AppHeader', () => ({ AppHeader: 'AppHeader' }));
 jest.mock('moti/skeleton', () => ({Skeleton: 'Skeleton'}));

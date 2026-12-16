@@ -50,7 +50,7 @@ test('retains confirmed draft preservation alongside shortage details, without i
 });
 test('an accepted amendment can explicitly recheck zero cached stock without disabling the submit action', () => {
   const draft = { ...emptyDraft(), organizationGuid: 'org', counterpartyGuid: 'cp', agreementGuid: 'agreement', contractGuid: 'contract',
-    warehouseGuid: 'warehouse', deliveryAddressGuid: 'address', deliveryDate: '2026-10-20',
+    warehouseGuid: 'warehouse', deliveryAddressGuid: 'address', deliveryMethod: 'ДоКлиента', deliveryDate: '2026-10-20',
     items: [{ ...buildNewItem({ guid: 'p', name: 'Чипсы', basePrice: 900 } as any), quantity: '1', stock: { available: 0 } }] };
   expect(validateDraft(draft).canSubmit).toBe(false);
   expect(validateDraft(draft, { recheckStock: true }).canSubmit).toBe(true);

@@ -11,6 +11,8 @@ import { refreshPendingProductSearch } from './clientOrdersProductSearchRefresh'
 import {
   hasActiveOfflineEntity,
   readActiveOfflineEntityItems,
+  readOfflineDatasetMeta,
+  readOfflineEntityItems,
   type OfflineEntity,
 } from '@/src/features/clientOrders/offline/offlineOrdersDatabase';
 
@@ -51,6 +53,9 @@ export type PaginationMeta = {
 export type PagedResult<T> = {
   items: T[];
   meta: PaginationMeta;
+  localOffline?: true;
+  canManage?: boolean;
+  canAdd?: boolean;
 };
 
 export type ClientOrdersTodaySummary = {
@@ -112,6 +117,8 @@ export type ClientOrderCounterpartyOption = {
   restrictionsKnown?: boolean;
   shipmentProhibited?: boolean | null;
   debtReason?: string | null;
+  deliveryAddress?: ClientOrderDeliveryAddressOption;
+  distanceMeters?: number;
 };
 
 export type ClientOrderDebtStatus = 'all' | 'with_debt' | 'without_debt';
@@ -206,6 +213,13 @@ export type ClientOrderReferenceDetails = {
 
 export type ClientOrderDeliveryAddressOption = {
   guid?: string | null;
+  addressId?: string | null;
+  version?: number | null;
+  locationVersion?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  canManage?: boolean;
+  sharedAcrossCounterparties?: boolean;
   name?: string | null;
   fullAddress?: string | null;
   address?: string | null;
@@ -593,11 +607,13 @@ function throwApiError(fallback: string, res: { message?: string; status?: numbe
   throw error;
 }
 
-function mapPagedResponse<T>(res: { ok: boolean; data?: { items?: T[] } | T[]; meta?: PaginationMeta; message?: string }, fallback: string): PagedResult<T> {
+function mapPagedResponse<T>(res: { ok: boolean; data?: { items?: T[]; canManage?: boolean; canAdd?: boolean } | T[]; meta?: PaginationMeta; message?: string }, fallback: string): PagedResult<T> {
   if (!res.ok || !res.data) throw new Error(getErrorMessage(fallback, res.message));
   const data = Array.isArray(res.data) ? res.data : res.data.items;
   return {
     items: Array.isArray(data) ? data : [],
+    ...(!Array.isArray(res.data) && typeof res.data.canManage === 'boolean' ? { canManage: res.data.canManage } : {}),
+    ...(!Array.isArray(res.data) && typeof res.data.canAdd === 'boolean' ? { canAdd: res.data.canAdd } : {}),
     meta: { ...(!Array.isArray(res.data) ? {readState: (res.data as any).readState, pending: (res.data as any).pending, incomplete: (res.data as any).incomplete} : {}), ...res.meta },
   };
 }
@@ -941,7 +957,7 @@ async function getPagedSelector<T>(
   endpoint: string,
   params: Record<string, string | number | boolean | undefined | null>,
   fallbackMessage: string,
-  options: ClientOrdersReadOptions = {}
+  options: ClientOrdersReadOptions & { fresh?: boolean } = {}
 ) {
   const query = buildQuery(params);
   const path = query ? `${endpoint}?${query}` : endpoint;
@@ -961,7 +977,7 @@ async function getPagedSelector<T>(
     return pricePageAfterRefresh(mapPagedResponse(res, fallbackMessage));
   };
   // A caller-owned cancellation must not cancel another picker's shared read.
-  const result = await (options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load));
+  const result = await (options.fresh || options.signal || options.expectedUserId !== undefined ? load() : dedupeRead(`GET ${path}`, load));
   if (result.meta.readState?.refreshPending && options.signal && options.onRefresh) {
     void refreshPendingSnapshot(result, value => !!value.meta.readState?.refreshPending,
       value => pricePageAfterRefresh({...value, meta: {...value.meta, readState: value.meta.readState ? {...value.meta.readState, refreshPending: false} : undefined}}),
@@ -1023,11 +1039,14 @@ async function getReferenceSelector<T>(
 async function getOfflineSelector<T>(
   entity: OfflineEntity,
   params: { search?: string; limit?: number; offset?: number; organizationGuid?: string; counterpartyGuid?: string },
-  mapper: (item: any) => T
+  mapper: (item: any) => T,
+  userId?: number,
 ) {
-  if (!(await hasActiveOfflineEntity(entity))) return null;
-  const stored = await readActiveOfflineEntityItems<any>(entity);
-  if (!stored.length) return null;
+  if (userId === undefined ? !await hasActiveOfflineEntity(entity) : !await readOfflineDatasetMeta(String(userId), entity)) return null;
+  const stored = userId === undefined
+    ? await readActiveOfflineEntityItems<any>(entity)
+    : await readOfflineEntityItems<any>(String(userId), entity);
+  if (!stored.length && userId === undefined) return null;
   const search = (params.search || '').trim().toLocaleLowerCase('ru');
   const all = stored.filter((item) => {
     const counterpartyGuid = item.counterpartyGuid ?? item.counterparty?.guid;
@@ -1049,6 +1068,7 @@ async function getOfflineSelector<T>(
 }
 
 export async function searchClientOrderCounterparties(params?: {
+  searchMode?: 'counterparties' | 'addresses';
   search?: string;
   limit?: number;
   offset?: number;
@@ -1064,7 +1084,7 @@ export async function searchClientOrderCounterparties(params?: {
       { ...input, debtStatus: input.debtStatus ?? 'all' },
       'Не удалось загрузить контрагентов', options
     ),
-    () => input.debtStatus && input.debtStatus !== 'all' ? Promise.resolve(null)
+    () => input.searchMode === 'addresses' || (input.debtStatus && input.debtStatus !== 'all') ? Promise.resolve(null)
       : getOfflineSelector<ClientOrderCounterpartyOption>('counterparties', input, (item) => ({
         ...item, hasDebt: null, shipmentProhibited: null, debtReason: null, restrictionsKnown: false,
       })), options.signal
@@ -1155,7 +1175,7 @@ export async function searchClientOrderDeliveryAddresses(params?: {
   limit?: number;
   offset?: number;
   includeInactive?: boolean;
-}, options: ClientOrdersReadOptions = {}) {
+}, options: ClientOrdersReadOptions & { fresh?: boolean } = {}) {
   const input = params || {};
   return getReferenceSelector(
     () => getPagedSelector<ClientOrderDeliveryAddressOption>(
@@ -1164,7 +1184,8 @@ export async function searchClientOrderDeliveryAddresses(params?: {
     () => getOfflineSelector<ClientOrderDeliveryAddressOption>('delivery-addresses', input, (item) => ({
       ...item,
       counterpartyGuid: item.counterparty?.guid ?? item.counterpartyGuid ?? null,
-    })), options.signal
+      ...(options.expectedUserId === undefined ? {} : {canManage: false}),
+    }), options.expectedUserId), options.signal
   );
 }
 

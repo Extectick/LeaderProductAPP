@@ -23,7 +23,7 @@ export function mergeDefaultSuggestions(draft: DraftOrder, selections: DefaultSe
   const related = !draft.agreementGuid || draft.agreementGuid === agreement?.guid;
   const candidates = {agreement, contract: defaults.contract ?? (related ? agreement?.contract : null),
     warehouse: related ? agreement?.warehouse ?? defaults.warehouse : null,
-    deliveryAddress: defaults.deliveryAddress};
+    deliveryAddress: draft.deliveryMethod === 'ДоКлиента' ? defaults.deliveryAddress : null};
   for (const key of ['agreement', 'contract', 'warehouse', 'deliveryAddress'] as const) {
     const field = `${key}Guid` as 'agreementGuid' | 'contractGuid' | 'warehouseGuid' | 'deliveryAddressGuid';
     const value = candidates[key];
@@ -37,7 +37,7 @@ export function mergeDefaultSuggestions(draft: DraftOrder, selections: DefaultSe
   if (!touched.has('priceTypeGuid') && !touched.has('priceTypeName') && !draft.priceTypeGuid && priceType?.guid) {
     next.priceTypeGuid = priceType.guid; next.priceTypeName = priceType.name;
   }
-  for (const field of ['deliveryDate', 'paymentForm', 'deliveryMethod'] as const) {
+  for (const field of ['deliveryDate', 'paymentForm'] as const) {
     if (!touched.has(field) && !draft[field] && defaults[field] != null) next[field] = defaults[field];
   }
   // Neither a false/empty fallback nor a pending response may revoke a prior choice.

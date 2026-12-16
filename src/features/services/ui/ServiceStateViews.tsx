@@ -25,9 +25,13 @@ function LoadingRow({ width, color }: { width: number; color: string }) {
   </Animated.View>;
 }
 
-export function ServicesLoadingView({ backgroundColor, textColor, style, cardSize = 320, horizontalPadding = 20, topPadding = 0 }: LoadingProps) {
+export function ServicesLoadingView({ backgroundColor, textColor, style, columns = 1, gap = 0, cardSize = 320, horizontalPadding = 20, topPadding = 0 }: LoadingProps) {
   return <View testID="services-loading" style={[styles.loadingShell, { backgroundColor, paddingTop: topPadding, paddingHorizontal: horizontalPadding }, style]}>
-    {Array.from({ length: 6 }, (_, index) => <LoadingRow key={index} width={cardSize} color={textColor}/>)}
+    {Array.from({length: Math.ceil(6 / columns)}, (_, row) => (
+      <View key={row} style={{flexDirection:'row',gap,marginBottom:gap}}>
+        {Array.from({length:columns}, (_, col) => <LoadingRow key={col} width={cardSize} color={textColor}/>)}
+      </View>
+    ))}
   </View>;
 }
 

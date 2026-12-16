@@ -1,3 +1,4 @@
+import { devOrientation } from '@/src/features/navigation/devOrientation';
 import { Stack, useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { AppHeader } from '@/components/AppHeader';
 import {ServicesHomeHeader} from '@/src/features/services/ui/ServicesHomeHeader';
@@ -17,6 +18,7 @@ import { ServicesHeaderSlotProvider, type ServicesHeaderOverride } from '@/src/f
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
 import { serviceOwnsHeader } from '@/src/features/navigation/serviceHeaderOwnership';
 import { ScreenBlurProvider } from '@/components/ui/AppScreenBlur';
+import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
 import {useHelpReducedMotion} from '@/src/features/help/helpTheme';
 
 type HeaderMeta = {
@@ -54,8 +56,9 @@ const headerMap: Record<string, HeaderMeta> = {
 };
 
 export default function ServicesLayout() {
-  const reducedHelpMotion=useHelpReducedMotion();
+  const reducedMotion = useHelpReducedMotion();
   const background=useThemeColor({},'background');
+  const { background: serviceBackground } = useAppSurfaceTheme();
   const {theme}=useTheme();
   const router = useRouter();
   const auth = React.useContext(AuthContext);
@@ -137,16 +140,15 @@ export default function ServicesLayout() {
           const name = (route as any)?.routeName || (route.name as string);
           let meta = headerMap[name as keyof typeof headerMap];
           const currentPath = String(pathname || '').split('?')[0];
-          // Options also run for the outgoing scene. Help owns its header even
-          // after pathname has changed back to the catalogue during transition.
-          const isHelpScreen = /^help(?:\/|$)/.test(name);
-          const isCatalogPath = /^\/services\/?$/.test(currentPath);
+          // The pathname can change before the outgoing scene has finished moving.
+          const slidesFromRight = /^(?:help|client_orders)(?:\/|$)/.test(name);
           const isCatalogRoute = name === 'index' || name === 'index.web';
+          const isClientOrdersRoute = /^client_orders(?:\/|$)/.test(name);
 
           const isAppeals = name?.includes('appeals');
           const isAppealsList = name === 'appeals' || name === 'appeals/index' || name === 'appeals/index.web';
           const showCreateInHeader = /^\/services\/appeals\/?$/.test(currentPath);
-          const showCatalogProfileAction = Platform.OS !== 'web' && isCatalogPath;
+          const showCatalogProfileAction = Platform.OS !== 'web' && isCatalogRoute;
 
           if (!meta && isAppeals) {
             meta = {
@@ -205,9 +207,8 @@ export default function ServicesLayout() {
             runBack();
           };
 
-          const showTrackingBottomSlot = /^\/services\/tracking(?:\/.*)?$/.test(currentPath);
-          const isClientOrdersPath = /^\/services\/client_orders(?:\/.*)?$/.test(currentPath);
-          const showCloudInHeader = showCloudServiceInHeader && !showCreateInHeader && !isClientOrdersPath;
+          const showTrackingBottomSlot = /^tracking(?:\/|$)/.test(name);
+          const showCloudInHeader = showCloudServiceInHeader && !showCreateInHeader && !isClientOrdersRoute;
           const shouldRenderRight = showCatalogProfileAction || showCreateInHeader || showCloudInHeader;
           const rightSlot = shouldRenderRight ? (
             <View style={styles.rightHeaderRow}>
@@ -247,8 +248,8 @@ export default function ServicesLayout() {
           const resolvedRightSlot = showTrackingBottomSlot
             ? (trackingHeaderRightSlot ?? rightSlot)
             : rightSlot;
-          const activeHeaderOverride = isClientOrdersPath ? headerOverride : null;
-          const clientOrdersHeaderHidden = isClientOrdersPath && (
+          const activeHeaderOverride = isClientOrdersRoute ? headerOverride : null;
+          const clientOrdersHeaderHidden = isClientOrdersRoute && (
             activeHeaderOverride?.hidden === true
             || (Platform.OS !== 'web' && !activeHeaderOverride)
           );
@@ -262,10 +263,11 @@ export default function ServicesLayout() {
               : undefined;
 
           return {
+            ...devOrientation,
             // Tracking owns a safe-area-aware toolbar above the map.
             headerShown: !serviceOwnsHeader(name) && !clientOrdersHeaderHidden && !showTrackingBottomSlot,
             headerTransparent: true,
-            contentStyle: {backgroundColor:background},
+            contentStyle: {backgroundColor: isCatalogRoute || slidesFromRight ? serviceBackground : background},
             statusBarStyle: theme==='dark'?'light':'dark',
             headerShadowVisible: false,
             headerStatusBarHeight: 0,
@@ -273,7 +275,7 @@ export default function ServicesLayout() {
             header: () => isCatalogRoute ? <ServicesHomeHeader onProfile={() => router.push('/profile')} avatar={<MemoCatalogProfileAvatar offline={false} avatarUrl={profileAvatarUrl} avatarKey={profileAvatarKey} initials={profileInitials}/>}/> : (
               <AppHeader
                 title={activeHeaderOverride?.title ?? meta.title}
-                subtitle={activeHeaderOverride?.subtitle ?? (isClientOrdersPath ? undefined : meta.subtitle)}
+                subtitle={activeHeaderOverride?.subtitle ?? (isClientOrdersRoute ? undefined : meta.subtitle)}
                 icon={activeHeaderOverride?.icon ?? meta.icon}
                 showBack={activeHeaderOverride?.showBack ?? shouldShowBack}
                 onBack={
@@ -281,21 +283,21 @@ export default function ServicesLayout() {
                   ((activeHeaderOverride?.showBack ?? shouldShowBack) ? onBack : undefined)
                 }
                 tight={activeHeaderOverride?.tight ?? showTrackingBottomSlot}
-                dense={activeHeaderOverride?.dense ?? isClientOrdersPath}
-                compact={activeHeaderOverride?.compact ?? isClientOrdersPath}
-                horizontalPadding={activeHeaderOverride?.horizontalPadding ?? (isClientOrdersPath ? 6 : undefined)}
+                dense={activeHeaderOverride?.dense ?? isClientOrdersRoute}
+                compact={activeHeaderOverride?.compact ?? isClientOrdersRoute}
+                horizontalPadding={activeHeaderOverride?.horizontalPadding ?? (isClientOrdersRoute ? 6 : undefined)}
                 titleSlot={activeHeaderOverride?.titleSlot}
                 rightSlot={resolvedHeaderRightSlot}
                 bottomSlot={resolvedHeaderBottomSlot}
-                surfaceVisible={activeHeaderOverride?.surfaceVisible ?? !isCatalogPath}
-                surfaceOverrideColor={activeHeaderOverride ? undefined : (isCatalogPath && catalogOffline ? 'rgba(254, 226, 226, 0.94)' : undefined)}
-                borderOverrideColor={activeHeaderOverride ? undefined : (isCatalogPath && catalogOffline ? 'rgba(248, 113, 113, 0.28)' : undefined)}
-                entranceMotion={activeHeaderOverride?.entranceMotion ?? (isClientOrdersPath || isCatalogRoute ? 'none' : 'slide')}
-                variant={activeHeaderOverride?.variant ?? (isCatalogRoute ? 'flat' : isClientOrdersPath ? 'document' : 'default')}
-                showServerStatus={activeHeaderOverride?.showServerStatus ?? (!isCatalogPath && !isClientOrdersPath)}
+                surfaceVisible={activeHeaderOverride?.surfaceVisible ?? !isCatalogRoute}
+                surfaceOverrideColor={activeHeaderOverride ? undefined : (isCatalogRoute && catalogOffline ? 'rgba(254, 226, 226, 0.94)' : undefined)}
+                borderOverrideColor={activeHeaderOverride ? undefined : (isCatalogRoute && catalogOffline ? 'rgba(248, 113, 113, 0.28)' : undefined)}
+                entranceMotion={activeHeaderOverride?.entranceMotion ?? (isClientOrdersRoute || isCatalogRoute ? 'none' : 'slide')}
+                variant={activeHeaderOverride?.variant ?? (isCatalogRoute ? 'flat' : isClientOrdersRoute ? 'document' : 'default')}
+                showServerStatus={activeHeaderOverride?.showServerStatus ?? (!isCatalogRoute && !isClientOrdersRoute)}
               />
             ),
-            animation: isHelpScreen ? reducedHelpMotion ? 'none' : 'slide_from_right' : isClientOrdersPath ? 'fade' : 'ios_from_left',
+            animation: slidesFromRight ? (reducedMotion ? 'none' : 'slide_from_right') : 'ios_from_left',
           };
         }}
       >

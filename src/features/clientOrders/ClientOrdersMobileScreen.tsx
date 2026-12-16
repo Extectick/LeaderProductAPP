@@ -17,13 +17,33 @@ import { hasPriceReview } from './lib/priceReview';
 import { recordPickerAction, type PickerAction } from '@/src/shared/monitoring/pickerActions';
 import { CoveredOrderEditor } from './screen/mobile/CoveredOrderEditor';
 import { useOrderAction } from './hooks/useOrderAction';
+import { useDeliveryAddressOperation } from './hooks/useDeliveryAddressOperation';
+import { DeliveryAddressEditor } from './screen/mobile/DeliveryAddressEditor';
+import { syncOfflineDeliveryAddresses } from './offline/offlineOrdersSync';
+import {
+  deliveryAddressIdentity, deliveryAddressLabel, deliveryLocationChanged, sameDeliveryAddress,
+  type DeliveryAddressCommand, type DeliveryAddressPoint, type DeliveryAddressReceipt,
+} from './lib/deliveryAddressEditor';
+
 import { amendmentStatusLabel, persistedOrderSubmissionError, submittedVersionOf } from './lib/orderSubmissionPresentation';
 import { isLegacyDraftConflict } from './lib/orderAmendmentReview';
 import ContextMenuTrigger from '@/components/ui/ContextMenuTrigger';
 import type { ContextMenuItem } from '@/components/ui/ContextMenu';
 import { LiquidGlassSurface } from '@/components/ui/LiquidGlassSurface';
 import { useThemeColor } from '@/hooks/useThemeColor';
-import { MobileOrderDocumentHeader } from './components/MobileOrderDocumentHeader';
+import { MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT, MOBILE_ORDER_DOCUMENT_TABS_HEIGHT, MobileOrderDocumentHeader } from './components/MobileOrderDocumentHeader';
+import { ORDER_DOCUMENT_SEGMENT_INSET, OrderDocumentSegmentedTrack } from './components/OrderDocumentSegmentedTrack';
+import { OrderProfitBadge } from './components/OrderProfitBadge';
+import { formatOrderProfitFigure } from './lib/orderPresentation';
+import { CounterpartyPicker } from './screen/mobile/CounterpartyPicker';
+import { SearchPickerScreen as OrderDirectoryPickerScreen } from './screen/mobile/OrderDirectoryPickerScreen';
+import { guidedOrderLayout, orderReferencePane, useNewOrderPicker } from './screen/mobile/orderReferencePane';
+import { AppListPanelActionButton } from '@/components/ui/AppListPanel';
+import { AppPickerListRow } from '@/components/ui/AppPickerListRow';
+import { APP_TOOLBAR_LAYOUT } from '@/components/ui/appToolbarLayout';
+import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
+import { BlurTargetView } from 'expo-blur';
+import { useHelpReducedMotion } from '@/src/features/help/helpTheme';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import {
   canComputeLineProfit,
@@ -35,6 +55,7 @@ import {
   formatMoney,
   getClientOrderItemsCount,
   getClientOrderDisplayNumber,
+  getClientOrderDeliveryType,
   getDisplayedUnitPriceValue,
   getEffectiveBasePrice,
   MISSING_SELLING_PRICE_MESSAGE,
@@ -103,7 +124,7 @@ import { hasProductImage, useProductImageRefreshCandidates } from './lib/useProd
 import { indexPickerBaseQuantities, type ProductQuantityChange } from './lib/productPickerQuantity';
 import { ProductPickerRow, ProductPickerMetrics } from './screen/mobile/ProductPickerRow';
 import { getClientOrderInvoices, getClientOrderProductsBatch, getClientOrderReferenceDetails, requestClientOrderInvoice } from '@/utils/clientOrdersService';
-import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrdersTodaySummary, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
+import type { ClientOrder, ClientOrderCounterpartyOption, ClientOrderDeliveryAddressOption, ClientOrderInvoice, ClientOrderOrganization, ClientOrderPriceTypeOption, ClientOrderProduct, ClientOrderReferenceDetails, ClientOrderReferenceKind, ClientOrdersTodaySummary, ClientOrderWarehouseOption } from '@/utils/clientOrdersService';
 import { useServerStatus } from '@/src/shared/network/useServerStatus';
 import { toUserErrorMessage } from '@/src/shared/errors/userErrorMessage';
 import { setAutomaticUpdateChecksPaused } from '@/src/shared/appUpdate/automaticUpdateChecks';
@@ -118,7 +139,7 @@ import PagerView, {
   type ClientOrdersPagerRef,
   type PagerViewOnPageSelectedEvent,
 } from './ClientOrdersPager';
-import { Alert, Animated, BackHandler, findNodeHandle, FlatList, Keyboard, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, UIManager, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, BackHandler, Dimensions, findNodeHandle, FlatList, Keyboard, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, UIManager, useWindowDimensions, View } from 'react-native';
 import type { FlatListProps, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent, ScrollViewProps } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -216,7 +237,7 @@ const PRODUCT_PICKER_PAGE_SIZE = 50;
 const PRODUCT_PICKER_PREFETCH_DISTANCE = 1100;
 const ITEMS_SEARCH_PAGE_SIZE = 10;
 const ORDERS_PREFETCH_DISTANCE = 640;
-const DOCUMENT_HEADER_TABS_RESERVE = 34;
+const DOCUMENT_PICKER_HEIGHT = 50;
 const IN_STOCK_KEY = 'clientOrders.productPicker.inStockOnly';
 const COUNTERPARTY_MANAGER_ONLY_KEY = 'clientOrders.counterpartyPicker.managerOnly';
 const SheetScrollView = (PickerBottomSheetScrollView || ScrollView) as any;
@@ -534,6 +555,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const background = useThemeColor({}, 'background');
   const card = useThemeColor({}, 'cardBackground');
   const { width, height, fontScale } = useWindowDimensions();
+  const screen = Dimensions.get('screen');
+  const reducedMotion = useHelpReducedMotion();
+  const wideEditor = width >= 800 * Math.max(1, fontScale || 1);
+  const guidedOrder = guidedOrderLayout(wideEditor, width, height, Math.min(screen.width, screen.height));
+  const editorColors = useAppSurfaceTheme();
+  const editorBlurTarget = React.useRef<View>(null);
   const { top: safeTop, bottom: safeBottom } = useSafeAreaInsets();
   const layoutTier = resolveClientOrdersLayoutTier(width);
   const editorTier = resolveClientOrdersEditorTier(width);
@@ -576,6 +603,16 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const [pickerReferencePending, setPickerReferencePending] = React.useState(false);
   const [pickerAppendLoading, setPickerAppendLoading] = React.useState(false);
   const [pickerHasLoadedOnce, setPickerHasLoadedOnce] = React.useState(false);
+  const addressScope = JSON.stringify([workspace.offlineUserId, workspace.draft.counterpartyGuid]);
+  const activeAddressScope = React.useRef(addressScope);
+  const [addressList, setAddressList] = React.useState<{ scope: string; canAdd: boolean } | null>(null);
+  const [addressEditor, setAddressEditor] = React.useState<{ scope: string; address: ClientOrderDeliveryAddressOption | null } | null>(null);
+  const [addressSelectionNotice, setAddressSelectionNotice] = React.useState<{ scope: string; message: string } | null>(null);
+  const currentAddressDraft = React.useRef(workspace);
+  React.useLayoutEffect(() => {
+    activeAddressScope.current = addressScope;
+    currentAddressDraft.current = workspace;
+  }, [addressScope, workspace]);
   const selectionKey = draftSelectionKey(API_BASE_URL, workspace.offlineUserId, workspace.draft);
   // The markers belong to the order. In-memory prices also belong to its commercial context.
   const selection = React.useMemo(() => new DraftProductSelection(selectionKey, AsyncStorage, () =>
@@ -623,6 +660,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   const [counterpartyManagerOnly, setCounterpartyManagerOnly] = React.useState(true);
   const [counterpartyManagerOnlyLoaded, setCounterpartyManagerOnlyLoaded] = React.useState(false);
   const [linePriceTarget, setLinePriceTarget] = React.useState<string | null>(null);
+  const sidePicker = orderReferencePane(wideEditor, mode === 'editor' && section === 'header', pickerKind, linePriceTarget);
+  const isCounterpartyDirectory = pickerKind === 'counterparty' || pickerKind === 'filterCounterparty';
+  const paneProgress = React.useRef(new Animated.Value(0)).current;
+  React.useLayoutEffect(() => {
+    if (!sidePicker || reducedMotion) paneProgress.setValue(sidePicker ? 1 : 0);
+    else Animated.timing(paneProgress, { toValue: 1, duration: 240, useNativeDriver: true }).start();
+    return () => paneProgress.stopAnimation();
+  }, [paneProgress, sidePicker, reducedMotion, pickerKind]);
   const [actionsMenuOpen, setActionsMenuOpen] = React.useState(false);
   const [invoicePickerOpen, setInvoicePickerOpen] = React.useState(false);
   const [invoicePickerContext, setInvoicePickerContext] = React.useState<{ orderGuid: string; invoices: ClientOrderInvoice[] } | null>(null);
@@ -862,6 +907,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     linePriceTarget,
   }), [filterCounterparty, linePriceTarget, pickerKind, workspace]);
   const visiblePickerItems = React.useMemo(() => {
+    if (pickerKind === 'deliveryAddress' && addressList?.scope !== addressScope) return [];
     if (pickerKind === 'product') {
       if (!productPickerSnapshotRef.current.matches(productPickerContextSignature)) return [];
       return pickerItems;
@@ -873,7 +919,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     const selectedItem = pickerItems.find((item) => item?.guid === selectedPickerGuid);
     if (!selectedItem) return pickerItems;
     return [selectedItem, ...pickerItems.filter((item) => item?.guid !== selectedPickerGuid)];
-  }, [pickerItems, pickerKind, selectedPickerGuid, productPickerContextSignature]);
+  }, [addressList?.scope, addressScope, pickerItems, pickerKind, selectedPickerGuid, productPickerContextSignature]);
   React.useEffect(() => {
     if (!storedSelection.size) return;
     const draft = workspace.draft;
@@ -1297,7 +1343,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     selection.clear();
   }, [selection]);
 
-  const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false) => {
+  const loadPickerPage = React.useCallback(async (kind: PickerKind, search: string, offset = 0, append = false, preserveAddresses = false) => {
     const pageSize = kind === 'product' ? PRODUCT_PICKER_PAGE_SIZE : kind === 'warehouse' ? 100 : PAGE_SIZE;
     const contextSignature = [
       workspace.draft.organizationGuid || '',
@@ -1308,7 +1354,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     ].join(':');
     const productFilter = kind === 'product' ? productPickerContextSignature : 'all';
     const counterpartyFilter = (kind === 'counterparty' || kind === 'filterCounterparty') && counterpartyManagerOnly ? 'manager' : 'all';
-    const signature = `${kind}|${contextSignature}|${search}|${offset}|${append ? 'append' : 'reset'}|${productFilter}|${counterpartyFilter}`;
+    const networkState = kind === 'deliveryAddress' ? workspace.online : '';
+    const signature = `${kind}|${workspace.offlineUserId}|${contextSignature}|${search}|${offset}|${append ? 'append' : 'reset'}|${productFilter}|${counterpartyFilter}|${networkState}`;
     if ((append && pickerAppendLoadingRef.current) || pickerLoadSignatureRef.current === signature) return;
     if (kind === 'product') tracePickerAction(append ? 'page_append' : 'page_load');
     pickerAppendLoadingRef.current = append;
@@ -1335,7 +1382,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
 
     let refreshedPageGuids = new Set<string>();
     if (!append) productPickerSnapshotRef.current.invalidate();
-    if (!append) setPickerItems([]);
+    if (!append && !preserveAddresses) setPickerItems([]);
     else if (kind === 'product') setPickerItems(pausePendingPickerProducts);
     setProductReadError(null);
     const recordProductFailure = (status: unknown) => {
@@ -1371,7 +1418,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       else if (kind === 'agreement') result = await workspace.searchAgreements({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
       else if (kind === 'contract') result = await workspace.searchContracts({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
       else if (kind === 'warehouse') result = await workspace.searchWarehouses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
-      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, referenceReadOptions);
+      else if (kind === 'deliveryAddress') result = await workspace.searchDeliveryAddresses({ organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid || undefined, search, limit: pageSize, offset }, { ...referenceReadOptions, fresh: preserveAddresses });
       else if (kind === 'priceType') result = await workspace.searchPriceTypes({ search, limit: pageSize, offset }, referenceReadOptions);
       else result = await workspace.searchProducts({ search, organizationGuid: workspace.draft.organizationGuid || undefined, counterpartyGuid: workspace.draft.counterpartyGuid, agreementGuid: workspace.draft.agreementGuid || undefined, warehouseGuid: workspace.draft.warehouseGuid || undefined, priceTypeGuid: workspace.draft.priceTypeGuid || undefined, inStockOnly, purchasedOnly, historyUserId: workspace.offlineUserId, historyFetchedAt: purchaseHistoryRevision || undefined, limit: pageSize, offset }, {
         signal: controller?.signal,
@@ -1388,6 +1435,32 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         },
       });
       if (pickerRequestIdRef.current !== requestId || pickerKindRef.current !== kind) return;
+      if (kind === 'deliveryAddress') {
+        if (activeAddressScope.current !== addressScope || (result?.localOffline && preserveAddresses)) return;
+        setAddressList({ scope: addressScope, canAdd: (result?.canAdd ?? result?.canManage) === true });
+        const addresses = (result?.items || []) as ClientOrderDeliveryAddressOption[];
+        if (preserveAddresses) {
+          setAddressEditor(previous => {
+            if (previous?.scope !== addressScope || !previous.address) return previous;
+            const id = deliveryAddressIdentity(previous.address);
+            const current = addresses.find(address => deliveryAddressIdentity(address) === id);
+            return current ? { scope: addressScope, address: current } : previous;
+          });
+        }
+        const active = currentAddressDraft.current;
+        const selected = active.selections.deliveryAddress;
+        if (selected && !result?.localOffline && !active.readOnly && !active.selectedOrderSynced) {
+          const fresh = addresses.find(item => sameDeliveryAddress(selected, item));
+          if (fresh && deliveryLocationChanged(selected, fresh)) {
+            active.setDeliveryAddress(null);
+            setAddressSelectionNotice({ scope: addressScope, message: 'Место доставки изменилось. Подтвердите адрес для этого заказа.' });
+          } else if (fresh && (fresh.guid !== selected.guid || fresh.version !== selected.version
+            || fresh.addressId !== selected.addressId || fresh.latitude !== selected.latitude || fresh.longitude !== selected.longitude
+            || fresh.deliveryComment !== selected.deliveryComment || fresh.comment !== selected.comment)) {
+            active.refreshSelectedDeliveryAddress(fresh);
+          }
+        }
+      }
       const items = result?.items || [];
       if (kind !== 'product') {
         referencePageGuids = new Set(items.map((item: any) => item.guid));
@@ -1462,12 +1535,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       }
     }
   }, [
+    addressScope,
     counterpartyManagerOnly,
     inStockOnly,
     purchasedOnly,
     purchaseHistoryReadyForFilter,
     purchaseHistoryRevision,
     workspace.offlineUserId,
+    workspace.online,
     workspace.draft.agreementGuid,
     workspace.draft.counterpartyGuid,
     workspace.draft.organizationGuid,
@@ -1488,14 +1563,112 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     scrollPickerListToTop,
   ]);
 
+  const applyAddressOperation = React.useCallback((command: DeliveryAddressCommand, receipt: DeliveryAddressReceipt) => {
+    const userId = workspace.offlineUserId;
+    if (activeAddressScope.current !== JSON.stringify([userId, command.counterpartyGuid])) return;
+    const matches = (address?: ClientOrderDeliveryAddressOption | null) => !!address && (
+      (!!command.addressId && (command.addressId === deliveryAddressIdentity(address) || command.addressId === address.guid))
+      || sameDeliveryAddress(address, receipt.address)
+    );
+    if (pickerKindRef.current === 'deliveryAddress') {
+      pickerRequestIdRef.current += 1;
+      pickerAppendLoadingRef.current = false;
+      pickerLoadSignatureRef.current = '';
+      setPickerAppendLoading(false);
+      setPickerItems(items => {
+        const updated = items.filter(item => !matches(item));
+        if (receipt.address && matchesTokenSearch(receipt.address, pickerSearch)) updated.push(receipt.address);
+        return sortDeliveryAddressOptions(updated);
+      });
+      setPickerHasMore(false);
+      void loadPickerPage('deliveryAddress', pickerSearch, 0, false, true);
+    }
+    if (command.action !== 'delete') setAddressEditor(null);
+    const selected = workspace.selections.deliveryAddress;
+    const selectedMatches = matches(selected) || (!!command.addressId && command.addressId === workspace.draft.deliveryAddressGuid);
+    if (selectedMatches && !workspace.readOnly && !workspace.selectedOrderSynced) {
+      if (command.action === 'delete' || !receipt.address || receipt.locationChanged
+        || (selected && deliveryLocationChanged(selected, receipt.address))) {
+        workspace.setDeliveryAddress(null);
+        setAddressSelectionNotice({ scope: addressScope, message: command.action === 'delete'
+          ? 'Адрес удалён. Выберите другой адрес доставки для заказа.'
+          : 'Место доставки изменилось. Подтвердите адрес для этого заказа.' });
+      } else {
+        workspace.refreshSelectedDeliveryAddress(receipt.address);
+      }
+    }
+    void syncOfflineDeliveryAddresses(userId, {
+      counterpartyGuid: command.counterpartyGuid,
+      previousId: command.addressId || receipt.removedAddressId,
+      address: receipt.address,
+    });
+  }, [addressScope, loadPickerPage, pickerSearch, workspace]);
+
+  const addressOperation = useDeliveryAddressOperation({
+    userId: workspace.offlineUserId,
+    counterpartyGuid: workspace.draft.counterpartyGuid,
+    visible: pickerKind === 'deliveryAddress',
+    online: workspace.online,
+    onApplied: applyAddressOperation,
+  });
   React.useEffect(() => {
-    if (!pickerKind) return;
+    if (pickerKind !== 'deliveryAddress' || addressOperation.code !== 'ADDRESS_VERSION_CONFLICT') return;
+    pickerLoadSignatureRef.current = '';
+    void loadPickerPage('deliveryAddress', pickerSearch, 0, false, true);
+  }, [addressOperation.code, loadPickerPage, pickerKind, pickerSearch]);
+  const applyAddressCoordinates = React.useCallback((address: ClientOrderDeliveryAddressOption, point: DeliveryAddressPoint) => {
+    if (activeAddressScope.current !== addressScope || pickerKindRef.current !== 'deliveryAddress') return;
+    const updated = { ...address, ...point };
+    setAddressEditor(previous => previous?.scope === addressScope && previous.address && sameDeliveryAddress(previous.address, address)
+      ? { ...previous, address: { ...previous.address, ...point } }
+      : previous);
+    setPickerItems(items => items.map(item => sameDeliveryAddress(item, address) ? { ...item, ...point } : item));
+    const active = currentAddressDraft.current;
+    if (!active.readOnly && !active.selectedOrderSynced && sameDeliveryAddress(active.selections.deliveryAddress, address)) {
+      active.refreshSelectedDeliveryAddress({ ...active.selections.deliveryAddress, ...point });
+    }
+    pickerAppendLoadingRef.current = false;
+    setPickerAppendLoading(false);
+    void loadPickerPage('deliveryAddress', pickerSearch, 0, false, true);
+    void syncOfflineDeliveryAddresses(workspace.offlineUserId, {
+      counterpartyGuid: workspace.draft.counterpartyGuid,
+      previousId: deliveryAddressIdentity(address) ?? undefined,
+      address: updated,
+    });
+  }, [addressScope, loadPickerPage, pickerSearch, workspace.draft.counterpartyGuid, workspace.offlineUserId]);
+  const canDraftAddress = workspace.offlineUserId !== 'anonymous' && !!workspace.draft.counterpartyGuid;
+  const canAddAddress = canDraftAddress && addressList?.scope === addressScope && addressList.canAdd;
+  const addressActionBusy = !addressOperation.loaded || addressOperation.working || !!addressOperation.pending;
+  const openAddressEditor = React.useCallback((address: ClientOrderDeliveryAddressOption | null) => {
+    Keyboard.dismiss();
+    addressOperation.clearMessage();
+    setAddressEditor({ scope: addressScope, address });
+  }, [addressOperation, addressScope]);
+  const deleteAddress = React.useCallback((address: ClientOrderDeliveryAddressOption) => {
+    const addressId = deliveryAddressIdentity(address);
+    if (!addressId || addressActionBusy || !workspace.online || address.canManage !== true) return;
+    const title = deliveryAddressLabel(address);
+    setConfirmDialog({
+      title: 'Удалить адрес доставки?',
+      message: address.sharedAcrossCounterparties
+        ? `${title}\n\nЭто общий адрес партнёра. Он будет удалён у связанных контрагентов.`
+        : title,
+      confirmLabel: 'Удалить',
+      destructive: true,
+      onConfirm: () => activeAddressScope.current === addressScope && pickerKindRef.current === 'deliveryAddress'
+        ? addressOperation.submit({ action: 'delete', addressId, expectedVersion: address.version ?? undefined })
+        : undefined,
+    });
+  }, [addressActionBusy, addressOperation, addressScope, workspace.online]);
+
+  React.useEffect(() => {
+    if (!pickerKind || isCounterpartyDirectory) return;
     if (pickerSkipNextResetLoadRef.current) {
       pickerSkipNextResetLoadRef.current = false;
       return;
     }
     void loadPickerPage(pickerKind, pickerSearch, 0, false);
-  }, [loadPickerPage, pickerKind, pickerSearch]);
+  }, [isCounterpartyDirectory, loadPickerPage, pickerKind, pickerSearch]);
   React.useEffect(() => () => {
     pickerRequestIdRef.current += 1;
     pickerProductRequestRef.current?.abort();
@@ -1503,7 +1676,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   }, []);
   React.useEffect(() => {
     if (!pickerKind) return undefined;
-    if (!pickerShouldAutofocusSearch(pickerKind)) return undefined;
+    if (wideEditor || isCounterpartyDirectory || !pickerShouldAutofocusSearch(pickerKind)) return undefined;
     if (pickerNeedsOrderContext(pickerKind) && (!workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid)) return undefined;
     if (pickerAutoFocusSuppressedRef.current) return undefined;
 
@@ -1519,6 +1692,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     pickerKind,
     workspace.draft.counterpartyGuid,
     workspace.draft.organizationGuid,
+    wideEditor, isCounterpartyDirectory,
   ]);
 
   React.useEffect(() => {
@@ -1549,7 +1723,23 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     setPickerLoading(false);
     restoreEditorAfterPickerClose();
   }, [restoreEditorAfterPickerClose, suppressPickerAutoFocus]);
-  const requestClosePicker = closePicker;
+  const requestClosePicker = React.useCallback(() => {
+    if (!sidePicker || reducedMotion) return closePicker();
+    suppressPickerAutoFocus();
+    Animated.timing(paneProgress, { toValue: 0, duration: 200, useNativeDriver: true })
+      .start(({ finished }) => {
+        if (finished && pickerKindRef.current === pickerKind) closePicker();
+      });
+  }, [closePicker, paneProgress, pickerKind, reducedMotion, sidePicker, suppressPickerAutoFocus]);
+  const newOrder = useNewOrderPicker(
+    guidedOrder && mode === 'editor' && section === 'header',
+    workspace.draft.organizationGuid, pickerKind, openPicker, workspace.draft.counterpartyGuid,
+  );
+  const deliveryChoice = guidedOrder && sidePicker && pickerKind === 'deliveryAddress';
+  const pickupSelected = deliveryChoice && getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'pickup';
+  React.useLayoutEffect(() => {
+    if (!guidedOrder && pickerKind && pickerKind === newOrder.step) closePicker();
+  }, [guidedOrder, newOrder.step, pickerKind, closePicker]);
   const cancelOpeningOrder = React.useCallback(() => {
     if (!openingOrderGuid) return false;
     openingOrderRequestIdRef.current += 1;
@@ -1803,21 +1993,41 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     };
   }, [pendingProductItem, workspace]);
 
-  const selectPickerItem = React.useCallback(async (item: any) => {
+  const selectPickerItem = React.useCallback(async (item: any, address?: ClientOrderDeliveryAddressOption) => {
     const selectedKind = pickerKind;
     const selectedLinePriceTarget = linePriceTarget;
 
-    if (selectedKind !== 'product') closePicker();
+    if (deliveryChoice) {
+      setAddressSelectionNotice(null);
+      workspace.setDeliveryMethod(item ? 'ДоКлиента' : 'Самовывоз');
+      if (item) workspace.setDeliveryAddress(item);
+      return;
+    }
+    if (sidePicker && item?.guid === selectedPickerGuid &&
+      (!address || address.guid === workspace.draft.deliveryAddressGuid)) return;
+    if (!sidePicker && selectedKind !== 'product' && selectedKind !== newOrder.step) closePicker();
 
     if (selectedKind === 'filterCounterparty') {
       setFilterCounterparty(item);
       workspace.setFilters((prev) => ({ ...prev, counterpartyGuid: item.guid }));
     } else if (selectedKind === 'organization') await workspace.setOrganization(item);
-    else if (selectedKind === 'counterparty') await workspace.setCounterparty(item);
+    else if (selectedKind === 'counterparty') {
+      // Start the change first so its dependent defaults honor the manual selection below.
+      const defaults = workspace.setCounterparty(item);
+      if (address && (!address.counterpartyGuid || address.counterpartyGuid === item.guid)) {
+        setAddressSelectionNotice(null);
+        workspace.setDeliveryMethod('ДоКлиента');
+        workspace.setDeliveryAddress(address);
+      }
+      await defaults;
+    }
     else if (selectedKind === 'agreement') await workspace.setAgreement(item);
     else if (selectedKind === 'contract') await workspace.setContract(item);
     else if (selectedKind === 'warehouse') workspace.setWarehouse(item);
-    else if (selectedKind === 'deliveryAddress') workspace.setDeliveryAddress(item);
+    else if (selectedKind === 'deliveryAddress') {
+      setAddressSelectionNotice(null);
+      workspace.setDeliveryAddress(item);
+    }
     else if (selectedKind === 'priceType') {
       if (selectedLinePriceTarget) {
         workspace.setItemPriceType(selectedLinePriceTarget, item);
@@ -1832,7 +2042,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         workspace.setHeaderPriceType(item);
       }
     }
-  }, [closePicker, linePriceTarget, pickerKind, workspace]);
+  }, [closePicker, deliveryChoice, linePriceTarget, pickerKind, selectedPickerGuid, sidePicker, newOrder.step, workspace]);
 
   const togglePickerProductSelection = React.useCallback((item: ClientOrderProduct) => {
     if (workspace.readOnly || workspace.mutationLocked || isProductAlreadyInOrder(item, workspace.draft.items)) return;
@@ -1966,6 +2176,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         setMode('orders');
         return;
       }
+      if (guidedOrder) newOrder.begin();
       setOpeningDocument(null);
     } catch (error) {
       setOpeningDocument(null);
@@ -1974,7 +2185,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     } finally {
       ordersOpenBusyRef.current = false;
     }
-  }, [editorPagerOffset, editorPagerPosition, openingDocument, openingOrderGuid, workspace]);
+  }, [editorPagerOffset, editorPagerPosition, guidedOrder, newOrder.begin, openingDocument, openingOrderGuid, workspace]);
 
   const selectOrderByGuid = React.useCallback(async (guid: string) => {
     if (ordersOpenBusyRef.current || openingOrderGuid || openingDocument) return false;
@@ -2768,22 +2979,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     workspace.selectedOrder,
     workspace.selections,
   ]);
-  const isCounterpartyPicker = pickerKind === 'counterparty' || pickerKind === 'filterCounterparty';
   const pickerMissingOrderContext = pickerNeedsOrderContext(pickerKind) && (!workspace.draft.organizationGuid || !workspace.draft.counterpartyGuid);
   const pickerResetLoading = pickerLoading && !pickerAppendLoading;
   const pickerSearchLoading = pickerResetLoading && !pickerMissingOrderContext;
   const pickerFooterLoading = pickerAppendLoading && visiblePickerItems.length > 0;
-  const pickerFilters = React.useMemo<SearchPickerFilter[]>(() => (
-    isCounterpartyPicker
-      ? [{
-          key: 'my-clients',
-          label: 'Мои клиенты',
-          selected: counterpartyManagerOnly,
-          onPress: () => setCounterpartyManagerOnly((prev) => !prev),
-          accessibilityLabel: 'Показывать только моих клиентов',
-        }]
-      : []
-  ), [counterpartyManagerOnly, isCounterpartyPicker]);
   const renderReferencePickerItem = React.useCallback(({ item }: { item: any }) => {
     if (isWarehousePickerGroupRow(item)) {
       return (
@@ -2793,8 +2992,59 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
         </View>
       );
     }
-    const isSelected = !!selectedPickerGuid && selectedPickerGuid === item.guid;
+    const isSelected = !pickupSelected && !!selectedPickerGuid && selectedPickerGuid === item.guid;
     const description = getPickerItemMeta(pickerKind, item) || '';
+    const showAddressActions = pickerKind === 'deliveryAddress' && !!deliveryAddressIdentity(item)
+      && (workspace.online ? item.canManage === true : canDraftAddress);
+    const title = getPickerItemTitle(item);
+    const content = (
+      <>
+        <View style={styles.pickerFlatTextWrap}>
+          <View style={styles.pickerFlatTitleRow}>
+            <Text style={[styles.pickerFlatTitle, item.shipmentProhibited && styles.pickerFlatTitleDebt]} numberOfLines={2}>{title}</Text>
+            {item.shipmentProhibited ? <Text style={styles.pickerDebtBadge}>Долг</Text> : null}
+          </View>
+          {description ? <Text style={styles.pickerFlatMeta} numberOfLines={2}>{description}</Text> : null}
+        </View>
+        {isSelected
+          ? <MaterialCommunityIcons name="check-circle" size={21} color="#16A34A" />
+          : <MaterialCommunityIcons name="chevron-right" size={22} color="#94A3B8" />}
+      </>
+    );
+    if (showAddressActions) {
+      return (
+        <View style={[styles.pickerFlatRow, isSelected && styles.pickerFlatRowSelected]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: isSelected }}
+            onPress={() => void selectPickerItem(item)}
+            style={({ pressed }) => [styles.pickerAddressChoice, pressed && styles.flatPressed]}
+          >
+            {content}
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Редактировать адрес ${title}`}
+            disabled={addressActionBusy}
+            onPress={() => openAddressEditor(item)}
+            style={[styles.pickerAddressAction, addressActionBusy && styles.disabled]}
+          >
+            <MaterialCommunityIcons name="pencil-outline" size={21} color="#2563EB" />
+          </Pressable>
+          {workspace.online ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Удалить адрес ${title}`}
+              disabled={addressActionBusy}
+              onPress={() => deleteAddress(item)}
+              style={[styles.pickerAddressAction, addressActionBusy && styles.disabled]}
+            >
+              <MaterialCommunityIcons name="trash-can-outline" size={21} color="#B91C1C" />
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
     return (
       <Pressable
         onPress={() => void selectPickerItem(item)}
@@ -2804,19 +3054,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           pressed && styles.flatPressed,
         ]}
       >
-        <View style={styles.pickerFlatTextWrap}>
-          <View style={styles.pickerFlatTitleRow}>
-            <Text style={[styles.pickerFlatTitle, item.shipmentProhibited && styles.pickerFlatTitleDebt]} numberOfLines={2}>{getPickerItemTitle(item)}</Text>
-            {item.shipmentProhibited ? <Text style={styles.pickerDebtBadge}>Долг</Text> : null}
-          </View>
-          {description ? <Text style={styles.pickerFlatMeta} numberOfLines={2}>{description}</Text> : null}
-        </View>
-        {isSelected
-          ? <MaterialCommunityIcons name="check-circle" size={21} color="#16A34A" />
-          : <MaterialCommunityIcons name="chevron-right" size={22} color="#94A3B8" />}
+        {content}
       </Pressable>
     );
-  }, [pickerKind, selectPickerItem, selectedPickerGuid]);
+  }, [addressActionBusy, canDraftAddress, deleteAddress, openAddressEditor, pickerKind, pickupSelected, selectPickerItem, selectedPickerGuid, workspace.online]);
   const referencePickerHeader = React.useMemo(() => (
     pickerMissingOrderContext
       ? <InfoText styles={styles} text="Сначала выберите организацию и контрагента." />
@@ -2859,7 +3100,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
   // the section tabs. Reserve that height synchronously; onLayout replaces it
   // with the exact offset on the next render. Without this reserve the first
   // skeleton frame briefly appeared underneath the header.
-  const editorTopPadding = Math.max(topInset + DOCUMENT_HEADER_TABS_RESERVE, headerBottomOffset || 0);
+  const editorTopPadding = Math.max(safeTop + MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT, headerBottomOffset || 0);
+  const frameWidth = width;
+  const formWidth = Math.min(680, Math.round(frameWidth * 0.6), frameWidth - 360);
+  const formMotion = React.useMemo(() => wideEditor ? {
+    width: formWidth, alignSelf: 'center' as const,
+    transform: [{ translateX: Animated.multiply(paneProgress, (frameWidth - formWidth) / 2) }],
+  } : undefined, [wideEditor, formWidth, frameWidth, paneProgress]);
   const ordersTopPadding = Platform.OS === 'web' ? 10 : Math.max(8, safeTop + 6);
   const pageTopPadding = mode === 'editor' ? editorTopPadding : ordersTopPadding;
   const ordersBottomPanelReserve = Math.max(safeBottom, 8) + 166 + (workspace.todaySummary?.stale ? 14 : 0);
@@ -2872,6 +3119,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     ? Math.max(16, editorKeyboardPadding)
     : 16;
   const editorItemsBottomPadding = productPickerBottomInset + 16;
+  const wideOrders = width >= 900;
   const ordersListContentStyle = React.useMemo(() => [
     styles.ordersContent,
     width >= 720 && styles.contentTablet,
@@ -2879,7 +3127,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       paddingHorizontal: ui.pageX,
       paddingTop: 4,
       paddingBottom: ordersBottomPanelReserve,
-      maxWidth: layoutTier === 'tablet' ? 760 : undefined,
+      maxWidth: width >= 900 ? 1440 : layoutTier === 'tablet' ? 760 : undefined,
     },
   ], [layoutTier, ordersBottomPanelReserve, ui.pageX, width]);
   const editorHeaderContentStyle = React.useMemo(() => [
@@ -3005,13 +3253,14 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
     || !!invoiceSharingId;
   const renderOrderListItem = React.useCallback(({ item }: { item: ClientOrder }) => (
     <OrderCard
+      wide={wideOrders}
       order={item}
       loading={openingOrderGuid === item.guid}
       disabled={orderListContextMenuDisabled}
       onPressOrder={handleOrderListItemPress}
       onContextAction={handleOrderListContextAction}
     />
-  ), [handleOrderListContextAction, handleOrderListItemPress, openingOrderGuid, orderListContextMenuDisabled]);
+  ), [handleOrderListContextAction, handleOrderListItemPress, openingOrderGuid, orderListContextMenuDisabled, wideOrders]);
   const orderListKeyExtractor = React.useCallback((item: ClientOrder) => item.guid, []);
   const orderListEmptyComponent = React.useMemo(() => (
     showOrdersInitialLoading
@@ -3065,7 +3314,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
               onPress={() => void workspace.syncDeviceDrafts({ force: true })}
             />}
           /> : null}
-          <View style={[styles.ordersStickyToolbar, width >= 720 && styles.contentTablet, { paddingHorizontal: ui.pageX, maxWidth: layoutTier === 'tablet' ? 760 : undefined }]}>
+          <View style={[styles.ordersStickyToolbar, width >= 720 && styles.contentTablet, { paddingHorizontal: ui.pageX, maxWidth: wideOrders ? 1440 : layoutTier === 'tablet' ? 760 : undefined }]}>
             <OrdersToolbar
               styles={styles}
               workspace={workspace}
@@ -3122,10 +3371,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           ) : null}
       </View>
       {editorMounted ? (
-        <View
-          pointerEvents={mode === 'editor' && !pickerKind ? 'auto' : 'none'}
-          accessibilityElementsHidden={mode !== 'editor' || !!pickerKind}
-          importantForAccessibility={mode === 'editor' && !pickerKind ? 'auto' : 'no-hide-descendants'}
+        <BlurTargetView ref={editorBlurTarget}
+          pointerEvents={mode === 'editor' && (!pickerKind || sidePicker) ? 'auto' : 'none'}
+          accessibilityElementsHidden={mode !== 'editor' || (!!pickerKind && !sidePicker)}
+          importantForAccessibility={mode === 'editor' && (!pickerKind || sidePicker) ? 'auto' : 'no-hide-descendants'}
           style={[styles.editorStage, mode !== 'editor' && styles.editorStageHidden]}
         >
           {!workspace.readOnly && workspace.draft.counterpartyGuid && workspace.defaultsPending ? <View style={{paddingHorizontal: 16, paddingVertical: 8}}>
@@ -3180,8 +3429,10 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
                   importantForAccessibility={section === 'header' ? 'auto' : 'no-hide-descendants'}
                   style={styles.editorPagerPage}
                 >
+                  <Animated.View style={[styles.editorPageScroll, formMotion]}>
                   <ScrollView
                     ref={editorScrollRef}
+                    showsVerticalScrollIndicator={!wideEditor}
                     style={styles.editorPageScroll}
                     contentContainerStyle={editorHeaderContentStyle}
                     keyboardShouldPersistTaps="handled"
@@ -3193,7 +3444,8 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
                   >
                     <HeaderSection
                       workspace={headerWorkspace}
-                      pickerVisible={!!pickerKind}
+                      pickerVisible={!!pickerKind && !sidePicker}
+                      activePicker={sidePicker ? pickerKind : null}
                       openPicker={openPicker}
                       openDetails={openReferenceDetails}
                       onCommentFocus={handleHeaderCommentFocus}
@@ -3207,6 +3459,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
                       invoiceRequestPending={invoiceGenerationPending || selectedInvoiceRequestPending}
                     />
                   </ScrollView>
+                  </Animated.View>
                 </View>
                 <View
                   key="items"
@@ -3235,11 +3488,13 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
             </GestureDetector>
             </CoveredOrderEditor>
           )}
-        </View>
+        </BlurTargetView>
       ) : null}
 
       <MobileOrderDocumentHeader
-        visible={screenFocused && mode === 'editor' && !pickerKind}
+        visible={screenFocused && mode === 'editor' && (!pickerKind || sidePicker) && !productGallery}
+        inactive={sidePicker}
+        blurTarget={editorBlurTarget}
         onBack={closeDocumentToOrders}
         titleSlot={documentHeaderTitleSlot}
         rightSlot={documentHeaderRightSlot}
@@ -3262,7 +3517,12 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
       />
 
       {mode === 'editor' && !showDocumentOpenLoader ? (
+        <Animated.View pointerEvents={sidePicker ? 'none' : 'box-none'}
+          accessibilityElementsHidden={sidePicker}
+          importantForAccessibility={sidePicker ? 'no-hide-descendants' : 'auto'}
+          style={wideEditor ? { opacity: paneProgress.interpolate({ inputRange: [0, 0.65], outputRange: [1, 0], extrapolate: 'clamp' }) } : undefined}>
         <DocumentBottomBar
+          wide={wideEditor}
           styles={styles}
           workspace={workspace}
           section={section}
@@ -3274,6 +3534,7 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           onSave={saveDraftImmediately}
           onSubmit={submitFromMenu}
         />
+        </Animated.View>
       ) : null}
 
       {showDocumentDeleteOverlay ? (
@@ -3371,11 +3632,39 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           onTransfer={transferSelectedProducts}
           onClearSelection={clearPickerProductSelection}
         />
-      ) : (
-        <SearchPickerScreen<any>
-          visible={!!pickerKind}
-          pickerKey={pickerKind || 'reference'}
-          topInset={safeTop}
+      ) : pickerKind ? (
+        <View style={styles.referenceOverlay} accessibilityViewIsModal={!sidePicker} pointerEvents={sidePicker ? 'box-none' : 'auto'}>
+          <Animated.View testID="order-reference-pane" style={sidePicker ? [styles.referencePane, {
+            backgroundColor: editorColors.background, borderRightColor: editorColors.line,
+            width: frameWidth - formWidth, opacity: paneProgress,
+            transform: [{ translateX: paneProgress.interpolate({ inputRange: [0, 1], outputRange: [-frameWidth * 0.16, 0] }) }],
+            top: height - editorTopPadding - safeBottom >= 240 ? editorTopPadding - 4 : safeTop,
+          }] : StyleSheet.absoluteFill}>
+        {isCounterpartyDirectory ? (
+          <CounterpartyPicker
+            sidePane={sidePicker}
+            organizationGuid={workspace.draft.organizationGuid || undefined}
+            topInset={sidePicker ? 0 : safeTop}
+            bottomInset={safeBottom}
+            selectedGuid={selectedPickerGuid}
+            addressGuid={workspace.draft.deliveryAddressGuid}
+            search={workspace.searchCounterparties}
+            active={screenFocused}
+            online={workspace.online}
+            userId={Number(workspace.offlineUserId) || undefined}
+            managerOnly={counterpartyManagerOnly}
+            toggleManagerOnly={() => setCounterpartyManagerOnly((current) => !current)}
+            searchInputRef={pickerSearchInputRef}
+            onClose={requestClosePicker}
+            onSelect={selectPickerItem}
+          />
+        ) : (
+        <OrderDirectoryPickerScreen<any>
+          visible
+          sidePane={sidePicker}
+          pickerKey={pickerKind}
+          topInset={sidePicker ? 0 : safeTop}
+          bottomInset={safeBottom}
           title={pickerTitle(pickerKind)}
           titleIcon={pickerIcon(pickerKind)}
           onClose={requestClosePicker}
@@ -3384,18 +3673,54 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
           searchPlaceholder="Поиск"
           searchAccessibilityLabel={`Поиск: ${pickerTitle(pickerKind)}`}
           searchInputRef={pickerSearchInputRef}
-          autoFocus={pickerShouldAutofocusSearch(pickerKind) && !pickerMissingOrderContext}
+          autoFocus={!wideEditor && pickerShouldAutofocusSearch(pickerKind) && !pickerMissingOrderContext}
           searchLoading={pickerSearchLoading}
-          filters={pickerFilters}
           data={visiblePickerItems}
-          extraData={`${pickerKind}:${selectedPickerGuid || ''}:${counterpartyManagerOnly ? 'my-clients' : 'all-clients'}`}
+          extraData={`${pickerKind}:${pickupSelected}:${selectedPickerGuid || ''}:${addressActionBusy}:${workspace.online}`}
           keyExtractor={(item, index) => String(item?.__warehouseGroupKey || item?.guid || item?.id || item?.name || item?.fullAddress || `${pickerKind}-${index}`)}
           renderItem={renderReferencePickerItem}
           listRef={pickerListRef}
           contentContainerStyle={[styles.pickerListContent, { paddingBottom: Math.max(safeBottom, 10) + 22 }]}
-          ListHeaderComponent={referencePickerHeader}
+          ListHeaderComponent={deliveryChoice && !pickerMissingOrderContext ? (
+            <AppPickerListRow title="Самовывоз" icon="warehouse" selected={pickupSelected}
+              onPress={() => void selectPickerItem(null)} />
+          ) : referencePickerHeader}
           ListEmptyComponent={referencePickerEmpty}
           ListFooterComponent={referencePickerFooter}
+          footer={pickerKind === 'deliveryAddress' && !pickerMissingOrderContext && (
+            addressSelectionNotice?.scope === addressScope || addressOperation.message || addressOperation.pending
+            || (workspace.online ? canAddAddress : canDraftAddress)
+          ) ? (
+            <Surface elevation={2} style={[styles.pickerAddressFooter, { paddingBottom: Math.max(safeBottom, 10) }]}>
+              {addressSelectionNotice?.scope === addressScope ? (
+                <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressSelectionNotice.message}</Text>
+              ) : null}
+              {addressOperation.message ? (
+                <Text accessibilityLiveRegion="polite" style={styles.pickerFooterText}>{addressOperation.message}</Text>
+              ) : null}
+              {addressOperation.pending ? (
+                <PaperButton
+                  mode="outlined"
+                  disabled={!workspace.online || addressOperation.working}
+                  onPress={addressOperation.canRetry ? addressOperation.retry : addressOperation.check}
+                >
+                  {addressOperation.canRetry ? 'Повторить отправку' : 'Проверить подтверждение 1С'}
+                </PaperButton>
+              ) : null}
+              {(workspace.online ? canAddAddress : canDraftAddress) && (
+                <PaperButton
+                  mode="contained"
+                  icon="map-marker-plus-outline"
+                  buttonColor="#2563EB"
+                  textColor="#FFFFFF"
+                  disabled={addressActionBusy}
+                  onPress={() => openAddressEditor(null)}
+                >
+                  Добавить адрес
+                </PaperButton>
+              )}
+            </Surface>
+          ) : null}
           onScroll={handlePickerScroll}
           onMomentumScrollEnd={handlePickerScroll}
           onLayout={handlePickerListLayout}
@@ -3410,7 +3735,24 @@ export default function ClientOrdersMobileScreen({ registerBackOverlayHandler }:
             nestedScrollEnabled: true,
           }}
         />
-      )}
+        )}
+        </Animated.View>
+        </View>
+      ) : null}
+
+      {pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope ? (
+        <DeliveryAddressEditor
+          key={`${addressScope}:${deliveryAddressIdentity(addressEditor.address) || 'new'}`}
+          userId={workspace.offlineUserId}
+          counterpartyGuid={workspace.draft.counterpartyGuid}
+          existing={addressEditor.address}
+          online={workspace.online}
+          operation={addressOperation}
+          sidePanel={width >= 720}
+          onCoordinatesSaved={applyAddressCoordinates}
+          onClose={() => setAddressEditor(null)}
+        />
+      ) : null}
 
       <PickerBottomSheet
         styles={styles}
@@ -3618,6 +3960,7 @@ export function ClientOrderReadOnlyView({order,ScrollComponent=ScrollView,ListCo
 const HeaderSection = React.memo(function HeaderSection({
   workspace,
   pickerVisible,
+  activePicker = null,
   openPicker,
   openDetails,
   onCommentFocus,
@@ -3634,6 +3977,7 @@ const HeaderSection = React.memo(function HeaderSection({
   readOnlyPresentation?: boolean;
   workspace: any;
   pickerVisible: boolean;
+  activePicker?: PickerKind | null;
   openPicker: (kind: PickerKind, lineKey?: string) => void;
   openDetails: (kind: ClientOrderReferenceKind, guid?: string | null) => void;
   onCommentFocus: (targetOrEvent: any) => void;
@@ -3694,15 +4038,15 @@ const HeaderSection = React.memo(function HeaderSection({
   }, [commentFocusReleaseBlocked, pickerVisible]);
 
   return <View style={styles.cardStack}>
-    <FlatDocumentField label="Организация" value={workspace.selections.organization?.name || 'Выбрать'} icon="office-building-outline" onPress={() => openPicker('organization')} disabled={readOnly} invalid={showRequiredErrors && !hasOrganizationValue} loading={workspace.documentHeaderLoadingState.organization} onDetails={() => openDetails('organization', workspace.draft.organizationGuid || workspace.selections.organization?.guid)} />
-    <FlatDocumentField label="Контрагент" value={workspace.selections.counterparty?.name || 'Выбрать'} labelBadgeText={showCounterpartyDebt ? 'долг' : null} icon="account-outline" onPress={() => openPicker('counterparty')} disabled={readOnly} invalid={(showRequiredErrors && !hasCounterpartyValue) || showCounterpartyDebt} loading={workspace.documentHeaderLoadingState.counterparty} detailsVisible={hasCounterpartyValue && !readOnlyPresentation} onDetails={() => openDetails('counterparty', workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid)} />
-    <FlatDocumentField label="Соглашение" value={workspace.selections.agreement?.name || 'Выбрать'} icon="file-document-outline" onPress={() => openPicker('agreement')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasAgreementValue} loading={workspace.documentHeaderLoadingState.agreement} onDetails={() => openDetails('agreement', workspace.draft.agreementGuid || workspace.selections.agreement?.guid)} />
-    <FlatDocumentField label="Договор" value={workspace.selections.contract?.name || workspace.selections.contract?.number || 'Выбрать'} icon="file-sign" onPress={() => openPicker('contract')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasContractValue} loading={workspace.documentHeaderLoadingState.contract} onDetails={() => openDetails('contract', workspace.draft.contractGuid || workspace.selections.contract?.guid)} />
+    <FlatDocumentField label="Организация" value={workspace.selections.organization?.name || 'Выбрать'} icon="office-building-outline" selected={activePicker === 'organization'} onPress={() => openPicker('organization')} disabled={readOnly} invalid={showRequiredErrors && !hasOrganizationValue} loading={workspace.documentHeaderLoadingState.organization} onDetails={() => openDetails('organization', workspace.draft.organizationGuid || workspace.selections.organization?.guid)} />
+    <FlatDocumentField label="Контрагент" value={workspace.selections.counterparty?.name || 'Выбрать'} labelBadgeText={showCounterpartyDebt ? 'долг' : null} icon="account-outline" selected={activePicker === 'counterparty'} onPress={() => openPicker('counterparty')} disabled={readOnly} invalid={(showRequiredErrors && !hasCounterpartyValue) || showCounterpartyDebt} loading={workspace.documentHeaderLoadingState.counterparty} detailsVisible={hasCounterpartyValue && !readOnlyPresentation} onDetails={() => openDetails('counterparty', workspace.draft.counterpartyGuid || workspace.selections.counterparty?.guid)} />
+    <FlatDocumentField label="Соглашение" value={workspace.selections.agreement?.name || 'Выбрать'} icon="file-document-outline" selected={activePicker === 'agreement'} onPress={() => openPicker('agreement')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasAgreementValue} loading={workspace.documentHeaderLoadingState.agreement} onDetails={() => openDetails('agreement', workspace.draft.agreementGuid || workspace.selections.agreement?.guid)} />
+    <FlatDocumentField label="Договор" value={workspace.selections.contract?.name || workspace.selections.contract?.number || 'Выбрать'} icon="file-sign" selected={activePicker === 'contract'} onPress={() => openPicker('contract')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasContractValue} loading={workspace.documentHeaderLoadingState.contract} onDetails={() => openDetails('contract', workspace.draft.contractGuid || workspace.selections.contract?.guid)} />
     <FlatDocumentField
       label="Вид цены"
       value={workspace.draft.priceTypeName || workspace.selections.agreement?.priceType?.name || 'Выбрать'}
       icon="tag-outline"
-      onPress={() => openPicker('priceType')}
+      selected={activePicker === 'priceType'} onPress={() => openPicker('priceType')}
       disabled={readOnly}
       invalid={showDependentRequiredErrors && !hasPriceTypeValue}
       loading={workspace.documentHeaderLoadingState.priceType}
@@ -3738,10 +4082,12 @@ const HeaderSection = React.memo(function HeaderSection({
       icon="truck-delivery-outline"
       disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
       loading={workspace.loadingDefaults}
-      onChange={(value) => workspace.patchDraft({ deliveryMethod: value })}
+      onChange={workspace.setDeliveryMethod}
     />
-    <FlatDocumentField label="Склад" value={workspace.selections.warehouse?.name || 'Выбрать'} icon="warehouse" onPress={() => openPicker('warehouse')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasWarehouseValue} loading={workspace.documentHeaderLoadingState.warehouse} onDetails={() => openDetails('warehouse', workspace.draft.warehouseGuid || workspace.selections.warehouse?.guid)} />
-    <FlatDocumentField label="Адрес доставки" value={workspace.selections.deliveryAddress?.fullAddress || workspace.selections.deliveryAddress?.name || 'Выбрать'} helperText={deliveryAddressComment} icon="map-marker-outline" onPress={() => openPicker('deliveryAddress')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasDeliveryAddressValue} loading={workspace.documentHeaderLoadingState.deliveryAddress} onDetails={() => openDetails('delivery-address', workspace.draft.deliveryAddressGuid || workspace.selections.deliveryAddress?.guid)} />
+    <FlatDocumentField label="Склад" value={workspace.selections.warehouse?.name || 'Выбрать'} icon="warehouse" selected={activePicker === 'warehouse'} onPress={() => openPicker('warehouse')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasWarehouseValue} loading={workspace.documentHeaderLoadingState.warehouse} onDetails={() => openDetails('warehouse', workspace.draft.warehouseGuid || workspace.selections.warehouse?.guid)} />
+    {getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'delivery' && (
+      <FlatDocumentField label="Адрес доставки" value={workspace.selections.deliveryAddress?.fullAddress || workspace.selections.deliveryAddress?.name || 'Выбрать'} helperText={deliveryAddressComment} icon="map-marker-outline" selected={activePicker === 'deliveryAddress'} onPress={() => openPicker('deliveryAddress')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasDeliveryAddressValue} loading={workspace.documentHeaderLoadingState.deliveryAddress} onDetails={() => openDetails('delivery-address', workspace.draft.deliveryAddressGuid || workspace.selections.deliveryAddress?.guid)} />
+    )}
     <FlatDateField
       label="Дата отгрузки"
       value={workspace.draft.deliveryDate || undefined}
@@ -3794,7 +4140,8 @@ const HeaderSection = React.memo(function HeaderSection({
 function areHeaderSectionPropsEqual(previous: any, next: any) {
   const a = previous.workspace;
   const b = next.workspace;
-  return previous.pickerVisible === next.pickerVisible
+  return previous.activePicker === next.activePicker
+    && previous.pickerVisible === next.pickerVisible
     && previous.openPicker === next.openPicker
     && previous.openDetails === next.openDetails
     && previous.onCommentFocus === next.onCommentFocus
@@ -3886,6 +4233,7 @@ function FlatDocumentField({
   loading,
   danger,
   labelBadgeText,
+  selected,
 }: {
   label: string;
   value: string;
@@ -3901,16 +4249,19 @@ function FlatDocumentField({
   loading?: boolean;
   danger?: boolean;
   labelBadgeText?: string | null;
+  selected?: boolean;
 }) {
+  const colors = useAppSurfaceTheme();
   const showDetailsAction = Boolean(detailsVisible && onDetails);
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected: !!selected, disabled: !!disabled && !showDetailsAction }}
       disabled={disabled && !showDetailsAction}
       onPress={() => {
         if (!disabled) onPress();
       }}
-      style={({ pressed }) => [styles.flatField, disabled && styles.readOnlyFieldSurface, invalid && styles.flatFieldInvalid, pressed && !disabled && styles.flatPressed]}
+      style={({ pressed }) => [styles.flatField, selected && { backgroundColor: colors.soft }, disabled && styles.readOnlyFieldSurface, invalid && styles.flatFieldInvalid, pressed && !disabled && styles.flatPressed]}
     >
       <View style={styles.flatFieldIcon}>
         <MaterialCommunityIcons name={icon} size={20} color={disabled ? 'rgba(71, 85, 105, 0.48)' : '#475569'} />
@@ -4294,37 +4645,17 @@ function DocumentHeaderSlot({
   hasHeaderErrors?: boolean;
   hasItemsErrors?: boolean;
 }) {
-  const [tabsWidth, setTabsWidth] = React.useState(0);
-  const headerHasErrors = !loading && !!hasHeaderErrors;
-  const itemsHaveErrors = !loading && !!hasItemsErrors;
-  // Keep the moving fill a touch farther from the right edge. Fractional
-  // layout rounding on Android otherwise makes that side look tighter.
-  const tabIndicatorWidth = Math.max(0, (tabsWidth - 11) / 2);
-  const tabIndicatorTranslateStep = Math.max(0, (tabsWidth - 9) / 2 + 3);
-  const tabIndicatorTranslateX = pagerProgress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, tabIndicatorTranslateStep],
-    extrapolate: 'clamp',
-  });
-  const headerTabOpacity = pagerProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0.68], extrapolate: 'clamp' });
-  const itemsTabOpacity = pagerProgress.interpolate({ inputRange: [0, 1], outputRange: [0.68, 1], extrapolate: 'clamp' });
-  const headerTextColor = headerHasErrors
-    ? '#DC2626'
-    : pagerProgress.interpolate({ inputRange: [0, 1], outputRange: ['#1D4ED8', '#64748B'], extrapolate: 'clamp' });
-  const itemsTextColor = itemsHaveErrors
-    ? '#DC2626'
-    : pagerProgress.interpolate({ inputRange: [0, 1], outputRange: ['#64748B', '#1D4ED8'], extrapolate: 'clamp' });
-  const itemsBadgeColor = pagerProgress.interpolate({ inputRange: [0, 1], outputRange: ['#E2E8F0', '#BFDBFE'], extrapolate: 'clamp' });
-  const headerIconActiveOpacity = pagerProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0], extrapolate: 'clamp' });
-  const headerIconInactiveOpacity = pagerProgress.interpolate({ inputRange: [0, 1], outputRange: [0, 1], extrapolate: 'clamp' });
-  const itemsIconActiveOpacity = headerIconInactiveOpacity;
-  const itemsIconInactiveOpacity = headerIconActiveOpacity;
+  const colors = useAppSurfaceTheme();
+  const tabs = [
+    { key: 'header', label: 'Шапка', icon: 'clipboard-text-outline', hasErrors: hasHeaderErrors },
+    { key: 'items', label: 'Товары', icon: 'cube-outline', hasErrors: hasItemsErrors },
+  ] as const;
   return (
     <View style={styles.documentHeaderSlot}>
       {!loading && error ? (
-        <View accessibilityLiveRegion="polite" style={styles.documentErrorBanner}>
-          <MaterialCommunityIcons name="alert-circle-outline" size={18} color="#B91C1C" />
-          <Text selectable style={styles.documentErrorBannerText}>
+        <View accessibilityLiveRegion="polite" style={[styles.documentErrorBanner, { backgroundColor: withColorOpacity(colors.danger, 0.10) }]}>
+          <MaterialCommunityIcons name="alert-circle-outline" size={18} color={colors.danger} />
+          <Text selectable style={[styles.documentErrorBannerText, { color: colors.danger }]}>
             {normalizeClientOrderUserErrorMessage(error, 'Не удалось выполнить действие')}
           </Text>
           {onDismissError ? <Pressable
@@ -4334,7 +4665,7 @@ function DocumentHeaderSlot({
             onPress={onDismissError}
             style={({ pressed }) => [styles.documentErrorDismissButton, pressed && styles.flatPressed]}
           >
-            <MaterialCommunityIcons name="close" size={18} color="#991B1B" />
+            <MaterialCommunityIcons name="close" size={18} color={colors.danger} />
           </Pressable> : null}
         </View>
       ) : null}
@@ -4343,76 +4674,35 @@ function DocumentHeaderSlot({
           {reviewLabel || 'Проверить и отправить изменения'}
         </PaperButton>
       ) : null}
-      <View
+      <OrderDocumentSegmentedTrack
+        accessibilityRole="tablist"
+        count={tabs.length}
+        selectedIndex={section === 'items' ? 1 : 0}
+        pagerProgress={pagerProgress}
         style={styles.documentTabsRow}
-        onLayout={(event) => setTabsWidth(Math.round(event.nativeEvent.layout.width))}
       >
-        {tabIndicatorWidth > 0 ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.documentTabIndicator,
-              { width: tabIndicatorWidth },
-              { transform: [{ translateX: tabIndicatorTranslateX }] },
-            ]}
-          />
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: section === 'header' }}
-          onPress={() => setSection('header')}
-          style={({ pressed }) => [styles.documentTab, pressed && styles.flatPressed]}
-        >
-          <Animated.View style={[styles.documentTabContent, { opacity: headerTabOpacity }]}>
-            <View style={styles.documentTabIcon}>
-              {headerHasErrors ? (
-                <MaterialCommunityIcons name="clipboard-text-outline" size={16} color="#DC2626" />
-              ) : (
-                <>
-                  <Animated.View style={[styles.documentTabIconLayer, { opacity: headerIconActiveOpacity }]}>
-                    <MaterialCommunityIcons name="clipboard-text-outline" size={16} color="#1D4ED8" />
-                  </Animated.View>
-                  <Animated.View style={[styles.documentTabIconLayer, { opacity: headerIconInactiveOpacity }]}>
-                    <MaterialCommunityIcons name="clipboard-text-outline" size={16} color="#64748B" />
-                  </Animated.View>
-                </>
-              )}
-            </View>
-            <Animated.Text style={[styles.documentTabText, { color: headerTextColor }]}>Шапка</Animated.Text>
-          </Animated.View>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: section === 'items' }}
-          onPress={() => setSection('items')}
-          style={({ pressed }) => [styles.documentTab, pressed && styles.flatPressed]}
-        >
-          <Animated.View style={[styles.documentTabContent, { opacity: itemsTabOpacity }]}>
-            <View style={styles.documentTabIcon}>
-              {itemsHaveErrors ? (
-                <MaterialCommunityIcons name="cube-outline" size={16} color="#DC2626" />
-              ) : (
-                <>
-                  <Animated.View style={[styles.documentTabIconLayer, { opacity: itemsIconActiveOpacity }]}>
-                    <MaterialCommunityIcons name="cube-outline" size={16} color="#1D4ED8" />
-                  </Animated.View>
-                  <Animated.View style={[styles.documentTabIconLayer, { opacity: itemsIconInactiveOpacity }]}>
-                    <MaterialCommunityIcons name="cube-outline" size={16} color="#64748B" />
-                  </Animated.View>
-                </>
-              )}
-            </View>
-            <Animated.Text style={[styles.documentTabText, { color: itemsTextColor }]}>Товары</Animated.Text>
-            {loading ? (
-              <View style={styles.documentTabCountSkeleton} />
-            ) : (
-              <Animated.View style={[styles.documentTabCountBadge, { backgroundColor: itemsBadgeColor }]}>
-                <Animated.Text style={[styles.documentTabCountText, { color: itemsTextColor }]}>{itemsCount}</Animated.Text>
-              </Animated.View>
-            )}
-          </Animated.View>
-        </Pressable>
-      </View>
+        {tabs.map(tab => {
+          const selected = section === tab.key;
+          const itemsTab = tab.key === 'items';
+          const color = !loading && tab.hasErrors ? colors.danger : selected ? colors.accentText : colors.muted;
+          return (
+            <Pressable key={tab.key} accessibilityRole="tab"
+              accessibilityLabel={itemsTab && !loading ? `${tab.label}, ${itemsCount} поз.` : tab.label}
+              accessibilityState={{ selected }} onPress={() => setSection(tab.key)}
+              style={({ pressed }) => [styles.documentTab, pressed && styles.flatPressed]}>
+              <MaterialCommunityIcons name={tab.icon} size={16} color={color} />
+              <Text numberOfLines={1} style={[styles.documentTabText, { color }]}>{tab.label}</Text>
+              {itemsTab && (loading
+                ? <View style={[styles.documentTabCountSkeleton, { backgroundColor: colors.line }]} />
+                : (
+                  <View style={[styles.documentTabCountBadge, { backgroundColor: colors.background }]}>
+                    <Text numberOfLines={1} style={[styles.documentTabCountText, { color }]}>{itemsCount}</Text>
+                  </View>
+                ))}
+            </Pressable>
+          );
+        })}
+      </OrderDocumentSegmentedTrack>
     </View>
   );
 }
@@ -4927,6 +5217,7 @@ function DocumentBottomBar({
   pagerProgress,
   safeBottom,
   layout,
+  wide = false,
   pendingSelectionCount,
   onAddProduct,
   onSave,
@@ -4938,22 +5229,21 @@ function DocumentBottomBar({
   pagerProgress: Animated.AnimatedAddition<number>;
   safeBottom: number;
   layout: ClientOrdersDocumentBottomBarLayout;
+  wide?: boolean;
   pendingSelectionCount: number;
   onAddProduct: () => void;
   onSave: () => void;
   onSubmit: () => void;
 }) {
-  const backgroundColor = useThemeColor({}, 'background');
-  const textColor = useThemeColor({}, 'text');
-  const surfaceColor = withColorOpacity(backgroundColor, 0.9);
-  const borderColor = withColorOpacity(textColor, 0.18);
-  const compact = layout === 'compact';
-  const stacked = layout === 'stacked';
+  const colors = useAppSurfaceTheme();
+  const compact = !wide && layout === 'compact';
+  const stacked = !wide && layout === 'stacked';
   const has1cDocument = !!workspace.selectedOrder?.number1c;
   const shouldRetry1cError = !!workspace.selectedOrderHas1cError && !workspace.dirty;
   const busy = !!workspace.saving || !!workspace.submitting;
   const saveDisabled = workspace.readOnly || workspace.mutationLocked || busy || !workspace.validation.canSave;
   const submitDisabled = workspace.readOnly || workspace.mutationLocked || busy || !workspace.canSubmitOrder;
+  const sendColor = submitDisabled && !workspace.submitting ? colors.muted : (colors.dark ? colors.background : colors.surface);
   const showProductPickerButton = !workspace.readOnly && !workspace.mutationLocked;
   const productPickerOpacity = pagerProgress.interpolate({
     inputRange: [0, 0.12, 0.65, 1],
@@ -4970,7 +5260,7 @@ function DocumentBottomBar({
   const missingPrice = !workspace.readOnly && workspace.draft.items.some((item: DraftItem) =>
     !isCancelledDraftItem(item) && getEffectiveBasePrice(item) == null);
   const profitAvailable = !!workspace.localProfitAvailable && !missingPrice;
-  const profitLoading = !!workspace.loadingReceiptPrices
+  const profitLoading = (!!workspace.loadingReceiptPrices || !!workspace.pendingItemMetadataKeys?.size)
     && workspace.draft.items.some((item: DraftItem) => !isCancelledDraftItem(item));
   const profitValue = profitAvailable
     ? formatMoney(workspace.localProfit, currency)
@@ -4978,14 +5268,16 @@ function DocumentBottomBar({
   const markupPercent = profitAvailable && workspace.localMarkupPercent != null && Number.isFinite(workspace.localMarkupPercent)
     ? workspace.localMarkupPercent
     : null;
-  const profitColor = !profitAvailable ? '#64748B' : workspace.localProfit < 0 ? '#DC2626' : '#16A34A';
+  const profitFigure = profitAvailable ? formatOrderProfitFigure(workspace.localProfit, currency, markupPercent) : null;
+  const profitColor = missingPrice ? colors.muted : !profitAvailable ? colors.accentText
+    : workspace.localProfit < 0 ? colors.danger : colors.green;
   const metrics = [
     {
       key: 'weight',
       label: 'Вес',
       value: formatOrderWeight(workspace.localWeight),
-      icon: 'weight-kilogram',
-      color: '#7C3AED',
+      icon: 'weight-kilogram' as const,
+      color: colors.text,
       loading: false,
       description: 'Расчетный вес активных строк: количество умножается на вес выбранной упаковки или базовой единицы из 1С.',
     },
@@ -4993,29 +5285,19 @@ function DocumentBottomBar({
       key: 'total',
       label: 'Сумма',
       value: missingPrice ? '—' : formatMoney(workspace.localTotal, currency),
-      icon: 'cash-multiple',
-      color: '#2563EB',
+      icon: 'cash-multiple' as const,
+      color: colors.accentText,
       loading: awaitingPrice,
       description: missingPrice ? 'Для расчёта суммы нужна цена каждой позиции.' : 'Итоговая сумма по активным строкам заказа с учетом скидок.',
     },
     {
-      key: 'empty',
-      label: '',
-      value: '',
-      icon: null,
-      color: '#64748B',
-      loading: false,
-      description: '',
-      empty: true,
-    },
-    {
       key: 'profit',
       label: 'Прибыль',
-      labelSuffix: markupPercent === null ? null : formatMarkupPercent(markupPercent),
+      figure: profitFigure,
       value: missingPrice ? '—' : profitAvailable ? profitValue : 'Рассчитать',
-      icon: 'chart-line',
+      icon: 'chart-line' as const,
       color: profitColor,
-      loading: awaitingPrice || profitLoading,
+      loading: awaitingPrice || (!profitAvailable && profitLoading),
       action: !missingPrice && !profitAvailable && !profitLoading ? workspace.refreshDocumentProfit : undefined,
       description: missingPrice ? 'Для расчёта прибыли нужна цена продажи каждой позиции.' : profitAvailable
         ? 'Прибыль рассчитана по активным строкам с известной ценой поступления. Процент — наценка к себестоимости. Строки без себестоимости пропущены.'
@@ -5024,7 +5306,7 @@ function DocumentBottomBar({
   ];
 
   return (
-    <View style={styles.documentBottomBar}>
+    <View pointerEvents="box-none" style={[styles.documentBottomBar, wide && styles.documentBottomBarWide, { paddingBottom: Math.max(safeBottom, 8) + 2 }]}>
       {showProductPickerButton ? (
         <Animated.View
           pointerEvents={section === 'items' ? 'auto' : 'none'}
@@ -5035,115 +5317,118 @@ function DocumentBottomBar({
             { opacity: productPickerOpacity, transform: [{ translateY: productPickerTranslateY }] },
           ]}
         >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Открыть подбор товаров"
-            onPress={onAddProduct}
-            style={({ pressed }) => [styles.documentBottomProductPickerButton, pressed && styles.flatPressed]}
-          >
-            <MaterialCommunityIcons name="plus-circle-outline" size={20} color="#2563EB" />
-            <Text style={styles.documentBottomProductPickerText}>{pendingSelectionCount ? 'Подбор товаров · выбрано ' + pendingSelectionCount : 'Подбор товаров'}</Text>
-          </Pressable>
+          <View style={[styles.documentBottomProductPickerContent, wide && styles.documentBottomFullWidth]}>
+            <AppListPanelActionButton text={pendingSelectionCount ? `Подбор товаров · выбрано ${pendingSelectionCount}` : 'Подбор товаров'} onPress={onAddProduct} />
+          </View>
         </Animated.View>
       ) : null}
-      <LiquidGlassSurface
-        borderColor={borderColor}
-        overlayColor={surfaceColor}
-        blurTint="light"
-        blurIntensity={36}
-        webBackdropFilter="blur(22px) saturate(160%)"
-        style={[styles.documentBottomGlass, { paddingBottom: Math.max(safeBottom, 8) + 8 }]}
-      >
+      <View style={[
+        styles.documentBottomTray,
+        wide && [styles.documentTrayWide, { borderColor: colors.line }],
+        { backgroundColor: colors.surface, shadowColor: colors.dark ? '#000000' : colors.muted },
+      ]}>
         <View style={[
           styles.documentBottomContent,
+          wide && styles.documentContentWide,
           compact && styles.documentBottomContentCompact,
           stacked && styles.documentBottomContentStacked,
         ]}>
           <View style={[styles.documentBottomInfo, stacked && styles.documentBottomInfoStacked]}>
-            <View style={styles.documentBottomMetricsGrid}>
+            <View style={[styles.documentBottomMetricsGrid, wide && styles.documentBottomMetricsGridWide]}>
               {metrics.map((metric) => (
                 <Pressable
                   key={metric.key}
                   accessibilityRole="button"
-                  accessibilityLabel={metric.loading ? `${metric.label}: загрузка` : `${metric.label}: ${metric.value}`}
-                  disabled={metric.empty || metric.loading}
-                  onPress={() => metric.action ? void metric.action() : !metric.empty && Alert.alert(metric.label, metric.description)}
+                  accessibilityLabel={metric.loading
+                    ? `${metric.label}: загрузка`
+                    : `${metric.label}: ${metric.value}${metric.figure?.markupText ? `, наценка ${metric.figure.markupText}` : ''}`}
+                  accessibilityState={{ busy: metric.loading, disabled: metric.loading }}
+                  disabled={metric.loading}
+                  onPress={() => metric.action ? void metric.action() : Alert.alert(metric.label, metric.description)}
                   style={({ pressed }) => [
                     styles.documentBottomMetric,
+                    wide && styles.documentBottomMetricWide,
                     compact && styles.documentBottomMetricCompact,
                     stacked && styles.documentBottomMetricStacked,
                     pressed && styles.flatPressed,
                   ]}
                 >
-                  {metric.icon ? <View style={styles.documentBottomMetricIcon}>
-                    <MaterialCommunityIcons name={metric.icon as any} size={19} color={metric.color} />
-                  </View> : <View style={styles.documentBottomMetricIcon} />}
+                  <View style={styles.documentBottomMetricIcon} accessible={false}>
+                    <MaterialCommunityIcons name={metric.icon} size={18} color={metric.key === 'weight' ? colors.muted : metric.color} />
+                  </View>
                   <View style={styles.documentBottomMetricTextWrap}>
-                    {!metric.empty ? <View style={styles.metricLabelRow}>
+                    <Text
+                      style={[styles.documentBottomMetricLabel, compact && styles.documentBottomMetricLabelCompact, { color: colors.muted }]}
+                      numberOfLines={1}
+                    >
+                      {metric.label}
+                    </Text>
+                    {metric.loading ? (
+                      <View style={[styles.documentBottomMetricValueSkeleton, { backgroundColor: colors.line }]} />
+                    ) : metric.figure ? (
+                      <OrderProfitBadge figure={metric.figure} style={styles.documentBottomProfitBadge} />
+                    ) : (
                       <Text
-                        style={[styles.documentBottomMetricLabel, compact && styles.documentBottomMetricLabelCompact]}
+                        style={[
+                          styles.documentBottomMetricValue,
+                          metric.key === 'total' && styles.documentBottomTotalValue,
+                          metric.action && !wide && styles.documentBottomMetricAction,
+                          { color: metric.color },
+                        ]}
                         numberOfLines={1}
-                      >
-                        {metric.label}
-                      </Text>
-                      {metric.labelSuffix ? <Text style={[styles.metricLabelSuffix, { color: metric.color }]} numberOfLines={1}>
-                        {metric.labelSuffix}
-                      </Text> : null}
-                    </View> : null}
-                    {metric.loading
-                      ? <View style={styles.documentBottomMetricValueSkeleton} />
-                      : !metric.empty ? <Text style={[styles.documentBottomMetricValue, metric.action && styles.documentBottomMetricAction, { color: metric.color }]} numberOfLines={1}>{metric.value}</Text> : null}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                      >{metric.value}</Text>
+                    )}
                   </View>
                 </Pressable>
               ))}
             </View>
           </View>
-          <View style={[
-            styles.documentBottomActions,
-            compact && styles.documentBottomActionsCompact,
-            stacked && styles.documentBottomActionsStacked,
-          ]}>
+          <View style={[styles.documentBottomActions, stacked && styles.documentBottomActionsStacked]}>
             {!has1cDocument ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Сохранить черновик"
+                accessibilityState={{ disabled: saveDisabled, busy: !!workspace.saving }}
                 disabled={saveDisabled}
                 onPress={onSave}
                 style={({ pressed }) => [
+                  styles.documentBottomActionButton,
                   styles.documentBottomSaveButton,
-                  saveDisabled && styles.disabled,
+                  { backgroundColor: saveDisabled && !workspace.saving ? colors.panel : colors.soft },
                   pressed && !saveDisabled && styles.flatPressed,
                 ]}
               >
                 {workspace.saving
-                  ? <ActivityIndicator size={22} color="#FFFFFF" />
-                  : <MaterialCommunityIcons name="content-save-outline" size={28} color="#FFFFFF" />}
+                  ? <ActivityIndicator size={18} color={colors.accentText} />
+                  : <MaterialCommunityIcons name="content-save-outline" size={22} color={saveDisabled ? colors.muted : colors.accentText} />}
               </Pressable>
             ) : null}
-            {!has1cDocument ? <View pointerEvents="none" style={styles.documentBottomActionDivider} /> : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={shouldRetry1cError ? 'Повторить отправку в 1С' : 'Сохранить и отправить в 1С'}
+              accessibilityState={{ disabled: submitDisabled, busy: !!workspace.submitting }}
               disabled={submitDisabled}
               onPress={onSubmit}
               style={({ pressed }) => [
+                styles.documentBottomActionButton,
                 styles.documentBottomSubmitButton,
-                submitDisabled && styles.disabled,
+                compact && styles.documentBottomSubmitButtonCompact,
+                { backgroundColor: submitDisabled && !workspace.submitting ? colors.panel : colors.accentText },
                 pressed && !submitDisabled && styles.flatPressed,
               ]}
             >
               {workspace.submitting ? (
-                <ActivityIndicator size={20} color="#D91920" />
+                <ActivityIndicator size={17} color={sendColor} />
               ) : (
-                <OneCCompanyLogo
-                  width={has1cDocument ? 48 : 39}
-                  height={has1cDocument ? 24 : 20}
-                />
+                <MaterialCommunityIcons name={shouldRetry1cError ? 'refresh' : 'tray-arrow-up'} size={17} color={sendColor} />
               )}
+              <Text style={[styles.documentBottomSubmitLabel, { color: sendColor }]} numberOfLines={1}>В 1С</Text>
             </Pressable>
           </View>
         </View>
-      </LiquidGlassSurface>
+      </View>
     </View>
   );
 }
@@ -7779,12 +8064,14 @@ function OrdersFiltersBottomSheet({
 }
 
 const OrderCard = React.memo(function OrderCard({
+  wide,
   order,
   onPressOrder,
   onContextAction,
   loading = false,
   disabled = false,
 }: {
+  wide: boolean;
   order: ClientOrder;
   onPressOrder: (order: ClientOrder) => void;
   onContextAction: (order: ClientOrder, action: OrderListContextAction) => void;
@@ -7829,7 +8116,7 @@ const OrderCard = React.memo(function OrderCard({
     && Number.isFinite(Number(order.profit));
   const profit = profitAvailable ? Number(order.profit) : null;
   const markupPercent = getOrderMarkupPercent(order);
-  const profitColor = profit !== null && profit < 0 ? '#DC2626' : '#16A34A';
+  const listProfit = profit === null ? null : formatOrderProfitFigure(profit, order.currency, markupPercent);
   const interactionDisabled = disabled || loading;
   const queuedForSending = order.syncState === 'QUEUED';
   const sendFailed = !!(
@@ -7940,8 +8227,25 @@ const OrderCard = React.memo(function OrderCard({
         >
           <View style={styles.orderCardContentPaper}>
         <View style={styles.orderCardBody}>
-          <View style={styles.orderCardTopRow}>
-            <View style={styles.orderTitleWrap}>
+          <View style={[styles.orderCardTopRow, wide && { alignItems: 'center', gap: 16 }]}>
+            {wide ? (
+              <>
+                <View style={{flex: 1.25, minWidth: 0, gap: 4}}>
+                  <Text style={styles.orderTitle} numberOfLines={2}>{order.counterparty?.name || 'Контрагент не выбран'}</Text>
+                  <Text style={styles.orderMetaCompact} numberOfLines={1}>{orderTitle(order)} · {itemsCount} поз.</Text>
+                </View>
+                <Text style={[styles.orderMetaCompact, {flex: 1.1, fontSize: 14, lineHeight: 19}]} numberOfLines={3}>
+                  {getClientOrderDeliveryType(order.deliveryMethod) === 'pickup' ? 'Самовывоз'
+                    : order.deliveryAddress?.fullAddress || order.deliveryAddress?.name || '—'}
+                </Text>
+                <View style={{flex: 0.78, minWidth: 0, gap: 3}}>
+                  <Text style={[styles.orderStatusText, {color: statusIcon.color, fontSize: 14, lineHeight: 18}]} numberOfLines={2}>{statusLabel}</Text>
+                  <Text style={styles.orderMetaCompact}>{formatDateOnly(order.deliveryDate)}</Text>
+                  {invoice.visible && <Text style={[styles.orderMetaCompact, {color: invoice.color}]}>{invoice.listLabel}</Text>}
+                </View>
+              </>
+            ) : (
+              <View style={styles.orderTitleWrap}>
               <View style={styles.orderDocumentRow}>
                 <MaterialCommunityIcons name="file-document-outline" size={13} color="#2563EB" />
                 <Text style={styles.orderTitle} numberOfLines={1}>{orderTitle(order)}</Text>
@@ -7953,21 +8257,10 @@ const OrderCard = React.memo(function OrderCard({
                 <Text style={styles.orderCounterparty} numberOfLines={1}>{order.counterparty?.name || 'Контрагент не выбран'}</Text>
               </View>
             </View>
-            <View style={styles.orderAmountWrap}>
-              <Text style={styles.orderAmount} numberOfLines={1}>{formatMoney(order.totalAmount || 0, order.currency)}</Text>
-              {profit !== null ? (
-                <View style={styles.orderProfitRow}>
-                  <MaterialCommunityIcons
-                    name={profit < 0 ? 'trending-down' : 'trending-up'}
-                    size={11}
-                    color={profitColor}
-                  />
-                  <Text style={[styles.orderProfit, { color: profitColor }]} numberOfLines={1}>
-                    {formatMoney(profit, order.currency)}
-                    {markupPercent === null ? '' : ` (${formatMarkupPercent(markupPercent)})`}
-                  </Text>
-                </View>
-              ) : null}
+            )}
+            <View style={[styles.orderAmountWrap, wide && {width: 165}]}>
+              <Text style={[styles.orderAmount, wide && {fontSize: 17, lineHeight: 21, color: '#0F172A'}]} numberOfLines={1}>{formatMoney(order.totalAmount || 0, order.currency)}</Text>
+              {listProfit && <OrderProfitBadge figure={listProfit} edgeExtension={12} />}
               <ReadSnapshotLabel hint={orderProfitFreshnessHint(order)} label="Предыдущий расчёт" />
             </View>
           </View>
@@ -7977,6 +8270,7 @@ const OrderCard = React.memo(function OrderCard({
               {' · '}На телефоне: {itemsCount} поз.
             </Text>
           ) : null}
+          {!wide && (
           <View style={styles.orderCardBottomRow}>
             <View style={[styles.orderStatusPill, orderStatusTone(statusTone), hasProblem && styles.orderStatusProblem]}>
               <MaterialCommunityIcons name={statusIcon.name as any} size={14} color={statusIcon.color} />
@@ -8003,6 +8297,7 @@ const OrderCard = React.memo(function OrderCard({
               ) : null}
             </View>
           </View>
+          )}
           {hasProblem ? (
             <View style={styles.orderProblemRow}>
               <MaterialCommunityIcons name="alert-circle-outline" size={14} color="#B91C1C" />
@@ -8032,6 +8327,8 @@ const OrderCard = React.memo(function OrderCard({
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { padding: 12, gap: 10 },
+  referenceOverlay: { ...StyleSheet.absoluteFill, zIndex: 380, elevation: 380 },
+  referencePane: { position: 'absolute', left: 0, bottom: 0, borderRightWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   editorStage: { flex: 1, minHeight: 0, zIndex: 1 },
   editorStageHidden: { ...StyleSheet.absoluteFill, opacity: 0 },
   editorPager: { flex: 1, minHeight: 0, width: '100%' },
@@ -8062,16 +8359,16 @@ const styles = StyleSheet.create({
   documentHeaderRightActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   documentHeaderMoreButton: { width: 40, height: 40, borderRadius: 12, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center' },
   documentHeaderTopMoreButton: { width: 32, height: 32, borderRadius: 10, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center' },
-  documentTabsRow: { minHeight: 38, borderRadius: 12, borderWidth: 1, borderColor: '#D8E2F0', backgroundColor: '#EEF2F7', padding: 3, flexDirection: 'row', alignItems: 'center', gap: 3, position: 'relative', overflow: 'hidden' },
+  documentTabsRow: { minHeight: MOBILE_ORDER_DOCUMENT_TABS_HEIGHT },
   documentTabIndicator: { position: 'absolute', left: 3, top: 3, bottom: 3, borderRadius: 9, backgroundColor: '#DBEAFE', shadowColor: '#1D4ED8', shadowOpacity: 0.14, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-  documentTab: { flex: 1, minHeight: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center', position: 'relative', zIndex: 1 },
+  documentTab: { flex: 1, minWidth: 0, minHeight: MOBILE_ORDER_DOCUMENT_TABS_HEIGHT - 2 * ORDER_DOCUMENT_SEGMENT_INSET, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 4 },
   documentTabContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
   documentTabIcon: { width: 16, height: 16, position: 'relative', alignItems: 'center', justifyContent: 'center' },
   documentTabIconLayer: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  documentTabText: { fontSize: 12.5, fontWeight: '900', color: '#334155' },
-  documentTabCountBadge: { minWidth: 22, height: 20, borderRadius: 999, paddingHorizontal: 6, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
-  documentTabCountSkeleton: { width: 22, height: 20, borderRadius: 999, backgroundColor: '#D5DEE9' },
-  documentTabCountText: { fontSize: 11, lineHeight: 13, fontWeight: '900', color: '#475569', includeFontPadding: false },
+  documentTabText: { flexShrink: 1, fontSize: 13, fontWeight: '600', includeFontPadding: false },
+  documentTabCountBadge: { minWidth: 20, minHeight: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  documentTabCountSkeleton: { width: 20, height: 18, borderRadius: 9 },
+  documentTabCountText: { fontSize: 11, lineHeight: 13, fontWeight: '600', includeFontPadding: false, fontVariant: ['tabular-nums'] },
   documentErrorBanner: { minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: '#FECACA', backgroundColor: '#FEF2F2', paddingLeft: 10, paddingRight: 4, paddingVertical: 6, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   documentErrorBannerText: { flex: 1, minWidth: 0, color: '#B91C1C', fontSize: 12.5, lineHeight: 17, fontWeight: '800' },
   documentErrorDismissButton: { width: 30, height: 30, marginTop: -1, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
@@ -8081,35 +8378,46 @@ const styles = StyleSheet.create({
   invoicePickerText: { flex: 1, minWidth: 0 },
   invoicePickerTitle: { color: '#0F172A', fontSize: 13, lineHeight: 17, fontWeight: '900' },
   invoicePickerMeta: { marginTop: 2, color: '#64748B', fontSize: 11, lineHeight: 14, fontWeight: '700' },
-  documentBottomBar: { flexShrink: 0, width: '100%', zIndex: 80, elevation: 18, borderTopLeftRadius: 22, borderTopRightRadius: 22, shadowColor: '#0F172A', shadowOpacity: 0.16, shadowRadius: 18, shadowOffset: { width: 0, height: -6 } },
-  documentBottomGlass: { position: 'relative', zIndex: 2, elevation: 2, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 10, paddingTop: 8 },
-  documentBottomProductPickerWrap: { position: 'absolute', left: 10, right: 10, top: -50, height: 42, zIndex: 1, elevation: 0 },
-  documentBottomProductPickerButton: { width: '100%', height: 42, borderRadius: 12, borderWidth: 1, borderColor: '#93C5FD', backgroundColor: '#EFF6FF', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, shadowColor: '#0F172A', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 0 },
-  documentBottomProductPickerText: { color: '#1D4ED8', fontSize: 13.5, lineHeight: 17, fontWeight: '900', includeFontPadding: false },
-  documentBottomContent: { minHeight: 72, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  documentBottomBar: { paddingTop: DOCUMENT_PICKER_HEIGHT, flexShrink: 0, width: '100%', zIndex: 80, paddingHorizontal: 8 },
+  documentBottomBarWide: { paddingHorizontal: 16 },
+  documentBottomFullWidth: { maxWidth: 680 },
+  documentTrayWide: { maxWidth: 680, paddingHorizontal: 12, paddingTop: 6,
+    borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, elevation: 0, shadowOpacity: 0 },
+  documentContentWide: { minHeight: 48 },
+  documentBottomTray: {
+    position: 'relative', zIndex: 2, alignSelf: 'center', width: '100%', maxWidth: 760,
+    borderRadius: 20, paddingHorizontal: 8, paddingTop: 8, paddingBottom: 6,
+    elevation: 3, shadowOpacity: 0.14, shadowRadius: 12, shadowOffset: { width: 0, height: 3 },
+  },
+  documentBottomProductPickerWrap: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 1, alignItems: 'center', paddingHorizontal: APP_TOOLBAR_LAYOUT.inset },
+  documentBottomProductPickerContent: { width: '100%', maxWidth: 744 },
+  documentBottomContent: { width: '100%', maxWidth: 744, alignSelf: 'center', minHeight: 72, flexDirection: 'row', alignItems: 'center', gap: APP_TOOLBAR_LAYOUT.gap },
   documentBottomContentCompact: { gap: 6 },
   documentBottomContentStacked: { minHeight: 0, flexDirection: 'column', alignItems: 'stretch', gap: 8 },
   documentBottomInfo: { flex: 1, minWidth: 0 },
   documentBottomInfoStacked: { flex: 0, width: '100%' },
   documentBottomMetricsGrid: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, rowGap: 4 },
+  documentBottomMetricsGridWide: { flexWrap: 'nowrap' },
   documentBottomMetric: { flexGrow: 1, flexShrink: 1, flexBasis: '47%', minWidth: 0, minHeight: 29, paddingHorizontal: 1, paddingVertical: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  documentBottomMetricWide: { flexBasis: 0 },
   documentBottomMetricCompact: { paddingHorizontal: 0, gap: 4 },
   documentBottomMetricStacked: { minHeight: 36 },
-  documentBottomMetricIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+  documentBottomMetricIcon: { width: 22, height: 26, alignItems: 'center', justifyContent: 'center' },
   documentBottomMetricTextWrap: { flex: 1, minWidth: 0 },
-  documentBottomMetricLabel: { color: '#64748B', fontSize: 10.5, lineHeight: 12, fontWeight: '900', textTransform: 'uppercase', includeFontPadding: false },
+  documentBottomMetricLabel: { flexShrink: 1, fontSize: 11, lineHeight: 13, fontWeight: '500', includeFontPadding: false },
   documentBottomMetricLabelCompact: { fontSize: 10, lineHeight: 11 },
-  documentBottomMetricValue: { fontSize: 13.5, lineHeight: 15, fontWeight: '900', includeFontPadding: false },
+  documentBottomMetricValue: { fontSize: 14, lineHeight: 16, fontWeight: '600', fontVariant: ['tabular-nums'], includeFontPadding: false },
+  documentBottomTotalValue: { fontSize: 15, fontWeight: '700' },
   documentBottomMetricAction: { textDecorationLine: 'underline' },
-  documentBottomMetricValueSkeleton: { width: '54%', height: 14, marginTop: 1, borderRadius: 5, backgroundColor: '#DCE4ED' },
-  metricLabelRow: { minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  metricLabelSuffix: { flexShrink: 1, fontSize: 10.5, lineHeight: 12, fontWeight: '900', includeFontPadding: false },
-  documentBottomActions: { width: 106, height: 56, borderRadius: 13, overflow: 'hidden', flexDirection: 'row', alignItems: 'stretch' },
-  documentBottomActionsCompact: { width: 96, height: 54 },
-  documentBottomActionsStacked: { width: '100%', height: 48, alignSelf: 'stretch' },
-  documentBottomSaveButton: { flex: 1, minWidth: 0, height: '100%', backgroundColor: '#2563EB', alignItems: 'center', justifyContent: 'center' },
-  documentBottomActionDivider: { width: 1, height: '100%', backgroundColor: 'rgba(15, 23, 42, 0.18)' },
-  documentBottomSubmitButton: { flex: 1, minWidth: 0, height: '100%', backgroundColor: '#FFF7F7', paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  documentBottomMetricValueSkeleton: { width: '54%', maxWidth: 85, height: 14, marginVertical: 1, borderRadius: 5 },
+  documentBottomProfitBadge: { minHeight: 16 },
+  documentBottomActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  documentBottomActionsStacked: { alignSelf: 'flex-end' },
+  documentBottomActionButton: { minHeight: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  documentBottomSaveButton: { width: 44, height: 44 },
+  documentBottomSubmitButton: { minWidth: 71, flexDirection: 'row', paddingHorizontal: 9, gap: 5 },
+  documentBottomSubmitButtonCompact: { minWidth: 62, paddingHorizontal: 7, gap: 4 },
+  documentBottomSubmitLabel: { fontSize: 13, fontWeight: '700' },
   flatPressed: { opacity: 0.78 },
   compactSearchShell: { height: 34, minHeight: 34, flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 2, gap: 6, overflow: 'hidden' },
   compactSearchInputBase: { flex: 1, minWidth: 0, height: 32, paddingHorizontal: 0, paddingVertical: 0, margin: 0, color: '#0F172A', fontSize: 13, lineHeight: 16, fontWeight: '800', includeFontPadding: false, textAlignVertical: 'center' },
@@ -8694,6 +9002,9 @@ const styles = StyleSheet.create({
   pickerSearchInputFlat: { fontSize: 13, color: '#0F172A', fontWeight: '800' },
   pickerListContent: { paddingBottom: 20, flexGrow: 1 },
   pickerFlatRow: { minHeight: 54, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingLeft: 10, paddingRight: 8, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pickerAddressChoice: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pickerAddressAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  pickerAddressFooter: { backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 10, gap: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#CBD5E1' },
   warehouseGroupHeader: { minHeight: 38, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#D8E2F0', backgroundColor: '#F1F5F9', flexDirection: 'row', alignItems: 'center', gap: 7 },
   warehouseGroupHeaderText: { color: '#334155', fontSize: 12, lineHeight: 16, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 0.35 },
   productPickerRow: { minHeight: 84, paddingLeft: 5, paddingRight: 10, paddingVertical: 2, gap: 8 },

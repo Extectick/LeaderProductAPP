@@ -51,7 +51,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   slug: "leader-product",
   owner: "extectick",
   version: nativeVersion.versionName,
-  orientation: "portrait",
+  orientation: "default",
   userInterfaceStyle: "automatic",
   scheme: developmentClient ? "leaderproduct-dev" : "leaderproduct",
   icon: "./assets/images/icon.png",

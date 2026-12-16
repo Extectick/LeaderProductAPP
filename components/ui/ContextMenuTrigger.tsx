@@ -9,7 +9,9 @@ type TriggerRenderProps = {
 };
 
 type Props<TAction = string> = {
-  items: ContextMenuItem<TAction>[];
+  items: ContextMenuItem<TAction>[] | (() => ContextMenuItem<TAction>[]);
+  /** Recycler identity. Reusing a mounted row must close the previous target's menu. */
+  itemKey?: string;
   children: (props: TriggerRenderProps) => React.ReactNode;
   disabled?: boolean;
   menuStyle?: StyleProp<ViewStyle>;
@@ -19,17 +21,18 @@ type Props<TAction = string> = {
 
 export default function ContextMenuTrigger<TAction = string>({
   items,
+  itemKey,
   children,
   disabled = false,
   menuStyle,
   menuMaxHeight,
   emptyText,
 }: Props<TAction>) {
-  const [visible, setVisible] = React.useState(false);
-  const [position, setPosition] = React.useState<{ x: number; y: number } | null>(null);
+  const [position, setPosition] = React.useState<{ x: number; y: number; itemKey?: string } | null>(null);
+  if (position && (position.itemKey !== itemKey || disabled)) setPosition(null);
 
   const handleClose = React.useCallback(() => {
-    setVisible(false);
+    setPosition(null);
   }, []);
 
   const handleContextMenu = React.useCallback(
@@ -51,10 +54,9 @@ export default function ContextMenuTrigger<TAction = string>({
             ? nativeEvent.pageY
             : 0;
 
-      setPosition({ x, y });
-      setVisible(true);
+      setPosition({ x, y, itemKey });
     },
-    [disabled]
+    [disabled, itemKey]
   );
 
   const handleLongPress = React.useCallback(
@@ -63,10 +65,9 @@ export default function ContextMenuTrigger<TAction = string>({
       const nativeEvent = event?.nativeEvent ?? event;
       const x = typeof nativeEvent?.pageX === 'number' ? nativeEvent.pageX : 0;
       const y = typeof nativeEvent?.pageY === 'number' ? nativeEvent.pageY : 0;
-      setPosition({ x, y });
-      setVisible(true);
+      setPosition({ x, y, itemKey });
     },
-    [disabled]
+    [disabled, itemKey]
   );
 
   const triggerProps = React.useMemo<TriggerRenderProps>(() => {
@@ -78,15 +79,17 @@ export default function ContextMenuTrigger<TAction = string>({
   return (
     <>
       {children(triggerProps)}
-      <ContextMenu
-        visible={visible}
-        position={position}
-        items={items}
-        onClose={handleClose}
-        style={menuStyle}
-        maxHeight={menuMaxHeight}
-        emptyText={emptyText}
-      />
+      {position && position.itemKey === itemKey && !disabled ? (
+        <ContextMenu
+          visible
+          position={position}
+          items={typeof items === 'function' ? items() : items}
+          onClose={handleClose}
+          style={menuStyle}
+          maxHeight={menuMaxHeight}
+          emptyText={emptyText}
+        />
+      ) : null}
     </>
   );
 }

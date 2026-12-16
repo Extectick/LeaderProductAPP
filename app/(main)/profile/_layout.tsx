@@ -1,3 +1,4 @@
+import { devOrientation } from '@/src/features/navigation/devOrientation';
 import { Stack, usePathname, useRouter } from 'expo-router';
 import React from 'react';
 import { BackHandler, Platform } from 'react-native';
@@ -23,6 +24,7 @@ export default function ProfileLayout() {
     return () => subscription.remove();
   }, [goBack, pathname]);
   return <ProfileDataProvider><Stack screenOptions={{
+    ...devOrientation,
     headerTransparent: false, headerShadowVisible: false,
     contentStyle: { backgroundColor: '#F8FAFC' },
     animation: reduceMotion ? 'none' : 'slide_from_right',

@@ -8,7 +8,7 @@ const local:any={pending:true,restrictionsKnown:false,readState:{verificationReq
 
 test('applies sanitized local references without treating unknown restrictions as permission',()=>{
  const result=mergeDefaultSuggestions(draft(),selections,{...local,counterparty:{guid:'customer',name:'Customer',hasDebt:null,shipmentProhibited:null}},new Set(),context);
- expect(result.draft).toMatchObject({agreementGuid:'a',contractGuid:'c',warehouseGuid:'w',priceTypeGuid:'p',deliveryAddressGuid:'d'});
+ expect(result.draft).toMatchObject({agreementGuid:'a',contractGuid:'c',warehouseGuid:'w',priceTypeGuid:'p',deliveryAddressGuid:'',deliveryMethod:null});
  expect(result.selections.counterparty).toMatchObject({hasDebt:null,shipmentProhibited:null});
  expect(defaultsNeedRefresh(local)).toBe(true);
 });
@@ -45,4 +45,9 @@ test('unknown restrictions alone do not suppress references or cause endless ref
  const value={...local,pending:false,incomplete:false,readState:{...local.readState,stale:false}};
  expect(defaultsNeedRefresh(value)).toBe(false);
  expect(mergeDefaultSuggestions(draft(),selections,value,new Set(),context).draft.contractGuid).toBe('c');
+});
+
+test('suggests an address after an explicit delivery choice', () => {
+  const result = mergeDefaultSuggestions({...draft(), deliveryMethod: 'ДоКлиента'}, selections, local, new Set(), context);
+  expect(result.draft.deliveryAddressGuid).toBe('d');
 });

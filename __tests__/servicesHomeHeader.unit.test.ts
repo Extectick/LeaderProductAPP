@@ -1,6 +1,7 @@
 import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
 import {Platform} from 'react-native';
+jest.mock('react-native-safe-area-context',()=>({useSafeAreaInsets:()=>({top:0,bottom:0,left:0,right:0})}));
 
 jest.mock('../components/AppHeader',()=>({AppHeader:({contentSlot}:any)=>require('react').createElement(require('react-native').View,null,contentSlot)}));
 jest.mock('../hooks/useThemeColor',()=>({useThemeColor:(colors:any)=>colors.light??'#FFFFFF'}));

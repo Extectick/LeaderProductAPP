@@ -89,7 +89,7 @@ import {
   computeMarkupPercent,
   computeLineTotal,
   DEFAULT_ORDER_CURRENCY,
-  deliveryMethodForNewOrder,
+  normalizeClientOrderDeliveryMethod,
   emptyDraft,
   getClientOrderItems,
   getClientOrderItemsCount,
@@ -646,7 +646,7 @@ function buildDraftBase(settings: ClientOrderSettings | null) {
     priceTypeGuid: null,
     priceTypeName: null,
     paymentForm: null,
-    deliveryMethod: deliveryMethodForNewOrder(),
+    deliveryMethod: null,
   };
 }
 
@@ -1621,8 +1621,9 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         setCalculatingTodayProfit(true);
         const queuedController = readControllers.current.today;
         todaySummaryForceQueued.current = todaySummaryInFlightRef.current.then(() => {
+          if (queuedController?.signal.aborted) return null;
           todaySummaryForceQueued.current = null;
-          if (queuedController?.signal.aborted || activeOfflineUserRef.current !== offlineUserId || getOmskDateKey() !== todayDateKey) return null;
+          if (activeOfflineUserRef.current !== offlineUserId || getOmskDateKey() !== todayDateKey) return null;
           return runRefresh({force: true});
         });
       }
@@ -1672,8 +1673,21 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     return task;
   }, [beginRead, offlineUserId, todayDateKey, todaySummaryStorageKey]);
 
+  React.useLayoutEffect(() => {
+    if (ordersPollingEnabled && serverStatus.isReachable) return;
+    readControllers.current.todayRefresh?.abort();
+    if (!todaySummaryInFlightRef.current && !todaySummaryForceQueued.current) return;
+    readControllers.current.today?.abort();
+    todaySummaryRequestIdRef.current += 1;
+    todaySummaryInFlightRef.current = null;
+    todaySummaryForceQueued.current = null;
+    todaySummaryRequestForced.current = false;
+    setLoadingTodaySummary(false);
+    setCalculatingTodayProfit(false);
+  }, [ordersPollingEnabled, readControllers, serverStatus.isReachable]);
+
   React.useEffect(() => {
-    if (!todaySummary?.refreshPending || !ordersPollingEnabled || !offlineUserId) return;
+    if (!todaySummary?.refreshPending || !ordersPollingEnabled || !serverStatus.isReachable || !offlineUserId) return;
     const controller = beginRead('todayRefresh');
     const isCurrent = () => !controller.signal.aborted && activeOfflineUserRef.current === offlineUserId
       && getOmskDateKey() === todayDateKey && (!AppState.currentState || AppState.currentState === 'active');
@@ -1695,7 +1709,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         if (todaySummaryStorageKey) void writeStoredTodaySummary(todaySummaryStorageKey, {date: todayDateKey, summary: normalized});
       }, controller.signal);
     return () => controller.abort();
-  }, [beginRead, offlineUserId, ordersPollingEnabled, todayDateKey, todaySummary?.refreshPending, todaySummaryStorageKey]);
+  }, [beginRead, offlineUserId, ordersPollingEnabled, serverStatus.isReachable, todayDateKey, todaySummary?.refreshPending, todaySummaryStorageKey]);
 
   const savedPickerDraft = React.useMemo(() => deviceDraftEntries.find(entry =>
     entry.clientOrderId === draft.clientOrderId || (!!draft.guid && entry.order.guid === draft.guid))?.payload,
@@ -2740,7 +2754,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     const copiedDraft = normalizeDraftOrder({
       ...draft,
       guid: localGuid,
-      deliveryMethod: deliveryMethodForNewOrder(draft.deliveryMethod),
+      deliveryMethod: normalizeClientOrderDeliveryMethod(draft.deliveryMethod),
       clientOrderId: makeClientOrderId(),
       clientRevision: 1,
       revision: 1,
@@ -3784,7 +3798,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   }, [filtersHydrated, ordersPollingEnabled, pendingInvoiceIdentifiers, refreshInvoiceStates]);
 
   React.useEffect(() => {
-    if (!todaySummaryHydrated || !ordersPollingEnabled) return undefined;
+    if (!todaySummaryHydrated || !ordersPollingEnabled || !serverStatus.isReachable) return undefined;
     const appIsActive = () => !AppState?.currentState || AppState.currentState === 'active';
     const refreshIfActive = () => {
       if (!appIsActive()) return;
@@ -3807,7 +3821,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       clearInterval(timer);
       subscription?.remove();
     };
-  }, [ordersPollingEnabled, refreshTodaySummary, todayDateKey, todaySummaryHydrated]);
+  }, [ordersPollingEnabled, refreshTodaySummary, serverStatus.isReachable, todayDateKey, todaySummaryHydrated]);
 
   const refreshOrders = React.useCallback(() => {
     if (ordersPollingEnabled) void refreshTodaySummary();
@@ -3916,8 +3930,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     // documents are deliberately never submitted without an explicit action.
     if (offlineDataReady) void refreshOfflineData();
     void loadSettings();
-    void refreshTodaySummary();
-  }, [loadSettings, offlineDataReady, ordersPollingEnabled, refreshOfflineData, refreshTodaySummary, serverStatus.isReachable]);
+  }, [loadSettings, offlineDataReady, ordersPollingEnabled, refreshOfflineData, serverStatus.isReachable]);
 
   React.useEffect(() => {
     const connectionUnavailable = !!ordersError && isSharedNetworkUnavailableError(ordersError);
@@ -4651,7 +4664,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       priceTypeGuid: keepEarlyPrice ? prev.priceTypeGuid : null,
       priceTypeName: keepEarlyPrice ? prev.priceTypeName : null,
       paymentForm: null,
-      deliveryMethod: deliveryMethodForNewOrder(prev.deliveryMethod),
+      deliveryMethod: null,
       invoiceRequested: false,
       items: prev.items.map((item) => (
         hasManualPrice(item)
@@ -4760,6 +4773,26 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     patchDraft({ deliveryAddressGuid: deliveryAddress?.guid || '' });
     setSelections((prev) => ({ ...prev, deliveryAddress }));
   }, [patchDraft]);
+
+  const setDeliveryMethod = React.useCallback((value: string | null) => {
+    const deliveryMethod = normalizeClientOrderDeliveryMethod(value);
+    if (deliveryMethod === 'Самовывоз') {
+      deliveryAddressManualVersionRef.current += 1;
+      patchDraft({ deliveryMethod, deliveryAddressGuid: '' });
+      setSelections(previous => ({ ...previous, deliveryAddress: null }));
+    } else {
+      patchDraft({ deliveryMethod });
+    }
+  }, [patchDraft]);
+
+  const refreshSelectedDeliveryAddress = React.useCallback((address: ClientOrderDeliveryAddressOption | null) => {
+    if ((address?.guid || '') !== draft.deliveryAddressGuid) {
+      setDeliveryAddress(address);
+      return;
+    }
+    deliveryAddressManualVersionRef.current += 1;
+    setSelections(previous => ({ ...previous, deliveryAddress: address }));
+  }, [draft.deliveryAddressGuid, setDeliveryAddress]);
 
   const refreshItemPricing = React.useCallback(async (requestedItem: DraftItem, priceType: ClientOrderPriceTypeOption | null) => {
     if (!draft.counterpartyGuid) return;
@@ -5433,7 +5466,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           ...sourceDraft,
           guid: localGuid,
           contentToken: undefined,
-          deliveryMethod: deliveryMethodForNewOrder(sourceDraft.deliveryMethod),
+          deliveryMethod: normalizeClientOrderDeliveryMethod(sourceDraft.deliveryMethod),
           clientOrderId: makeClientOrderId(),
           clientRevision: 1,
           revision: 1,
@@ -5683,6 +5716,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setContract,
     setWarehouse,
     setDeliveryAddress,
+    setDeliveryMethod,
+    refreshSelectedDeliveryAddress,
     setItemPatch,
     setItemMetadataPatches,
     enrichItemMetadata,

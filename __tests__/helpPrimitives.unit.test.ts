@@ -196,14 +196,14 @@ describe('Help blur startup and target lifecycle',()=>{
     const next=screen!.root.findAllByType('BlurView' as any).slice(-1)[0].props.blurTarget;
     expect(next).not.toBe(oldBinding);expect(next.current).toBe(second);
   });
-  test('light mode supplies its own clear color without changing blur intensity or mask',async()=>{
+  test('light mode uses the shared panel blur intensity and its own clear color',async()=>{
     mockTheme='light';
     await act(async()=>{screen=TestRenderer.create(React.createElement(HelpBlurSurface,{target:{current:{} as View}}));});
     expect(StyleSheet.flatten(screen!.root.findByProps({testID:'app-blur-preparing'}).props.style).backgroundColor).toBeUndefined();
     await act(async()=>layout());
     const blurs=screen!.root.findAllByType('BlurView' as any);
     expect(blurs).toHaveLength(1);
-    expect(blurs[0].props).toMatchObject({tint:'light',frameClearColor:'#F7F9FC',intensity:30,blurMethod:'dimezisBlurViewSdk31Plus'});
+    expect(blurs[0].props).toMatchObject({tint:'light',frameClearColor:'#F7F9FC',intensity:54,blurMethod:'dimezisBlurViewSdk31Plus'});
   });
 });
 

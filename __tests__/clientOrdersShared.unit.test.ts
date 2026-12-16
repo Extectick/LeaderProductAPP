@@ -1,7 +1,7 @@
 import {
   buildNewItem,
   emptyDraft,
-  deliveryMethodForNewOrder,
+  getClientOrderDeliveryType,
   buildCopyPayload,
   buildPayload,
   buildLocalDraftPayload,
@@ -38,10 +38,10 @@ import {
 } from '../src/features/clientOrders/clientOrdersShared';
 import type { ClientOrder } from '../utils/clientOrdersService';
 
-test('only NEW orders default to our delivery; explicit pickup and old unknown input survive', () => {
-  expect(emptyDraft().deliveryMethod).toBe('ДоКлиента');
-  expect(deliveryMethodForNewOrder(null)).toBe('ДоКлиента');
-  expect(deliveryMethodForNewOrder(' Самовывоз ')).toBe('Самовывоз');
+test('new orders require explicit delivery and known pickup stays usable', () => {
+  expect(emptyDraft().deliveryMethod).toBeNull();
+  expect(getClientOrderDeliveryType(null)).toBeNull();
+  expect(getClientOrderDeliveryType(' Самовывоз ')).toBe('pickup');
   expect(normalizeClientOrderDeliveryMethod(null)).toBeNull();
 });
 
@@ -80,7 +80,7 @@ function draft(patch: Partial<DraftOrder> = {}): DraftOrder {
     agreementGuid: 'agreement-guid',
     contractGuid: 'contract-guid',
     warehouseGuid: 'warehouse-guid',
-    deliveryAddressGuid: 'delivery-address-guid',
+    deliveryAddressGuid: 'delivery-address-guid', deliveryMethod: 'ДоКлиента',
     deliveryDate: '2026-06-28T00:00:00.000Z',
     comment: '',
     currency: 'RUB',

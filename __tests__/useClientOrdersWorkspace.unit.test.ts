@@ -160,6 +160,7 @@ function queuedOrder(queuePosition: number, patch: Record<string, unknown> = {})
     revision: 1,
     status: 'QUEUED',
     syncState: 'QUEUED',
+    deliveryMethod: 'ДоКлиента',
     queuePosition,
     createdAt: '2026-06-28T05:00:00.000Z',
     updatedAt: '2026-06-28T05:00:00.000Z',
@@ -1320,7 +1321,7 @@ describe('useClientOrdersWorkspace', () => {
   function localEntry(id: string, status = 'ON_DEVICE', incomplete = false) {
     const value = { ...emptyDraft(), organizationGuid: 'org-guid', counterpartyGuid: 'counterparty-guid',
       agreementGuid: 'agreement-guid', contractGuid: 'contract-guid', warehouseGuid: 'warehouse-guid',
-      deliveryAddressGuid: 'address-guid', deliveryDate: '2026-09-25T00:00:00Z', clientOrderId: id, clientRevision: 1,
+      deliveryAddressGuid: 'address-guid', deliveryMethod: 'ДоКлиента', deliveryDate: '2026-09-25T00:00:00Z', clientOrderId: id, clientRevision: 1,
       items: incomplete ? [] : [{ key: 'line', lineGuid: 'line', productGuid: 'product-guid', productName: 'Товар',
         quantity: '2', packageGuid: null, manualPrice: '', discountPercent: '', comment: '', basePrice: 100,
         receiptPrice: null, packages: [], packagesLoaded: true }] } as any;
@@ -1636,9 +1637,6 @@ describe('useClientOrdersWorkspace', () => {
 
   function legacyFixture(status = 'READY_TO_SEND') {
     const entry: any = localEntry('legacy-server:legacy-guid', status);
-    // Historical documents predate the new-order delivery default.
-    entry.order.localDraft.deliveryMethod = null;
-    entry.payload = buildLocalDraftPayload(entry.order.localDraft);
     entry.serverGuid = 'legacy-guid'; entry.serverRevision = 1; entry.order.guid = 'legacy-guid'; entry.order.revision = 1;
     const saved: any = { ...entry.order, localDraft: undefined, origin: 'local', revision: 2, createdByUser: { id: 1 },
       agreement: { guid: 'agreement-guid' }, contract: { guid: 'contract-guid' }, warehouse: { guid: 'warehouse-guid' },
@@ -3017,7 +3015,7 @@ describe('useClientOrdersWorkspace', () => {
     });
   });
 
-  it('applies restricted payment and delivery defaults after counterparty selection', async () => {
+  it('keeps delivery unset while loading choices and restrictions after counterparty selection', async () => {
     jest.mocked(getClientOrders).mockResolvedValue({
       items: [],
       meta: { total: 0, limit: 20, offset: 0, statusCounts: {}, liveSource: { status: 'ok' } },
@@ -3096,7 +3094,8 @@ describe('useClientOrdersWorkspace', () => {
       counterpartyGuid: 'counterparty-guid',
     }), expect.objectContaining({signal: expect.any(AbortSignal), expectedUserId: 1}));
     expect(workspace!.draft.paymentForm).toBeNull();
-    expect(workspace!.draft.deliveryMethod).toBe('ДоКлиента');
+    expect(workspace!.draft.deliveryMethod).toBeNull();
+    expect(workspace!.deliveryMethodOptions).toEqual(expect.arrayContaining([expect.objectContaining({code: 'ДоКлиента'})]));
     expect(workspace!.draft.invoiceRequested).toBe(true);
     expect(workspace!.shipmentProhibited).toBe(true);
     expect(workspace!.debtReason).toBe('Просрочена оплата по договору');
@@ -3473,7 +3472,7 @@ describe('useClientOrdersWorkspace', () => {
         agreementGuid: 'agreement-guid',
         contractGuid: 'contract-guid',
         warehouseGuid: 'warehouse-guid',
-        deliveryAddressGuid: 'address-guid',
+        deliveryAddressGuid: 'address-guid', deliveryMethod: 'ДоКлиента',
         deliveryDate: '2026-06-30T00:00:00.000Z',
         priceTypeGuid: 'price-type-guid',
         items: [
@@ -3667,6 +3666,25 @@ describe('useClientOrdersWorkspace', () => {
     await act(async () => {finish([{identifier: pending.guid, invoices: [{id: 'revoked', state: 'AVAILABLE', downloadAvailable: true}]}]);});
     expect(harness.current.orders.some(order => order.invoiceState === 'AVAILABLE')).toBe(false);
     await act(async () => harness.renderer.unmount());
+  });
+
+  it.each(['blur', 'disconnect'])('cancels summary reads on %s and resumes without waiting for late results', async reason => {
+    const old = Promise.withResolvers<Awaited<ReturnType<typeof getClientOrdersTodaySummary>>>();
+    const latest = {date: currentOmskDate(), ordersCount: 1, clientsCount: 1, totalAmount: 100, profit: 20,
+      profitAvailable: true, missingReceiptPriceCount: 0, currency: 'RUB', calculatedAt: new Date().toISOString()};
+    const read = jest.mocked(getClientOrdersTodaySummary).mockReturnValueOnce(old.promise).mockResolvedValue(latest as any);
+    const harness = await auditedReadWorkspace('orders');
+    try {
+      expect(read).toHaveBeenCalledTimes(1);
+      if (reason === 'blur') await harness.changeActive(false);
+      else await act(async () => { setServerUnavailable('Network request failed'); });
+      expect(read.mock.calls[0][0]?.signal?.aborted).toBe(true);
+      if (reason === 'blur') await harness.changeActive(true);
+      else await act(async () => { setServerReachable(); });
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => {old.resolve({...latest, totalAmount: 250} as any);});
+      expect(harness.current.todaySummary?.totalAmount).toBe(100);
+    } finally { await act(async () => harness.renderer.unmount()); }
   });
 
   it('manual summary force waits for its own authoritative read after an ordinary snapshot request', async () => {
