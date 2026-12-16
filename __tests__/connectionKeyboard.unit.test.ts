@@ -1,0 +1,24 @@
+import React from 'react';
+import TestRenderer,{act} from 'react-test-renderer';
+const mockListeners=new Map<string,any>();
+jest.mock('react-native',()=>({Modal:'Modal',KeyboardAvoidingView:'KAV',Text:'Text',ScrollView:'Scroll',View:'View',Pressable:'Pressable',StyleSheet:{},Platform:{OS:'android'},useWindowDimensions:()=>({width:360,height:800}),Keyboard:{isVisible:()=>false,addListener:(event:string,fn:any)=>{mockListeners.set(event,fn);return {remove:()=>mockListeners.delete(event)};}}}));
+jest.mock('react-native-safe-area-context',()=>({useSafeAreaInsets:()=>({top:24,bottom:12})}));
+jest.mock('@expo/vector-icons',()=>({Ionicons:'Icon'}));
+jest.mock('@/components/ui/AppDesktopDialog',()=>({}));
+jest.mock('@/components/ui/appSurfaceTokens',()=>({useAppSurfaceTheme:()=>({})}));
+jest.mock('@/components/ui/appWebInteraction',()=>({appWebControlProps:()=>({})}));
+import {ConnectionDialog} from '../src/features/profile/ui/ConnectionDialog';
+test('connection form moves once and scroll stays active while Android keyboard is visible',async()=>{
+ let height=800,tree!:TestRenderer.ReactTestRenderer;
+ await act(async()=>{tree=TestRenderer.create(React.createElement(ConnectionDialog,{title:'1C',visible:true,onClose:jest.fn()}),{createNodeMock:()=>({measureInWindow:(fn:any)=>fn(0,0,360,height)})})});
+ const margin=()=>tree.root.findByType('KAV' as any).props.style.marginBottom;
+ expect(margin()).toBe(0);
+ await act(async()=>mockListeners.get('keyboardDidShow')({endCoordinates:{height:340,screenY:460}}));
+ expect(margin()).toBe(340);
+ expect(tree.root.findByType('Scroll' as any).props.keyboardShouldPersistTaps).toBe('handled');
+ height=460;
+ await act(async()=>tree.root.findAllByType('View' as any)[0].props.onLayout());
+ expect(margin()).toBe(0);
+ await act(async()=>tree.unmount());
+ expect(mockListeners.size).toBe(0);
+});
