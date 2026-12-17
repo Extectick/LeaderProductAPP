@@ -4,7 +4,7 @@ jest.mock('moti/skeleton', () => ({Skeleton: 'Skeleton'}));
 jest.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 import React from 'react';
 import TestRenderer,{act} from 'react-test-renderer';
-import {FlatList,ScrollView,StyleSheet} from 'react-native';
+import {FlatList,Keyboard,Platform,ScrollView,StyleSheet} from 'react-native';
 jest.mock('../hooks/useThemeColor',()=>({useThemeColor:(_props:any,key:string)=>require('../constants/Colors').Colors.light[key]}));
 jest.mock('../src/features/clientOrders/hooks/useClientOrdersWorkspace',()=>({useClientOrdersWorkspace:()=>{throw new Error('Read-only cards must not mount the mutable workspace');}}));
 jest.mock('../src/features/clientOrders/hooks/useCustomerPurchaseHistory',()=>({}));
@@ -149,6 +149,41 @@ test('order row displays a pending or missing selling price until the quoted pri
   await act(async () => view.update(React.cloneElement(card, {item: {...loadingLine, receiptPrice: 1422.2}, metadataPending: true})));
   expect(JSON.stringify(view.toJSON())).not.toContain('order-item-profit-skeleton');
   expect(view.root.findByType(OrderProfitBadge)).toBeTruthy();
+});
+
+test.each([
+  ['android', 0, 64],
+  ['android', 34, 50],
+  ['ios', 0, 24],
+] as const)('quantity footer clears system navigation on %s with inset %s', async (os, bottomInset, expectedPadding) => {
+  const originalPlatform = Platform.OS;
+  const listeners = new Map<string, () => void>();
+  const keyboard = jest.spyOn(Keyboard, 'addListener').mockImplementation((event, listener) => {
+    listeners.set(event, () => listener({} as never));
+    return {remove: () => listeners.delete(event)};
+  });
+  let sheet: TestRenderer.ReactTestRenderer | undefined;
+  try {
+    Platform.OS = os;
+    await act(async () => {
+      sheet = TestRenderer.create(React.createElement(ProductLineEditorSheet, {
+        styles: {}, visible: true, topOffset: 0, bottomInset,
+        item: {key: 'line', productName: 'Test', quantity: '2', basePrice: 10, discountPercent: '', packages: []},
+        rowNumber: 1, workspace: {draft: {}, setItemPatch: jest.fn()},
+        pendingLineInput: {current: null}, onClose: jest.fn(), onOpenImages: jest.fn(),
+      }));
+    });
+    const padding = () => StyleSheet.flatten(sheet!.root.findByProps({testID: 'product-line-footer'}).props.style).paddingBottom;
+    expect(padding()).toBe(expectedPadding);
+    await act(async () => { listeners.get('keyboardDidShow')!(); });
+    expect(padding()).toBe(12);
+    await act(async () => { listeners.get('keyboardDidHide')!(); });
+    expect(padding()).toBe(expectedPadding);
+  } finally {
+    if (sheet) await act(async () => sheet!.unmount());
+    keyboard.mockRestore();
+    Platform.OS = originalPlatform;
+  }
 });
 
 test.each([[false, false], [true, false], [true, true]])('quantity and price survive a fault inside the debounce, newly picked=%s, quantity first=%s', async (newlyPicked, quantityFirst) => {

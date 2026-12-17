@@ -1756,6 +1756,11 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   const newOrder = useNewOrderPicker(
     guidedOrder && mode === 'editor' && section === 'header' && !routeLeaving,
     workspace.draft.organizationGuid, pickerKind, openPicker, workspace.draft.counterpartyGuid,
+    {
+      ready: getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'pickup' || !!workspace.draft.deliveryAddressGuid,
+      pending: workspace.documentHeaderLoadingState.deliveryMethod || workspace.documentHeaderLoadingState.deliveryAddress,
+      closePicker,
+    },
   );
   const deliveryChoice = guidedOrder && sidePicker && pickerKind === 'deliveryAddress';
   const pickupSelected = deliveryChoice && getClientOrderDeliveryType(workspace.draft.deliveryMethod) === 'pickup';
@@ -2074,7 +2079,10 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
 
     if (deliveryChoice) {
       setAddressSelectionNotice(null);
-      workspace.patchDraft({ deliveryMethod: item ? 'ДоКлиента' : 'Самовывоз' });
+      const currentMethod = workspace.draft.deliveryMethod;
+      workspace.patchDraft({ deliveryMethod: item
+        ? (getClientOrderDeliveryType(currentMethod) === 'delivery' ? currentMethod : 'ДоКлиента')
+        : 'Самовывоз' });
       workspace.setDeliveryAddress(item);
       return;
     }
@@ -3669,6 +3677,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       </PickerBottomSheet> : null}
 
       {pendingProductItem || editingItem ? <ProductLineEditorSheet
+        bottomInset={safeBottom}
         key={(pendingProductItem || editingItem)?.key}
         pendingLineInput={pendingLineInput}
         styles={styles}
@@ -5221,6 +5230,7 @@ function SellingPriceSkeleton() {
 }
 
 export function ProductLineEditorSheet({
+  bottomInset = 0,
   styles,
   visible,
   topOffset,
@@ -5239,6 +5249,7 @@ export function ProductLineEditorSheet({
   item: any | null;
   rowNumber: number;
   workspace: any;
+  bottomInset?: number;
   allowZeroQuantity?: boolean;
   metadataLoading?: boolean;
   pendingLineInput: React.RefObject<PendingLineInputReader | null>;
@@ -5414,6 +5425,9 @@ export function ProductLineEditorSheet({
   const controlColor = readOnly ? colors.muted : colors.accentText;
   const invalidSurface = { borderColor: colors.danger, backgroundColor: withColorOpacity(colors.danger, 0.08) };
   const bottomReserve = keyboardVisible ? 0 : 8;
+  // Android can report zero while its three-button navigation bar overlays the sheet.
+  const navigationInset = Platform.OS === 'android' && bottomInset === 0 ? 48 : bottomInset;
+  const footerPaddingBottom = keyboardVisible ? 12 : Math.max(24, navigationInset + 16);
   const measuredContentHeight = headerHeight && scrollContentHeight && footerHeight
     ? headerHeight + scrollContentHeight + footerHeight + bottomReserve
     : undefined;
@@ -5593,7 +5607,7 @@ export function ProductLineEditorSheet({
         </View>
       </SheetScrollView>
 
-      <View style={[styles.productEditorFooter, { borderTopColor: colors.line }]} onLayout={(event) => setFooterHeight(Math.ceil(event.nativeEvent.layout.height))}>
+      <View testID="product-line-footer" style={[styles.productEditorFooter, { borderTopColor: colors.line, paddingBottom: footerPaddingBottom }]} onLayout={(event) => setFooterHeight(Math.ceil(event.nativeEvent.layout.height))}>
         <View style={styles.productEditorFooterTotalWrap}>
           <Text style={[styles.productEditorLabel, labelColor]}>Сумма позиции</Text>
           <View style={styles.productEditorFooterTotalRow}>

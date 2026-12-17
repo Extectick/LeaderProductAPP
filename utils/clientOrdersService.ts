@@ -910,9 +910,10 @@ export async function getClientOrderDefaults(params: {
       const priceTypeGuid = agreementRaw?.priceType?.guid ?? agreementRaw?.priceTypeGuid;
       const warehouse = warehouses.find((item) => item.guid === warehouseGuid && isOfflineReferenceSelectable('warehouses', item)) ?? null;
       const priceType = priceTypes.find((item) => item.guid === priceTypeGuid && isOfflineReferenceSelectable('price-types', item)) ?? null;
-      const deliveryAddress = addresses.find((item) =>
-        (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid && item.isDefault
-      ) ?? addresses.find((item) => (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid) ?? null;
+      const selectableAddresses = addresses.filter(item => isOfflineReferenceSelectable('delivery-addresses', item)
+        && (item.counterparty?.guid ?? item.counterpartyGuid) === params.counterpartyGuid);
+      const deliveryAddress = selectableAddresses.find(item => item.isDefault)
+        ?? (selectableAddresses.length === 1 ? selectableAddresses[0] : null);
       const paymentForms = orderOptions
         .filter((item) => item.kind === 'payment-form')
         .map((item) => ({ code: item.code, name: item.name || item.code }));

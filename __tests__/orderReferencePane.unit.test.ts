@@ -74,6 +74,31 @@ test('new order switches directly from customer to the address and pickup list',
   await act(async () => view.unmount());
 });
 
+test.each([true, false])('waits for delivery defaults and checks readiness %s before opening the address picker', async ready => {
+  type Picker = 'counterparty' | 'organization' | 'deliveryAddress' | null;
+  let flow!: ReturnType<typeof useNewOrderPicker>;
+  let setDelivery!: (ready: boolean, pending: boolean) => void;
+  const opened = jest.fn();
+  function Header() {
+    const [picker, setPicker] = React.useState<Picker>(null);
+    const [delivery, updateDelivery] = React.useState({ ready: false, pending: true });
+    setDelivery = (ready, pending) => updateDelivery({ ready, pending });
+    flow = useNewOrderPicker(true, 'org', picker, kind => {
+      opened(kind);
+      setPicker(kind);
+    }, 'customer', { ...delivery, closePicker: () => setPicker(null) });
+    return null;
+  }
+  let view!: TestRenderer.ReactTestRenderer;
+  await act(async () => { view = TestRenderer.create(React.createElement(Header)); });
+  await act(async () => flow.begin());
+  expect(opened.mock.calls).toEqual([['counterparty']]);
+  await act(async () => setDelivery(ready, false));
+  expect(opened.mock.calls).toEqual(ready ? [['counterparty']] : [['counterparty'], ['deliveryAddress']]);
+  expect(flow.step).toBe(ready ? null : 'deliveryAddress');
+  await act(async () => view.unmount());
+});
+
 test('only landscape tablets start guided order entry', () => {
   expect(guidedOrderLayout(false, 390, 844, 390)).toBe(false);
   expect(guidedOrderLayout(true, 844, 390, 390)).toBe(false);

@@ -8,7 +8,7 @@ const local:any={pending:true,restrictionsKnown:false,readState:{verificationReq
 
 test('applies sanitized local references without treating unknown restrictions as permission',()=>{
  const result=mergeDefaultSuggestions(draft(),selections,{...local,counterparty:{guid:'customer',name:'Customer',hasDebt:null,shipmentProhibited:null}},new Set(),context);
- expect(result.draft).toMatchObject({agreementGuid:'a',contractGuid:'c',warehouseGuid:'w',priceTypeGuid:'p',deliveryAddressGuid:'',deliveryMethod:null});
+ expect(result.draft).toMatchObject({agreementGuid:'a',contractGuid:'c',warehouseGuid:'w',priceTypeGuid:'p',deliveryAddressGuid:'d',deliveryMethod:'ДоКлиента'});
  expect(result.selections.counterparty).toMatchObject({hasDebt:null,shipmentProhibited:null});
  expect(defaultsNeedRefresh(local)).toBe(true);
 });

@@ -125,6 +125,7 @@ import {
   getClientOrderInvoices,
   getClientOrderInvoiceStatuses,
   getClientOrderDefaults,
+  copyClientOrder,
   getClientOrderProductsBatch,
   getClientOrderSettings,
   updateClientOrderSettings,
@@ -2176,6 +2177,60 @@ describe('useClientOrdersWorkspace', () => {
     } finally { await act(async () => harness.renderer.unmount()); }
   });
 
+  it.each(['orders', 'editor'] as const)('prices a copy opened from %s and preserves manual prices', async mode => {
+    memoryDraftStore();
+    const product = {guid: 'product-guid', name: 'Товар'};
+    const copy = queuedOrder(0, {guid: 'copied', status: 'DRAFT', syncState: 'DRAFT',
+      items: [{lineGuid: 'a', product, quantity: 2, basePrice: null},
+        {lineGuid: 'b', product, quantity: 1, manualPrice: 110, basePrice: null}]});
+    jest.mocked(copyClientOrder).mockResolvedValue(copy as any);
+    const harness = await ordersListWorkspace(1, mode);
+    try {
+      jest.mocked(getClientOrderProductsBatch).mockResolvedValue([{...product, basePrice: 125}] as any);
+      await act(async () => { await harness.current.copyOrderFromList(queuedOrder(0) as any, {shouldOpen: () => true}); });
+      expect(harness.current.draft.items[0].basePrice).toBe(125);
+      expect(harness.current.draft.items[1].manualPrice).toBe('110');
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it.each([true, false])('rechecks denied copy prices only for the original agreement (same=%s)', async same => {
+    memoryDraftStore();
+    const source = queuedOrder(0, {status:'DRAFT', syncState:'DRAFT', agreement:{guid:'agreement', name:'А'},
+      priceType:{guid:'old',name:'Старый'}, items:[{lineGuid:'a',product:{guid:'p',name:'Товар'},quantity:2,basePrice:90}]});
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      jest.mocked(copyClientOrder).mockRejectedValueOnce({status:400});
+      jest.mocked(getClientOrderDefaults).mockResolvedValue({readState:freshRead,
+        agreement:{guid:same?'agreement':'other', name:'А', priceType:{guid:'current',name:'Новый'}}});
+      const batch = jest.mocked(getClientOrderProductsBatch).mockClear().mockRejectedValueOnce({status:403})
+        .mockResolvedValue([{guid:'p', basePrice:130}] as any);
+      await act(async () => { await harness.current.copyOrderFromList(source as any, {shouldOpen:()=>true}); });
+      expect(batch).toHaveBeenCalledTimes(same ? 2 : 1);
+      if (same) {
+        expect(batch).toHaveBeenLastCalledWith(expect.objectContaining({priceTypeGuid:'current', agreementGuid:'agreement'}),
+          expect.objectContaining({onlineOnly:true, expectedUserId:1}));
+        expect(harness.current.draft.priceTypeGuid).toBe('current');
+        expect(harness.current.draft.items[0]).toMatchObject({basePrice:130, priceTypeGuid:'current'});
+      } else {
+        expect(harness.current.draft.items[0].basePrice).toBeNull();
+        expect(harness.current.error).toContain('Проверьте соглашение');
+      }
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('uses the local product price for a copied offline draft', async () => {
+    const source = localEntry('source-price');
+    memoryDraftStore([source]);
+    setServerUnavailable('test');
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      jest.mocked(getClientOrderProductsBatch).mockResolvedValue([{guid:'product-guid', basePrice: 120}] as any);
+      await act(async () => { await harness.current.copyOrderFromList(source.order, {shouldOpen: () => true}); });
+      expect(harness.current.draft.items[0].basePrice).toBe(120);
+      expect(source.order.localDraft.items[0].basePrice).toBe(100);
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
   it('replaces a locally copied draft with the server document instead of leaving its old row', async () => {
     memoryDraftStore();
     setServerUnavailable('test');
@@ -3100,7 +3155,7 @@ describe('useClientOrdersWorkspace', () => {
       counterpartyGuid: 'counterparty-guid',
     }), expect.objectContaining({signal: expect.any(AbortSignal), expectedUserId: 1}));
     expect(workspace!.draft.paymentForm).toBeNull();
-    expect(workspace!.draft.deliveryMethod).toBeNull();
+    expect(workspace!.draft.deliveryMethod).toBe('ДоКлиента');
     expect(workspace!.deliveryMethodOptions).toEqual(expect.arrayContaining([expect.objectContaining({code: 'ДоКлиента'})]));
     expect(workspace!.draft.invoiceRequested).toBe(true);
     expect(workspace!.shipmentProhibited).toBe(true);
@@ -3855,6 +3910,37 @@ describe('useClientOrdersWorkspace', () => {
     expect(harness.current.draft.comment).toBe('User typed');
     expect(harness.current.defaultsPending).toBe(false);
     await act(async () => harness.renderer.unmount());
+  });
+
+  it.each([
+    ['СиламиПеревозчикаПоАдресу', 'СиламиПеревозчикаПоАдресу', 'default-address'],
+    [null, 'ДоКлиента', 'default-address'],
+    ['Самовывоз', 'Самовывоз', ''],
+  ])('applies %s and only assigns a default address for delivery', async (method, expectedMethod, addressGuid) => {
+    const h = await editableWorkspace();
+    const customer = { guid: 'new', name: 'Контрагент' };
+    const address = { guid: 'default-address', counterpartyGuid: customer.guid, fullAddress: 'Омск, Мира 19' };
+    jest.mocked(getClientOrderDefaults).mockResolvedValue({
+      deliveryMethod: method, deliveryAddress: address, readState: freshRead,
+    } as any);
+    await act(async () => { await h.current.setCounterparty(customer); });
+    expect(h.current.draft).toMatchObject({ deliveryMethod: expectedMethod, deliveryAddressGuid: addressGuid });
+    expect(h.current.selections.deliveryAddress).toEqual(addressGuid ? address : null);
+    await act(async () => h.renderer.unmount());
+  });
+
+  it('keeps manual pickup when a delivery address arrives late', async () => {
+    const h = await editableWorkspace();
+    jest.mocked(getClientOrderDefaults).mockResolvedValueOnce({ pending: true, readState: pendingRead } as any)
+      .mockResolvedValue({
+        deliveryMethod: 'ДоКлиента', deliveryAddress: { guid: 'default-address' }, readState: freshRead,
+      } as any);
+    await act(async () => { await h.current.setCounterparty({ guid: 'new', name: 'Контрагент' }); });
+    await act(async () => { h.current.patchDraft({ deliveryMethod: 'Самовывоз' }); });
+    await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+    expect(h.current.draft).toMatchObject({ deliveryMethod: 'Самовывоз', deliveryAddressGuid: '' });
+    expect(h.current.selections.deliveryAddress).toBeNull();
+    await act(async () => h.renderer.unmount());
   });
 
   it('keeps an explicitly cleared warehouse through a late defaults response and manual retry', async () => {

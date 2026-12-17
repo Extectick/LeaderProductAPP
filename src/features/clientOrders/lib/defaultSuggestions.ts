@@ -1,7 +1,7 @@
 import type {ClientOrderDefaults, ClientOrderOrganization, ClientOrderCounterpartyOption,
   ClientOrderAgreementOption, ClientOrderContractOption, ClientOrderWarehouseOption,
   ClientOrderDeliveryAddressOption} from '@/utils/clientOrdersService';
-import {hasManualPrice, type DraftOrder} from '../clientOrdersShared';
+import {getClientOrderDeliveryType, hasManualPrice, normalizeClientOrderDeliveryMethod, type DraftOrder} from '../clientOrdersShared';
 
 export type DefaultSelections = {organization: ClientOrderOrganization | null; counterparty: ClientOrderCounterpartyOption | null;
   agreement: ClientOrderAgreementOption | null; contract: ClientOrderContractOption | null;
@@ -35,9 +35,16 @@ export function mergeDefaultSuggestions(draft: DraftOrder, selections: DefaultSe
   const refs = {...selections};
   const agreement = defaults.agreement;
   const related = !draft.agreementGuid || draft.agreementGuid === agreement?.guid;
+  const address = defaults.deliveryAddress;
+  const suggestedAddress = address?.guid && address.isActive !== false
+    && (!address.counterpartyGuid || address.counterpartyGuid === context.counterpartyGuid) ? address : null;
+  if (!draft.deliveryMethod && !touched.has('deliveryMethod')) {
+    next.deliveryMethod = draft.deliveryAddressGuid ? 'ДоКлиента'
+      : normalizeClientOrderDeliveryMethod(defaults.deliveryMethod) ?? (suggestedAddress ? 'ДоКлиента' : null);
+  }
   const candidates = {agreement, contract: defaults.contract ?? (related ? agreement?.contract : null),
     warehouse: related ? agreement?.warehouse ?? defaults.warehouse : null,
-    deliveryAddress: draft.deliveryMethod === 'ДоКлиента' ? defaults.deliveryAddress : null};
+    deliveryAddress: getClientOrderDeliveryType(next.deliveryMethod) === 'delivery' ? suggestedAddress : null};
   for (const key of ['agreement', 'contract', 'warehouse', 'deliveryAddress'] as const) {
     const field = `${key}Guid` as 'agreementGuid' | 'contractGuid' | 'warehouseGuid' | 'deliveryAddressGuid';
     const value = candidates[key];
@@ -51,7 +58,6 @@ export function mergeDefaultSuggestions(draft: DraftOrder, selections: DefaultSe
   if (!touched.has('priceTypeGuid') && !touched.has('priceTypeName') && !draft.priceTypeGuid && priceType?.guid) {
     next.priceTypeGuid = priceType.guid; next.priceTypeName = priceType.name;
   }
-  // The customer default is not an explicit delivery or pickup choice.
   for (const field of ['deliveryDate', 'paymentForm'] as const) {
     if (!touched.has(field) && !draft[field] && defaults[field] != null) next[field] = defaults[field];
   }

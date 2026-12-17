@@ -19,11 +19,13 @@ export function useNewOrderPicker(
   picker: ClientOrdersPickerKind | null,
   open: (kind: 'organization' | 'counterparty' | 'deliveryAddress') => void,
   customerGuid: string | null | undefined,
+  delivery?: { ready: boolean; pending: boolean; closePicker: () => void },
 ) {
   type Step = 'start' | 'organization' | 'counterparty' | 'deliveryAddress' | null;
   const [step, setStep] = React.useState<Step>(null);
   const begin = React.useCallback(() => setStep('start'), []);
   const cancel = React.useCallback(() => setStep(null), []);
+  const { ready, pending, closePicker } = delivery ?? {};
   React.useLayoutEffect(() => {
     if (!step) return;
     if (!active) return cancel();
@@ -37,10 +39,15 @@ export function useNewOrderPicker(
         setStep('counterparty');
         open('counterparty');
       } else if (step === 'counterparty' && customerGuid) {
-        setStep('deliveryAddress');
-        open('deliveryAddress');
+        if (ready) {
+          cancel();
+          closePicker?.();
+        } else if (!pending) {
+          setStep('deliveryAddress');
+          open('deliveryAddress');
+        }
       }
     }
-  }, [active, organizationGuid, customerGuid, picker, open, step, cancel]);
+  }, [active, organizationGuid, customerGuid, picker, open, step, cancel, ready, pending, closePicker]);
   return { begin, step };
 }

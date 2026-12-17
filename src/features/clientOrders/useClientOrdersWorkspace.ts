@@ -806,7 +806,7 @@ function buildPricingContextSignature(draft: DraftOrder) {
 // A single product may appear twice at different sales prices in the same order.
 async function readOrderLineProducts(
   draft: DraftOrder, lines: DraftItem[],
-  options: { priceType?: ClientOrderPriceTypeOption | null; receiptPriceAt?: string; signal: AbortSignal; expectedUserId?: number; priority?: 'background' | 'visible' },
+  options: { denied?: Set<string>; onlineOnly?: boolean; priceType?: ClientOrderPriceTypeOption | null; receiptPriceAt?: string; signal: AbortSignal; expectedUserId?: number; priority?: 'background' | 'visible' },
 ) {
   const groups = new Map<string, DraftItem[]>();
   const override = options && Object.prototype.hasOwnProperty.call(options, 'priceType');
@@ -825,13 +825,16 @@ async function readOrderLineProducts(
         organizationGuid: draft.organizationGuid || undefined, counterpartyGuid: draft.counterpartyGuid,
         agreementGuid: draft.agreementGuid || undefined, warehouseGuid: draft.warehouseGuid || undefined,
         priceTypeGuid: type || undefined, receiptPriceAt: options.receiptPriceAt,
-      }, {signal: options.signal, expectedUserId: options.expectedUserId, priority: options.priority});
+      }, {signal: options.signal, expectedUserId: options.expectedUserId, priority: options.priority, ...(options.onlineOnly ? {onlineOnly: true} : {})});
       const byProduct = new Map(products.map(product => [product.guid, product]));
       for (const line of group) {
         const product = byProduct.get(line.productGuid);
         if (product) byLine.set(line.key, product);
       }
-    } catch {
+    } catch (error) {
+      if ((error as {status?: number})?.status === 403) {
+        for (const line of group) options.denied?.add(line.key);
+      }
       for (const line of group) byLine.set(line.key, null);
     }
   }));
@@ -2554,11 +2557,40 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     setPendingItemMetadataKeys(new Set(requests.keys()));
     if (!options?.visible && ++activeProfitReads.current === 1) setLoadingReceiptPrices(true);
     try {
+      const denied = new Set<string>();
       const byLine = await readOrderLineProducts(sourceDraft, sourceDraft.items, {
+        denied,
         ...read, receiptPriceAt: options?.receiptPriceAt,
         priority: options?.visible || options?.refreshCommercialData ? 'visible' : 'background',
       });
       if (signal.aborted || activeOfflineUserRef.current !== offlineUserId) return;
+      // An older order can refer to a price type no longer available to this manager.
+      // Retry only against the same agreement and require a successful live price lookup.
+      const repriced = new Set<string>();
+      let replacement: ClientOrderPriceTypeOption | null = null;
+      if (options?.refreshCommercialData && denied.size) {
+        const {organizationGuid, counterpartyGuid, agreementGuid} = sourceDraft;
+        const lines = sourceDraft.items.filter(line => denied.has(line.key) && !hasManualPrice(line));
+        if (lines.length && organizationGuid && counterpartyGuid && agreementGuid && getServerStatus().isReachable) {
+          const defaults = await getClientOrderDefaults({organizationGuid, counterpartyGuid}, read).catch(() => null);
+          const type = defaults?.agreement?.priceType ?? defaults?.priceType;
+          if (type?.guid && defaults?.agreement?.guid === agreementGuid && !defaultsNeedRefresh(defaults)
+            && !signal.aborted && activeOfflineUserRef.current === offlineUserId) {
+            const retry = lines.filter(line => (line.priceTypeGuid || sourceDraft.priceTypeGuid) !== type.guid);
+            const results = await readOrderLineProducts(sourceDraft, retry, {...read, priceType: type, onlineOnly: true});
+            for (const [key, product] of results) {
+              if (!product?.basePrice || product.basePrice <= 0 || (product.priceType?.guid && product.priceType.guid !== type.guid)) continue;
+              byLine.set(key, product);
+              repriced.add(key);
+            }
+            replacement = type;
+          }
+        }
+        if (signal.aborted || activeOfflineUserRef.current !== offlineUserId) return;
+        if (lines.some(line => !repriced.has(line.key)) && selectedGuidRef.current === targetGuid) {
+          setError('Не удалось получить цены для части товаров. Проверьте соглашение и доступный вид цены.');
+        }
+      }
       // A line opened during a batch can supersede that line only. A failed
       // lookup must not discard useful results from the rest of the document.
       for (const key of byLine.keys()) {
@@ -2581,6 +2613,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           const isManualPrice = hasManualPrice(item);
           const refreshCommercialData = options?.refreshCommercialData === true
             && item.priceTypeGuid === original.priceTypeGuid && item.manualPrice === original.manualPrice;
+          const newType = refreshCommercialData && !isManualPrice && repriced.has(item.key) ? replacement : null;
           const packages = mergeDraftPackagesForProduct(product, item.packages, item.baseUnit);
           const hasProductPackages = Array.isArray(product.packages);
           const next = {
@@ -2594,10 +2627,10 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
             // только как резерв при недоступности коммерческих данных.
             receiptPrice: product.receiptPrice ?? item.receiptPrice ?? null,
             priceTypeGuid: refreshCommercialData && !isManualPrice
-              ? item.priceTypeGuid ?? sourceDraft.priceTypeGuid ?? product.priceType?.guid ?? null
+              ? newType?.guid ?? item.priceTypeGuid ?? sourceDraft.priceTypeGuid ?? product.priceType?.guid ?? null
               : item.priceTypeGuid,
             priceTypeName: refreshCommercialData && !isManualPrice
-              ? item.priceTypeName ?? sourceDraft.priceTypeName ?? product.priceType?.name ?? null
+              ? newType?.name ?? item.priceTypeName ?? sourceDraft.priceTypeName ?? product.priceType?.name ?? null
               : item.priceTypeName,
             priceSource: refreshCommercialData && !isManualPrice
               ? product.priceMatch?.source
@@ -2621,6 +2654,11 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         });
         // Every input field is preserved. Package metadata is normalized above.
         // Avoid normalizing every untouched order line again on each scroll.
+        if (changed && replacement && prev.items.some((line, index) => repriced.has(line.key)
+          && (line.priceTypeGuid || prev.priceTypeGuid) === prev.priceTypeGuid
+          && items[index].priceTypeGuid === replacement?.guid && !hasManualPrice(items[index]))) {
+          return {...prev, items, priceTypeGuid: replacement.guid, priceTypeName: replacement.name};
+        }
         return changed ? { ...prev, items } : prev;
       });
     } catch {
@@ -2841,8 +2879,9 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     // Web has no virtualized viewport. On mobile expensive historical and
     // large documents wait for the visible rows, unless copying needs prices.
     const quickOpen = !normalizedOrder.isPostedIn1c && nextDraft.items.length <= 9;
-    if (!reuseLines && (!mobileWorkspace || (orderEditorOpenRef.current && (options?.refreshCommercialData || quickOpen)))
-      && (normalizedOrder.origin !== 'device' || getServerStatus().isReachable)) {
+    const readOnOpen = (!mobileWorkspace || (orderEditorOpenRef.current && quickOpen))
+      && (normalizedOrder.origin !== 'device' || getServerStatus().isReachable);
+    if (!reuseLines && (options?.refreshCommercialData || readOnOpen)) {
       void enrichItemsMetadata(nextDraft, {
         ...options,
         receiptPriceAt: normalizedOrder.readOnly ? normalizedOrder.date1c ?? undefined : undefined,
