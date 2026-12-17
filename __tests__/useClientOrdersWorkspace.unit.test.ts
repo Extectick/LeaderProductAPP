@@ -2201,6 +2201,7 @@ describe('useClientOrdersWorkspace', () => {
     const harness = await ordersListWorkspace(1, 'editor');
     try {
       jest.mocked(copyClientOrder).mockRejectedValueOnce({status:400});
+      jest.mocked(getClientOrder).mockResolvedValue(source);
       jest.mocked(getClientOrderDefaults).mockResolvedValue({readState:freshRead,
         agreement:{guid:same?'agreement':'other', name:'А', priceType:{guid:'current',name:'Новый'}}});
       const batch = jest.mocked(getClientOrderProductsBatch).mockClear().mockRejectedValueOnce({status:403})
@@ -2216,6 +2217,63 @@ describe('useClientOrdersWorkspace', () => {
         expect(harness.current.draft.items[0].basePrice).toBeNull();
         expect(harness.current.error).toContain('Проверьте соглашение');
       }
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it.each([0, null, undefined])('warns when an offline copy has no positive price (%s)', async basePrice => {
+    const source = localEntry('source-missing-price');
+    memoryDraftStore([source]);
+    setServerUnavailable('test');
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      jest.mocked(getClientOrderProductsBatch).mockResolvedValue(basePrice === undefined
+        ? [] : [{guid: 'product-guid', basePrice}] as any);
+      await act(async () => { await harness.current.copyOrderFromList(source.order, {shouldOpen: () => true}); });
+      expect(harness.current.draft.items[0].basePrice).toBeNull();
+      expect(harness.current.error).toContain('Не удалось получить цены');
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it.each(['list', 'editor'] as const)('uses the manual price returned by the server for a copy from %s', async mode => {
+    memoryDraftStore();
+    const product = {guid: 'product-guid', name: 'Товар'};
+    const source = queuedOrder(0, {status: 'DRAFT', syncState: 'DRAFT',
+      items: [{lineGuid: 'source', product, quantity: 2, basePrice: 0.01}]});
+    const copy = {...source, guid: 'copied-manual-price', items: [
+      {...source.items[0], lineGuid: 'copy', manualPrice: null, isManualPrice: true},
+    ]};
+    jest.mocked(getClientOrder).mockResolvedValue(source as any);
+    jest.mocked(copyClientOrder).mockResolvedValue(copy as any);
+    const harness = await ordersListWorkspace(1, mode === 'list' ? 'orders' : 'editor');
+    try {
+      jest.mocked(getClientOrderProductsBatch).mockResolvedValue([{...product, basePrice: 125}] as any);
+      if (mode === 'list') {
+        await act(async () => { await harness.current.copyOrderFromList(source as any, {shouldOpen: () => true}); });
+      } else {
+        await act(async () => { await harness.current.selectOrder(source.guid); });
+        await act(async () => { await harness.current.copyOrder(); });
+      }
+      expect(copyClientOrder).toHaveBeenCalledWith(source.guid, source.revision, 1);
+      expect(harness.current.draft.items[0]).toMatchObject({manualPrice: '0.01', basePrice: 0.01});
+      expect(harness.current.error).toBeNull();
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
+  it('reloads the manual-price flag before falling back to a local copy after a rejected server copy', async () => {
+    memoryDraftStore();
+    const product = {guid: 'product-guid', name: 'Товар'};
+    const source = queuedOrder(0, {status: 'DRAFT', syncState: 'DRAFT',
+      items: [{lineGuid: 'source', product, quantity: 2, basePrice: 0.01}]});
+    jest.mocked(copyClientOrder).mockRejectedValueOnce({status: 422});
+    jest.mocked(getClientOrder).mockResolvedValue({...source, items: [
+      {...source.items[0], manualPrice: null, isManualPrice: true},
+    ]} as any);
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      jest.mocked(getClientOrderProductsBatch).mockResolvedValue([{...product, basePrice: 125}] as any);
+      await act(async () => { await harness.current.copyOrderFromList(source as any, {shouldOpen: () => true}); });
+      expect(getClientOrder).toHaveBeenCalledWith(source.guid, {expectedUserId: 1, requireFresh: true});
+      expect(harness.current.draft.items[0]).toMatchObject({manualPrice: '0.01', basePrice: 0.01});
     } finally { await act(async () => harness.renderer.unmount()); }
   });
 

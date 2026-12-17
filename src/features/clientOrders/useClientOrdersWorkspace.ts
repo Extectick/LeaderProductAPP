@@ -2554,7 +2554,25 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     sourceDraft: DraftOrder,
     options?: { refreshCommercialData?: boolean; receiptPriceAt?: string; visible?: boolean }
   ) => {
-    if (!sourceDraft.counterpartyGuid || !sourceDraft.items.some(item => item.productGuid && !item.isCancelled)) return;
+    const hasPositivePrice = (price: number | null | undefined): price is number =>
+      price != null && Number.isFinite(price) && price > 0;
+    const activeLines = sourceDraft.items.filter(item => item.productGuid && !item.isCancelled);
+    const unpricedLines = options?.refreshCommercialData
+      ? activeLines.filter(item => !hasManualPrice(item) && !hasPositivePrice(item.basePrice))
+      : [];
+    if (!activeLines.length) return;
+    const missingPriceWarning = 'Не удалось получить цены для части товаров. Проверьте соглашение и доступный вид цены.';
+    const warnMissingPrices = () => {
+      if (selectedGuidRef.current === (sourceDraft.guid || null)) {
+        setError(current => current && current !== missingPriceWarning
+          ? `${current} ${missingPriceWarning}`
+          : missingPriceWarning);
+      }
+    };
+    if (!sourceDraft.counterpartyGuid) {
+      if (unpricedLines.length) warnMissingPrices();
+      return;
+    }
     const read = productReadOptions();
     const {signal} = read;
     const request = Symbol();
@@ -2587,7 +2605,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
             const retry = lines.filter(line => (line.priceTypeGuid || sourceDraft.priceTypeGuid) !== type.guid);
             const results = await readOrderLineProducts(sourceDraft, retry, {...read, priceType: type, onlineOnly: true});
             for (const [key, product] of results) {
-              if (!product?.basePrice || product.basePrice <= 0 || (product.priceType?.guid && product.priceType.guid !== type.guid)) continue;
+              if (!product || !hasPositivePrice(product.basePrice) || (product.priceType?.guid && product.priceType.guid !== type.guid)) continue;
               byLine.set(key, product);
               repriced.add(key);
             }
@@ -2595,10 +2613,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           }
         }
         if (signal.aborted || activeOfflineUserRef.current !== offlineUserId) return;
-        if (lines.some(line => !repriced.has(line.key)) && selectedGuidRef.current === targetGuid) {
-          setError('Не удалось получить цены для части товаров. Проверьте соглашение и доступный вид цены.');
-        }
       }
+      if (unpricedLines.some(line => !hasPositivePrice(byLine.get(line.key)?.basePrice))) warnMissingPrices();
       // A line opened during a batch can supersede that line only. A failed
       // lookup must not discard useful results from the rest of the document.
       for (const key of byLine.keys()) {
@@ -2627,8 +2643,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           const next = {
             ...item,
             packageGuid: normalizePackageGuid(item.packageGuid, packages),
-            basePrice: refreshCommercialData && !isManualPrice
-              ? product.basePrice ?? null
+            basePrice: refreshCommercialData && !isManualPrice && hasPositivePrice(product.basePrice)
+              ? product.basePrice
               : item.basePrice,
             // Себестоимость и цена продажи — разные величины. Всегда берем
             // актуальную себестоимость товара; сохраненное значение оставляем
@@ -6587,8 +6603,17 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
           const status = (error as { status?: number })?.status;
           // A validation rejection cannot have created a server copy. A lost
           // POST reply is ambiguous and must not create a second draft.
-          if (!isCurrent() || !sourceDraft.items.length || (status !== 400 && status !== 422)) throw error;
-          copied = await createDeviceCopy(sourceDraft, sourceSelections);
+          if (!isCurrent() || (status !== 400 && status !== 422)) throw error;
+          const currentSource = await getClientOrder(targetGuid, { expectedUserId, requireFresh: true }).catch(() => null);
+          if (!isCurrent()) return null;
+          const currentDraft = currentSource?.guid === targetGuid ? orderToDraft(currentSource) : null;
+          if (currentSource && currentDraft?.items.length) {
+            copied = await createDeviceCopy(currentDraft, selectionsFromOrder(currentSource));
+          } else if (sourceDraft.items.length) {
+            copied = await createDeviceCopy(sourceDraft, sourceSelections);
+          } else {
+            throw error;
+          }
         }
       }
       if (!isCurrent()) return null;
@@ -6622,8 +6647,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         setLoadingDefaults(false);
         setDefaultsReadState(null);
         setDefaultsRefreshStatus('idle');
-        applyOrderDetail(copied, { refreshCommercialData: true });
         setError(addressWarning);
+        applyOrderDetail(copied, { refreshCommercialData: true });
       } else if (isCurrent() && addressWarning) setOrdersError(addressWarning);
       return copied;
     } catch (error) {

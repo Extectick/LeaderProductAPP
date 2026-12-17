@@ -10,6 +10,14 @@ import {
 } from '@/utils/tokenService';
 import { setServerReachable, setServerUnavailable } from '@/src/shared/network/serverStatus';
 
+jest.mock('@/utils/appVersion', () => ({
+  getAppVersionInfo: () => ({
+    nativeVersion: '0.1.51',
+    otaSequence: 3,
+    fullVersionLabel: '0.1.51.3',
+  }),
+}));
+
 jest.mock('@/utils/config', () => ({
   API_BASE_URL: 'http://api.test',
 }));
@@ -44,6 +52,18 @@ describe('httpRequest', () => {
   afterEach(() => {
     global.fetch = originalFetch;
     jest.useRealTimers();
+  });
+
+  it('identifies the native and OTA versions on customer order requests', async () => {
+    global.fetch = jest.fn().mockImplementation(async () => new Response(null, { status: 204 }));
+    await httpRequest('/api/client-orders/orders?limit=10');
+    expect(global.fetch).toHaveBeenCalledWith('http://api.test/api/client-orders/orders?limit=10', expect.objectContaining({
+      headers: expect.objectContaining({ 'X-App-Version': '0.1.51', 'X-OTA-Version': '0.1.51.3' }),
+    }));
+    await httpRequest('/api/profile');
+    expect(global.fetch).toHaveBeenLastCalledWith('http://api.test/api/profile', expect.objectContaining({
+      headers: expect.not.objectContaining({ 'X-App-Version': '0.1.51' }),
+    }));
   });
 
   it('keeps background diagnostic failures out of authentication and connectivity state and respects server backoff', async () => {

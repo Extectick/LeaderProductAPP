@@ -14,6 +14,7 @@ import { isHtmlErrorBody, SERVER_CONNECTION_UNAVAILABLE_MESSAGE } from '@/src/sh
 import { setServerReachable, setServerUnavailable } from '@/src/shared/network/serverStatus';
 import { addMonitoringBreadcrumb } from '@/src/shared/monitoring';
 import { withDeadline } from '@/src/shared/network/withDeadline';
+import { getAppVersionInfo } from '@/utils/appVersion';
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
@@ -119,6 +120,13 @@ export async function httpRequest<Req = undefined, Res = any>(
   const { method = 'GET', body, headers = {}, skipAuth = false, timeoutMs, signal } = options;
   const effectiveTimeoutMs = timeoutMs === undefined ? DEFAULT_REQUEST_TIMEOUT_MS : timeoutMs;
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
+  const requestHeaders = { ...headers };
+  if (/^\/api\/client-orders(?:[/?]|$)/.test(path)) {
+    const version = getAppVersionInfo();
+    if (version.nativeVersion !== 'unknown') requestHeaders['X-App-Version'] = version.nativeVersion;
+    if (version.otaSequence) requestHeaders['X-OTA-Version'] = version.fullVersionLabel;
+    else if (version.updateId) requestHeaders['X-OTA-Version'] = version.updateId;
+  }
 
   let attemptId = 0;
   const markReachable = () => {
@@ -145,7 +153,7 @@ export async function httpRequest<Req = undefined, Res = any>(
       if (!matches) throw new Error('ACCOUNT_CHANGED');
     }
     attemptId = ++requestSequence;
-    const h = buildHeaders(headers, tk, isForm);
+    const h = buildHeaders(requestHeaders, tk, isForm);
     let reqBody: BodyInit | undefined;
     if (!isGetLike) {
       if (isForm || isBlob(body) || typeof body === 'string') {

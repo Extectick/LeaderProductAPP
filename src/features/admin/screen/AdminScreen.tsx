@@ -25,5 +25,5 @@ function AdminContent({alertsAllowed}:{alertsAllowed:boolean}){
   const lastService=useOptionalLastServiceRoute();
   const exit=useCallback(()=>{lastService?.clearLastServiceRoute();router.replace('/services');},[lastService,router]);
   if(model.loading||model.error)return <View style={{flex:1,justifyContent:'center',padding:24,gap:16,backgroundColor:t.background}}>{model.error?<><Text style={{color:t.danger}}>{model.error}</Text><DesignButton label="Повторить загрузку" onPress={()=>void model.reload()}/><DesignButton label="Вернуться к сервисам" secondary onPress={exit}/></>:<ActivityIndicator color={t.accent}/>}</View>;
-  return <AdminDirectory onExit={exit} onOpenAlerts={alertsAllowed?()=>router.push('/admin/alerts'):undefined} onProfile={()=>router.push('/profile')} administratorName={[auth?.profile?.firstName,auth?.profile?.lastName].filter(Boolean).join(' ')||'Администратор'}/>;
+  return <AdminDirectory onExit={exit} onOpenAlerts={alertsAllowed?()=>router.push('/admin/alerts'):undefined} onOpenOrderExchange={()=>router.push('/admin/order-exchange')} onProfile={()=>router.push('/profile')} administratorName={[auth?.profile?.firstName,auth?.profile?.lastName].filter(Boolean).join(' ')||'Администратор'}/>;
 }

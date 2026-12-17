@@ -973,7 +973,9 @@ export function orderToDraft(order: ClientOrder): DraftOrder {
         images: item.product.images ?? [],
         quantity: asString(item.quantity),
         packageGuid: selectedPackage?.guid ?? null,
-        manualPrice: asString(item.manualPrice),
+        manualPrice: asString(item.manualPrice ?? (item.isManualPrice
+          ? (item.basePrice != null && item.basePrice > 0 ? item.basePrice : item.price)
+          : null)),
         discountPercent: asString(item.discountPercent),
         comment: item.comment ?? '',
         basePrice: item.basePrice ?? null,
