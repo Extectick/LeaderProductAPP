@@ -1480,6 +1480,7 @@ describe('useClientOrdersWorkspace', () => {
     const outbox = jest.requireMock('../src/features/clientOrders/offline/orderOutbox');
     outbox.isAsyncOrderOutboxEnabled.mockReturnValue(true);
     const entry: any = localEntry('unchanged-amendment', String(status));
+    entry.order.localDraft.items[0].stock = { available: 0 };
     entry.order.submissionErrorDetails = { backendErrorCode: 'ORDER_CONTENT_CONFLICT' };
     entry.order.submittedVersion = { orderGuid: 'server-order', number1c: 'НОУТ-TEST', clientRevision: Number(acceptedRevision),
       status: 'CONFIRMED', syncState: 'SYNCED', isPostedIn1c: true, revision: 3, itemsCount: 1, totalAmount: 200 };
@@ -2431,6 +2432,27 @@ describe('useClientOrdersWorkspace', () => {
     expect(records.get('second').status).toBe('READY_TO_SEND');
     expect(records.size).toBe(2);
     await act(async () => harness.renderer.unmount());
+  });
+
+  it('sends a queued edit of a posted version and retains the stock check for a new order', async () => {
+    const amendment: any = localEntry('posted-stock-edit', 'READY_TO_SEND');
+    const fresh = localEntry('new-stock-order', 'READY_TO_SEND');
+    for (const entry of [amendment, fresh]) {
+      entry.order.localDraft.items[0].stock = { available: 0 };
+    }
+    amendment.order.submittedVersion = { orderGuid: 'server-order', number1c: 'НОУТ-TEST',
+      clientRevision: 0, revision: 3, status: 'SHIPPING_IN_PROGRESS', syncState: 'SYNCED',
+      isPostedIn1c: true, totalAmount: 200, itemsCount: 1, updatedAt: '' };
+    const records = memoryDraftStore([amendment, fresh]);
+    jest.mocked(putClientOrderByClientId).mockResolvedValue(queuedOrder(1, { clientOrderId: amendment.clientOrderId }) as any);
+    const harness = await ordersListWorkspace();
+    try {
+      await act(async () => { await harness.current.syncDeviceDrafts({ force: true }); });
+      expect(putClientOrderByClientId).toHaveBeenCalledTimes(1);
+      expect(putClientOrderByClientId).toHaveBeenCalledWith(amendment.clientOrderId, expect.anything(),
+        expect.objectContaining({ intent: 'SUBMIT' }));
+      expect(records.get(fresh.id)?.status).toBe('NEEDS_EDIT');
+    } finally { await act(async () => harness.renderer.unmount()); }
   });
 
   it('makes a send interrupted by app restart retryable without changing its client identity', async () => {

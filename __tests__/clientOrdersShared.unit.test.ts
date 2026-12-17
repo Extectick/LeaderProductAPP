@@ -574,6 +574,30 @@ describe('clientOrdersShared validation and payload', () => {
     expect(applyOrderExportValidation(edited, validation, { message: 'Другая ошибка' }, true).canSubmit).toBe(false);
   });
 
+  it('uses the server stock check for an edit of a posted version saved on this device', () => {
+    const edited = draft({ guid: 'device-order-edit', revision: 3, items: [
+      item({ productName: 'Лосось', quantity: '10', stock: { available: 3.128 } }),
+      item({ key: 'potato', productGuid: 'potato', productName: 'Картофель', quantity: '4' }),
+    ] });
+    const submittedVersion = { orderGuid: 'server-order', revision: 2, clientRevision: 2,
+      status: 'SHIPPING_IN_PROGRESS', syncState: 'SYNCED', number1c: 'НОУТ-148656',
+      isPostedIn1c: true, totalAmount: 1200, itemsCount: 2, updatedAt: '' };
+    const order: ClientOrder = { guid: edited.guid!, revision: 3, origin: 'device',
+      source: 'DEVICE_LOCAL', status: 'DRAFT', syncState: 'DRAFT', submittedVersion, items: [], events: [] };
+    const validate = (next: DraftOrder, copy: ClientOrder) =>
+      validateDraft(next, { stockCheckedByServer: shouldRecheckAmendmentStock(next, copy) });
+
+    expect(validate(edited, order)).toMatchObject({ canSubmit: true, itemMessages: {}, itemWarnings: {} });
+    expect(validate(edited, { ...order, submittedVersion: null }).canSubmit).toBe(false);
+    expect(validate(edited, { ...order, submittedVersion: { ...submittedVersion, isPostedIn1c: false } }).canSubmit).toBe(false);
+    const scopedOrder = { ...order, submittedVersion: { ...submittedVersion, stockScope: {
+      organizationGuid: edited.organizationGuid, counterpartyGuid: edited.counterpartyGuid, warehouseGuid: edited.warehouseGuid,
+    } } };
+    expect(validate(edited, scopedOrder).canSubmit).toBe(true);
+    expect(validate({ ...edited, warehouseGuid: 'other-warehouse' }, scopedOrder).canSubmit).toBe(false);
+    expect(validate({ ...edited, deliveryDate: null }, scopedOrder).canSubmit).toBe(false);
+  });
+
   it('builds API payload with normalized quantity and manual price semantics', () => {
     const payload = buildPayload(draft({
       generalDiscountPercent: '5',

@@ -1103,6 +1103,14 @@ function needsAmendmentReview(order?: ClientOrder | null) {
     || ['ORDER_CONTENT_CONFLICT', 'ORDER_CHANGE_REVIEW_REQUIRED', 'LEGACY_DRAFT_CONFLICT'].includes(code);
 }
 
+function validateDeviceOrderForSubmission(order: ClientOrder) {
+  const draft = orderToDraft(order);
+  return validateDraft(draft, {
+    stockCheckedByServer: shouldRecheckAmendmentStock(draft, order),
+    recheckStock: order.draftReview?.code === 'STOCK_SHORTAGE',
+  });
+}
+
 function reviewLegacyDraft(clientOrderId: string, payload: ClientOrderSavePayload, clientRevision: number,
   offlineUserId: string, intent: 'SAVE' | 'SUBMIT') {
   const userId = Number(offlineUserId);
@@ -2044,7 +2052,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
   );
   const selectedOrderHas1cError = !!(selectedOrder?.last1cError || selectedOrder?.lastExportError);
   const recheckAmendmentStock = shouldRecheckAmendmentStock(draft, selectedOrder);
-  const reviewStock = needsAmendmentReview(selectedOrder) || selectedOrder?.draftReview?.code === 'STOCK_SHORTAGE';
+  const reviewStock = selectedOrder?.draftReview?.code === 'STOCK_SHORTAGE';
   const [calculations] = React.useState(createDraftCalculationCache);
   const baseValidation = React.useMemo(() => validateDraft(draft, reviewStock || recheckAmendmentStock
     ? {recheckStock: reviewStock, stockCheckedByServer: recheckAmendmentStock}
@@ -3173,7 +3181,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         }),
         offlineDraftStatus: intent === 'SUBMIT' ? 'READY_TO_SEND' : 'ON_DEVICE',
         localInputHash: orderBusinessInputHash(payload),
-        submittedVersion: submittedVersionOf(existing?.order) ?? submittedVersionOf(selectedOrder),
+        submittedVersion: submittedVersionOf(existing?.order) ?? (selectedOrder?.guid === orderDraft.guid
+          ? submittedVersionOf(selectedOrder) : null),
         draftReview: intent === 'SUBMIT' ? null : existing?.order.draftReview,
         submissionErrorDetails: intent === 'SUBMIT' ? null : existing?.order.submissionErrorDetails,
       } as ClientOrder,
@@ -3460,7 +3469,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         if (!getServerStatus().isReachable) break;
         if (!deviceDraftEntriesRef.current.some(item => isSameOrderOperation(item, entry)
           && isDeviceDraftReadyForSend(item, allowPriceReview))) continue;
-        const check = validateDraft(orderToDraft(entry.order));
+        const check = validateDeviceOrderForSubmission(entry.order);
         if (!check.canSubmit) {
           const message = check.blockingMessage || 'Проверьте заполнение заказа перед отправкой.';
           await replaceDeviceDraftEntries(deviceDraftEntriesRef.current.map(item => isSameOrderOperation(item, entry)
@@ -6414,8 +6423,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       if (deviceEntry) {
         const accepted = await reconcileDeviceDraft(deviceEntry);
         if (accepted) return accepted;
-        const check = validateDraft(orderToDraft(deviceEntry.order), { recheckStock: needsAmendmentReview(deviceEntry.order)
-          || deviceEntry.order.draftReview?.code === 'STOCK_SHORTAGE' });
+        const check = validateDeviceOrderForSubmission(deviceEntry.order);
         if (!check.canSubmit) {
           setOrdersError(check.blockingMessage || 'Проверьте заполнение заказа.');
           return null;

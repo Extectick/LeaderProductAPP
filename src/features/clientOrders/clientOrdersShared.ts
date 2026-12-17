@@ -1235,6 +1235,18 @@ function validateLines(items: DraftItem[], cache?: WeakMap<DraftItem, ReturnType
 }
 
 export function shouldRecheckAmendmentStock(draft: DraftOrder, order?: ClientOrder | null) {
+  if (order?.origin === 'device') {
+    const submitted = order.submittedVersion;
+    if (!submitted?.orderGuid || !submitted.number1c || submitted.isPostedIn1c !== true
+      || order.guid !== draft.guid || order.revision !== draft.revision
+      || order.readOnly || order.hasRealization || order.cancelRequestedAt
+      || submitted.status === 'CANCELLED') return false;
+    const scope = submitted.stockScope;
+    // Older device copies retain proof of posting but do not retain the original
+    // warehouse or quantities. The API checks both against the submitted order.
+    return !scope || (scope.warehouseGuid === draft.warehouseGuid
+      && scope.organizationGuid === draft.organizationGuid && scope.counterpartyGuid === draft.counterpartyGuid);
+  }
   return !!order && order.guid === draft.guid && order.revision === draft.revision
     && order.source === 'MANAGER_APP' && !!order.number1c && order.isPostedIn1c === true
     && !order.readOnly && !order.hasRealization && order.status !== 'CANCELLED' && !order.cancelRequestedAt

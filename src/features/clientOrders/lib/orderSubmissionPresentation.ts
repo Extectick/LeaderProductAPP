@@ -29,6 +29,9 @@ export function submittedVersionOf(order?: ClientOrder | null): SubmittedOrderVe
     : fingerprint && fingerprint.orderGuid === order.guid && fingerprint.clientRevision === order.clientRevision
       ? fingerprint.hash : undefined;
   return { ...(inputHash ? {businessInputHash: inputHash} : {}), orderGuid: order.guid, clientRevision: order.clientRevision ?? null, number1c: order.number1c ?? null,
+    ...(order.organization?.guid && order.counterparty?.guid && order.warehouse?.guid ? {
+      stockScope: { organizationGuid: order.organization.guid, counterpartyGuid: order.counterparty.guid, warehouseGuid: order.warehouse.guid },
+    } : {}),
     isPostedIn1c: !!order.isPostedIn1c, status: order.status, syncState: order.syncState, revision: order.revision,
     totalAmount: order.totalAmount == null ? null : Number(order.totalAmount), itemsCount: getClientOrderItemsCount(order), updatedAt: order.updatedAt ?? '' };
 }
@@ -41,7 +44,9 @@ export function preserveSubmittedVersion(local: ClientOrder, server?: ClientOrde
   if (!latest) return local;
   const sameRevision = previous?.orderGuid === latest.orderGuid && previous.clientRevision === latest.clientRevision;
   const hash = latest.businessInputHash || (sameRevision ? previous?.businessInputHash : undefined);
-  const version = hash && !latest.businessInputHash ? {...latest, businessInputHash: hash} : latest;
+  const stockScope = latest.stockScope ?? (sameRevision ? previous?.stockScope : undefined);
+  const version = hash !== latest.businessInputHash || stockScope !== latest.stockScope
+    ? { ...latest, businessInputHash: hash, stockScope } : latest;
   return { ...local, submittedVersion: version, ...(payload ? {localInputHash: orderBusinessInputHash(payload)} : {}) };
 }
 

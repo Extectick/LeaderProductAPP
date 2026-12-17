@@ -370,6 +370,7 @@ export type ClientOrderInvoice = {
 
 export type SubmittedOrderVersion = {
   businessInputHash?: string;
+  stockScope?: { organizationGuid: string; counterpartyGuid: string; warehouseGuid: string };
   orderGuid: string; clientRevision: number | null; number1c: string | null; isPostedIn1c: boolean;
   status: string; syncState: string; revision: number; totalAmount: number | null; itemsCount: number; updatedAt: string;
 };
