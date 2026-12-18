@@ -1,3 +1,4 @@
+import { useLineEditorDiagnostics, useOrderSaveDiagnostics } from './lib/orderEditorDiagnostics';
 import { useOrderListBackdrop } from './hooks/useOrderListBackdrop';
 import { countActiveOrderFilters, OrdersFiltersFullscreen } from './OrdersFiltersFullscreen';
 import { useOrderLoopStage } from './screen/orderLoopStage';
@@ -883,7 +884,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     selection.remove(confirmed.filter(guid => storedSelection.has(guid) && !selectedProducts.has(guid)));
   }, [selectedProducts, storedSelection, selection, workspace.draft, workspace.savedPickerDraft, workspace.selectedOrder]);
   const editorKeyboardPadding = Math.min(460, Math.max(320, Math.round(height * 0.42)));
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const nextProgress = section === 'items' ? 1 : 0;
     if (editorPagerTargetRef.current !== nextProgress) {
       editorPagerTargetRef.current = nextProgress;
@@ -1741,18 +1742,31 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     pickerSkipNextResetLoadRef.current = false;
     setPickerKind(null);
     setLinePriceTarget(null);
+    setAddressEditor(null);
     setPickerLoading(false);
   }, [suppressPickerAutoFocus]);
+  const closeTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useLayoutEffect(() => () => {
+    if (closeTimer.current != null) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  }, [pickerKind, sidePicker]);
   const requestClosePicker = React.useCallback(() => {
     if (sidePicker && !reducedMotion) {
+      const closing = pickerKindRef.current;
+      const finish = () => {
+        if (closing && pickerKindRef.current === closing && closeTimer.current != null) {
+          clearTimeout(closeTimer.current);
+          closeTimer.current = null;
+          closePicker();
+        }
+      };
+      if (closeTimer.current != null) return;
       suppressPickerAutoFocus();
+      closeTimer.current = setTimeout(finish, 260);
       Animated.timing(paneProgress, { toValue: 0, duration: 200, useNativeDriver: true })
-        .start(({ finished }) => {
-          if (finished && pickerKindRef.current === pickerKind) closePicker();
-        });
+        .start(({ finished }) => { if (finished) finish(); });
     } else closePicker();
-    return undefined;
-  }, [closePicker, pickerKind, sidePicker, reducedMotion, suppressPickerAutoFocus, paneProgress]);
+  }, [sidePicker, reducedMotion, suppressPickerAutoFocus, paneProgress, closePicker]);
   const newOrder = useNewOrderPicker(
     guidedOrder && mode === 'editor' && section === 'header' && !routeLeaving,
     workspace.draft.organizationGuid, pickerKind, openPicker, workspace.draft.counterpartyGuid,
@@ -1829,6 +1843,14 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     orderSharing.open();
   });
   const closeTopOverlay = React.useCallback(() => {
+    if (discardConfirmResolveRef.current) {
+      closeDiscardConfirm('cancel');
+      return true;
+    }
+    if (confirmDialog) {
+      setConfirmDialog(null);
+      return true;
+    }
     if (draftHistoryOpen) {
       setDraftHistoryOpen(false);
       return true;
@@ -1846,10 +1868,8 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       setProductGallery(null);
       return true;
     }
-    if (cancelOpeningOrder()) {
-      return true;
-    }
-    if (editingItemKey) {
+    if (pendingProductItem || editingItemKey) {
+      setPendingProductItem(null);
       setEditingItemKey(null);
       return true;
     }
@@ -1857,6 +1877,20 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       setReferenceOpen(false);
       return true;
     }
+    if (inspectorOpen) {
+      setInspectorOpen(false);
+      return true;
+    }
+    if (actionsMenuOpen || statusMenuOpen) {
+      setActionsMenuOpen(false);
+      setStatusMenuOpen(false);
+      return true;
+    }
+    if (pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope) {
+      setAddressEditor(null);
+      return true;
+    }
+    if (cancelOpeningOrder()) return true;
     if (pickerKind) {
       requestClosePicker();
       return true;
@@ -1870,7 +1904,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       return true;
     }
     return false;
-  }, [cancelOpeningOrder, closeDocumentToOrders, draftHistoryOpen, editingItemKey, filtersOpen, invoicePickerOpen, mode, orderSharing.close, orderSharing.dialogOpen, pickerKind, productGallery, referenceOpen, requestClosePicker]);
+  }, [actionsMenuOpen, statusMenuOpen, inspectorOpen, closeDiscardConfirm, confirmDialog, addressEditor?.scope, addressScope, pendingProductItem, setPendingProductItem, cancelOpeningOrder, closeDocumentToOrders, draftHistoryOpen, editingItemKey, filtersOpen, invoicePickerOpen, mode, orderSharing.close, orderSharing.dialogOpen, pickerKind, productGallery, referenceOpen, requestClosePicker]);
 
   React.useEffect(() => {
     if (!registerBackOverlayHandler) return undefined;
@@ -2340,6 +2374,8 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       onConfirm: () => workspace.submitOrder(),
     });
   });
+  useOrderSaveDiagnostics(!!workspace.saving, mode !== 'editor' ? undefined
+    : workspace.mutationLocked ? 'mutation_in_progress' : workspace.readOnly ? 'order_read_only' : undefined);
   const saveDraftFromMenu = React.useCallback(() => {
     setActionsMenuOpen(false);
     if (workspace.validation.warningMessage) {
@@ -2583,30 +2619,21 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
 
     editorPagerTargetRef.current = nextTarget;
     setBothPagesMounted(true);
+    setSection(nextSection);
     if (editorPagerRef.current && !reducedMotion) {
-      // Keep the native page animation isolated from the expensive document
-      // render. React state is committed by onPageSelected after the motion.
       editorPagerRef.current.setPage(nextTarget);
     } else {
       editorPagerRef.current?.setPageWithoutAnimation(nextTarget);
       editorPagerPosition.setValue(nextTarget);
       editorPagerOffset.setValue(0);
-      setSection(nextSection);
     }
   }, [editorPagerOffset, editorPagerPosition, reducedMotion]);
   const handleEditorPageSelected = React.useCallback((event: PagerViewOnPageSelectedEvent) => {
     const nextTarget: 0 | 1 = event.nativeEvent.position >= 1 ? 1 : 0;
-    const sectionChanged = editorPagerTargetRef.current !== nextTarget;
-    editorPagerTargetRef.current = nextTarget;
+    // Native callbacks can arrive after the user has requested another page.
+    if (nextTarget !== editorPagerTargetRef.current) return;
     editorPagerPosition.setValue(nextTarget);
     editorPagerOffset.setValue(0);
-    const nextSection: EditorSection = nextTarget === 1 ? 'items' : 'header';
-    setSection((current) => current === nextSection ? current : nextSection);
-    if (sectionChanged) {
-      Keyboard.dismiss();
-      editorFocusedTargetRef.current = null;
-      setEditorKeyboardVisible(false);
-    }
   }, [editorPagerOffset, editorPagerPosition]);
   const dismissWorkspaceError = React.useCallback(() => workspace.setError(null), [workspace.setError]);
   const documentHeaderSlot = React.useMemo(() => {
@@ -2911,7 +2938,12 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       gap: 0,
     },
   ], [editorItemsBottomPadding, editorTopPadding, ui.pageX]);
-  const editorPagerScrollEnabled = !pickerKind
+  const editorPagerScrollEnabled = screenFocused && mode === 'editor'
+    && !actionsMenuOpen
+    && !statusMenuOpen
+    && !discardConfirm.open
+    && !deleteDocumentOverlayVisible
+    && !pickerKind
     && !editingItemKey
     && !pendingProductItem
     && !productGallery
@@ -3037,6 +3069,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
         <View
           key="header"
           collapsable={false}
+          pointerEvents={section === 'header' ? 'auto' : 'none'}
           accessibilityElementsHidden={section !== 'header'}
           importantForAccessibility={section === 'header' ? 'auto' : 'no-hide-descendants'}
           style={styles.editorPagerPage}
@@ -3046,6 +3079,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
         <View
           key="items"
           collapsable={false}
+          pointerEvents={section === 'items' ? 'auto' : 'none'}
           accessibilityElementsHidden={section !== 'items'}
           importantForAccessibility={section === 'items' ? 'auto' : 'no-hide-descendants'}
           style={styles.editorPagerPage}
@@ -4753,7 +4787,7 @@ function DocumentBottomBar({
   );
 }
 
-const ItemsSection = React.memo(function ItemsSection({
+export const ItemsSection = React.memo(function ItemsSection({
   listRef,
   ListComponent,
   listScrollProps,
@@ -4830,6 +4864,9 @@ const ItemsSection = React.memo(function ItemsSection({
   }), [width, maxWidth, alignSelf, inset]);
   const renderItem = React.useCallback(({ item, index }: { item: any; index: number }) => (
     <LineItemCard
+      manualSnapshot={item.manualPrice}
+      baseSnapshot={item.basePrice}
+      quantitySnapshot={item.quantity}
       item={item}
       index={index}
       frameStyle={rowFrame}
@@ -5038,6 +5075,9 @@ function equalStringLists(left: string[], right: string[]) {
 
 function areLineItemCardPropsEqual(previous: any, next: any) {
   return previous.item === next.item
+    && previous.manualSnapshot === next.manualSnapshot
+    && previous.baseSnapshot === next.baseSnapshot
+    && previous.quantitySnapshot === next.quantitySnapshot
     && previous.index === next.index
     && previous.frameStyle === next.frameStyle
     && previous.generalDiscountPercent === next.generalDiscountPercent
@@ -5069,7 +5109,10 @@ const LineItemCard = React.memo(function LineItemCard({
   onRemoveItem,
   onOpenImages,
 }: {
-  item: any;
+  manualSnapshot: DraftItem['manualPrice'];
+  baseSnapshot: DraftItem['basePrice'];
+  quantitySnapshot: DraftItem['quantity'];
+  item: DraftItem & { readOnlyLineAmount?: number };
   index: number;
   frameStyle: ViewStyle;
   generalDiscountPercent: any;
@@ -5086,10 +5129,13 @@ const LineItemCard = React.memo(function LineItemCard({
 }) {
   const colors = useAppSurfaceTheme();
   const effectivePrice = getEffectiveBasePrice(item);
-  const priceUnknown = effectivePrice == null || (pricePending && effectivePrice <= 0 && !hasManualPrice(item));
+  const manualPrice = hasManualPrice(item);
   const displayedPrice = getDisplayedUnitPriceValue(item);
-  const lineTotalAmount = documentReadOnly&&typeof item.readOnlyLineAmount==='number'&&Number.isFinite(item.readOnlyLineAmount)?item.readOnlyLineAmount:computeLineTotal(item, generalDiscountPercent);
-  const hasDocumentAmount = documentReadOnly && Number.isFinite(item.readOnlyLineAmount);
+  const priceUnknown = effectivePrice == null || (pricePending && effectivePrice <= 0 && !manualPrice);
+  const hasDocumentAmount = documentReadOnly && typeof item.readOnlyLineAmount === 'number' && Number.isFinite(item.readOnlyLineAmount);
+  const lineTotalAmount = hasDocumentAmount
+    ? item.readOnlyLineAmount!
+    : computeLineTotal(item, generalDiscountPercent);
   const lineTotal = priceUnknown && !hasDocumentAmount ? '—' : formatMoney(lineTotalAmount, currency);
   const lineProfitAvailable = !priceUnknown && canComputeLineProfit(item);
   const lineProfitAmount = lineProfitAvailable
@@ -5109,7 +5155,6 @@ const LineItemCard = React.memo(function LineItemCard({
   const cancelled = isCancelledDraftItem(item);
   const cancelReason = getDraftItemCancelReason(item);
   const issueText = cancelled ? `Отменено${cancelReason ? `: ${cancelReason}` : ''}` : ([...visibleLineMessages, ...visibleLineWarnings][0] || '');
-  const manualPrice = hasManualPrice(item);
   const readOnly = documentReadOnly || mutationLocked || cancelled;
   const stockAvailable = stockAvailableValue(item.stock);
   const stockValue = stockAvailable === null
@@ -5130,6 +5175,7 @@ const LineItemCard = React.memo(function LineItemCard({
   const figuresInset = typeof frameStyle.paddingHorizontal === 'number' ? frameStyle.paddingHorizontal : 0;
   return (
     <Pressable accessibilityRole="button" onPress={handlePress}
+      accessibilityHint={priceUnknown && !pricePending && !readOnly ? 'Указать цену' : undefined}
       style={({ pressed }) => ({ backgroundColor: pressed ? colors.soft : hasIssue ? withColorOpacity(colors.danger, 0.07) : 'transparent' })}>
       <View style={frameStyle}>
         <View style={[styles.productPreviewCard, issueText && styles.productPreviewCardWithIssue, { borderBottomColor: colors.line }]}>
@@ -5184,7 +5230,7 @@ const LineItemCard = React.memo(function LineItemCard({
                   {manualPrice ? <MaterialCommunityIcons name="pencil-outline" size={12} color={hasIssue ? colors.danger : colors.muted} /> : null}
                   {priceUnknown && pricePending ? <SellingPriceSkeleton /> : (
                     <Text style={[styles.productPreviewPrice, mainText]} numberOfLines={1}>
-                      {priceUnknown ? '—' : `${displayedPrice} ${(currency || DEFAULT_ORDER_CURRENCY).toUpperCase() === 'RUB' ? '₽' : currency || DEFAULT_ORDER_CURRENCY}`}
+                      {priceUnknown ? (readOnly ? '—' : 'Указать цену') : `${displayedPrice} ${(currency || DEFAULT_ORDER_CURRENCY).toUpperCase() === 'RUB' ? '₽' : currency || DEFAULT_ORDER_CURRENCY}`}
                     </Text>
                   )}
                 </View>
@@ -5370,6 +5416,10 @@ export function ProductLineEditorSheet({
       hideSubscription.remove();
     };
   }, [visible]);
+  const lineLock = workspace.mutationLocked ? 'mutation_in_progress'
+    : workspace.readOnly ? 'order_read_only'
+    : displayedItem && isCancelledDraftItem(displayedItem) ? 'line_cancelled' : undefined;
+  const recordChange = useLineEditorDiagnostics(visible && !!displayedItem, lineLock);
   if (!displayedItem) return null;
 
   const localManualPrice = priceFocused
@@ -5525,7 +5575,10 @@ export function ProductLineEditorSheet({
                       accessibilityLabel={`Упаковка: ${option.label}`}
                       accessibilityState={{ selected, disabled: readOnly }}
                       disabled={readOnly}
-                      onPress={() => workspace.setItemPackage(displayedItem.key, option.guid)}
+                      onPress={() => {
+                        recordChange('package');
+                        workspace.setItemPackage(displayedItem.key, option.guid);
+                      }}
                       style={({ pressed }) => [
                         styles.productEditorPackageButton,
                         selected && selectedFill,
@@ -5570,6 +5623,7 @@ export function ProductLineEditorSheet({
                 editable={!readOnly}
                 onChangeText={(value: string) => {
                   const nextValue = normalizePriceInput(value, priceInputValue);
+                  recordChange(nextValue === '' ? 'manual_price_empty' : 'manual_price');
                   setPriceInputValue(nextValue);
                   const manualPrice = nextValue === '' ? '0' : displayedUnitPriceToBasePriceInput(nextValue, displayedItem);
                   schedulePriceCommit(displayedItem.key, {
@@ -5595,6 +5649,7 @@ export function ProductLineEditorSheet({
                   priceInputRef.current?.blur?.();
                   setPriceFocused(false);
                   setPriceInputValue('');
+                  recordChange('reset_price');
                   workspace.resetItemPriceType(displayedItem.key);
                 }}
                 hitSlop={6}
@@ -5623,7 +5678,10 @@ export function ProductLineEditorSheet({
         <View style={styles.productEditorAdaptiveField}>
           <Text style={[styles.productEditorLabel, labelColor]}>Количество</Text>
           <View style={[styles.productEditorQtyStepper, panelFill, !qtyValid && invalidSurface]}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Уменьшить количество" disabled={readOnly} onPress={() => updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, -1))} style={({ pressed }) => [styles.productEditorQtyButton, pressed && !readOnly && styles.flatPressed]}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Уменьшить количество" disabled={readOnly} onPress={() => {
+                recordChange('quantity');
+                updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, -1));
+              }} style={({ pressed }) => [styles.productEditorQtyButton, pressed && !readOnly && styles.flatPressed]}>
               <MaterialCommunityIcons name="minus" size={20} color={controlColor} />
             </Pressable>
             <SheetTextInput
@@ -5632,10 +5690,16 @@ export function ProductLineEditorSheet({
               keyboardType="decimal-pad"
               selectTextOnFocus
               editable={!readOnly}
-              onChangeText={(value: string) => updateQuantityLocally(normalizeQuantityInput(displayedItemWithLocalEdits, value))}
+              onChangeText={(value: string) => {
+                recordChange('quantity');
+                updateQuantityLocally(normalizeQuantityInput(displayedItemWithLocalEdits, value));
+              }}
               style={[styles.productEditorQtyInput, textColor]}
             />
-            <Pressable accessibilityRole="button" accessibilityLabel="Увеличить количество" disabled={readOnly} onPress={() => updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, 1))} style={({ pressed }) => [styles.productEditorQtyButton, pressed && !readOnly && styles.flatPressed]}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Увеличить количество" disabled={readOnly} onPress={() => {
+                recordChange('quantity');
+                updateQuantityLocally(quantityStep(displayedItemWithLocalEdits, 1));
+              }} style={({ pressed }) => [styles.productEditorQtyButton, pressed && !readOnly && styles.flatPressed]}>
               <MaterialCommunityIcons name="plus" size={21} color={controlColor} />
             </Pressable>
           </View>

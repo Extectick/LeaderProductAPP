@@ -2194,6 +2194,51 @@ describe('useClientOrdersWorkspace', () => {
     } finally { await act(async () => harness.renderer.unmount()); }
   });
 
+  it('keeps a manual price without a base price through copy, refresh, save and reopen', async () => {
+    const source = localEntry('manual-price-source');
+    const line = source.order.localDraft.items[0];
+    Object.assign(line, {basePrice: null, manualPrice: '750', quantity: '3'});
+    source.payload = buildLocalDraftPayload(source.order.localDraft);
+    const records = memoryDraftStore([source]);
+    setServerUnavailable('test');
+    const harness = await ordersListWorkspace(1, 'editor');
+    try {
+      jest.mocked(getClientOrderProductsBatch).mockResolvedValue([
+        {guid: line.productGuid, basePrice: 125, receiptPrice: 100},
+      ] as any);
+      const checkLine = () => {
+        expect(harness.current.draft.items[0]).toMatchObject({
+          basePrice: null, manualPrice: '750', quantity: '3',
+        });
+        expect(harness.current.localTotal).toBe(2250);
+        expect(harness.current.mutationLocked).toBe(false);
+      };
+      await act(async () => { await harness.current.selectOrder(source.order.guid); });
+      checkLine();
+      await act(async () => { await harness.current.copyOrder({shouldOpen: () => true}); });
+      checkLine();
+      expect(harness.current.draft.items[0].receiptPrice).toBe(100);
+      const copyGuid = harness.current.draft.guid!;
+      const batch = jest.mocked(getClientOrderProductsBatch).mockClear();
+      await act(async () => {
+        harness.current.patchDraft({warehouseGuid: 'another-warehouse', comment: 'Сохранённая копия'});
+      });
+      await act(async () => { await jest.advanceTimersByTimeAsync(180); });
+      expect(batch).toHaveBeenCalledWith(expect.objectContaining({warehouseGuid: 'another-warehouse'}), expect.anything());
+      checkLine();
+      await act(async () => {
+        expect(await harness.current.saveDraft({reason: 'manual', localOnly: true})).not.toBeNull();
+      });
+      checkLine();
+      expect(records.get(harness.current.draft.clientOrderId).payload.items[0]).toMatchObject({
+        manualPrice: 750, quantity: 3,
+      });
+      await act(async () => { await harness.current.selectOrder(source.order.guid); });
+      await act(async () => { await harness.current.selectOrder(copyGuid); });
+      checkLine();
+    } finally { await act(async () => harness.renderer.unmount()); }
+  });
+
   it.each([true, false])('rechecks denied copy prices only for the original agreement (same=%s)', async same => {
     memoryDraftStore();
     const source = queuedOrder(0, {status:'DRAFT', syncState:'DRAFT', agreement:{guid:'agreement', name:'А'},

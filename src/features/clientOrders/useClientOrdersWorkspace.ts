@@ -2564,9 +2564,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     const missingPriceWarning = 'Не удалось получить цены для части товаров. Проверьте соглашение и доступный вид цены.';
     const warnMissingPrices = () => {
       if (selectedGuidRef.current === (sourceDraft.guid || null)) {
-        setError(current => current && current !== missingPriceWarning
-          ? `${current} ${missingPriceWarning}`
-          : missingPriceWarning);
+        setError(current => current?.includes(missingPriceWarning) ? current
+          : current ? `${current} ${missingPriceWarning}` : missingPriceWarning);
       }
     };
     if (!sourceDraft.counterpartyGuid) {
@@ -2622,7 +2621,8 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
       }
       const originalLines = new Map(sourceDraft.items.map(line => [line.key, line]));
       if (![...byLine.values()].some(Boolean)) return;
-      if (options?.refreshCommercialData) setDirty(true);
+      if (options?.refreshCommercialData && activeLines.some(line =>
+        !hasManualPrice(line) && byLine.get(line.key))) setDirty(true);
       setDraft((prev) => {
         if (signal.aborted || buildPricingContextSignature(prev) !== signature) return prev;
         if (targetGuid && prev.guid !== targetGuid) return prev;
@@ -5996,7 +5996,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
 
   const refreshItemsPricing = React.useCallback(async (
     items: DraftItem[],
-    options?: { priceType?: ClientOrderPriceTypeOption | null; forceAutomaticPrice?: boolean }
+    options?: { priceType?: ClientOrderPriceTypeOption | null }
   ) => {
     if (!draft.counterpartyGuid || !items.length) return;
     const request = Symbol();
@@ -6023,42 +6023,48 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     if (!requested.size || activeOfflineUserRef.current !== offlineUserId) return;
     setDraft((prev) => {
       if (read.signal.aborted || prev.guid !== source.guid || buildPricingContextSignature(prev) !== signature) return prev;
-      return normalizeDraftOrder({
-        ...prev,
-        items: prev.items.map((item) => {
-          if (!matchesRequest(item)) return item;
-          const product = byLine.get(item.key);
-          if (!product) return product === null && !hasManualPrice(item) ? {...item, basePrice: null} : item;
-          const targetPriceTypeGuid = hasPriceTypeOverride ? options?.priceType?.guid : item.priceTypeGuid ?? source.priceTypeGuid;
-          const targetPriceTypeName = hasPriceTypeOverride ? options?.priceType?.name : item.priceTypeName ?? source.priceTypeName;
-          const isManualPrice = options?.forceAutomaticPrice ? false : hasManualPrice(item);
-          const packages = mergeDraftPackagesForProduct(product, item.packages, item.baseUnit);
-          const hasProductPackages = Array.isArray(product.packages);
-          return {
-            ...item,
-            packageGuid: normalizePackageGuid(item.packageGuid, packages),
-            basePrice: isManualPrice ? item.basePrice : product.basePrice ?? null,
-            receiptPrice: product.receiptPrice ?? item.receiptPrice ?? null,
-            currency: DEFAULT_ORDER_CURRENCY,
-            priceTypeGuid: isManualPrice
-              ? item.priceTypeGuid ?? null
-              : targetPriceTypeGuid ?? product.priceType?.guid ?? null,
-            priceTypeName: isManualPrice
-              ? item.priceTypeName ?? null
-              : targetPriceTypeName ?? product.priceType?.name ?? null,
-            baseUnit: product.baseUnit ?? item.baseUnit ?? null,
-            productWeight: product.weight ?? item.productWeight ?? null,
-            weightUnit: product.weightUnit ?? item.weightUnit ?? null,
-            stock: product.stock ?? null,
-            packages: hasProductPackages ? packages : item.packages,
-            packagesLoaded: hasProductPackages ? true : item.packagesLoaded,
-            imageThumbUrl: product.imageThumbUrl ?? item.imageThumbUrl ?? null,
-            imagePreviewUrl: product.imagePreviewUrl ?? item.imagePreviewUrl ?? null,
-            imageHash: product.imageHash ?? item.imageHash ?? null,
-            images: product.images ?? item.images ?? [],
-          };
-        }),
-      }, prev);
+      let changed = false;
+      const nextItems = prev.items.map((item) => {
+        if (!matchesRequest(item)) return item;
+        const product = byLine.get(item.key);
+        if (!product) {
+          if (product !== null || hasManualPrice(item) || item.basePrice === null) return item;
+          changed = true;
+          return {...item, basePrice: null};
+        }
+        const targetPriceTypeGuid = hasPriceTypeOverride ? options?.priceType?.guid : item.priceTypeGuid ?? source.priceTypeGuid;
+        const targetPriceTypeName = hasPriceTypeOverride ? options?.priceType?.name : item.priceTypeName ?? source.priceTypeName;
+        const isManualPrice = hasManualPrice(item);
+        const packages = mergeDraftPackagesForProduct(product, item.packages, item.baseUnit);
+        const hasProductPackages = Array.isArray(product.packages);
+        const next = {
+          ...item,
+          packageGuid: normalizePackageGuid(item.packageGuid, packages),
+          basePrice: isManualPrice ? item.basePrice : product.basePrice ?? null,
+          receiptPrice: product.receiptPrice ?? item.receiptPrice ?? null,
+          currency: DEFAULT_ORDER_CURRENCY,
+          priceTypeGuid: isManualPrice
+            ? item.priceTypeGuid ?? null
+            : targetPriceTypeGuid ?? product.priceType?.guid ?? null,
+          priceTypeName: isManualPrice
+            ? item.priceTypeName ?? null
+            : targetPriceTypeName ?? product.priceType?.name ?? null,
+          baseUnit: product.baseUnit ?? item.baseUnit ?? null,
+          productWeight: product.weight ?? item.productWeight ?? null,
+          weightUnit: product.weightUnit ?? item.weightUnit ?? null,
+          stock: product.stock ?? null,
+          packages: hasProductPackages ? packages : item.packages,
+          packagesLoaded: hasProductPackages ? true : item.packagesLoaded,
+          imageThumbUrl: product.imageThumbUrl ?? item.imageThumbUrl ?? null,
+          imagePreviewUrl: product.imagePreviewUrl ?? item.imagePreviewUrl ?? null,
+          imageHash: product.imageHash ?? item.imageHash ?? null,
+          images: product.images ?? item.images ?? [],
+        };
+        if (equal(item, next)) return item;
+        changed = true;
+        return next;
+      });
+      return changed ? normalizeDraftOrder({...prev, items: nextItems}, prev) : prev;
     });
   }, [draft.counterpartyGuid, offlineUserId, productReadOptions]);
 
@@ -6322,7 +6328,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
         basePrice: null,
       })),
     }));
-    void refreshItemsPricing(refreshTargets, { priceType, forceAutomaticPrice: true });
+    void refreshItemsPricing(refreshTargets, { priceType });
   }, [defaultHeaderPriceType, draft.agreementGuid, draft.counterpartyGuid, draft.items, draft.organizationGuid, draft.warehouseGuid, patchDraft, refreshItemsPricing]);
 
   const refreshAll = React.useCallback(async () => {
