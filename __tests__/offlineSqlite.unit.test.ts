@@ -87,6 +87,37 @@ it('refreshes the persisted mirror but rejects a late stale state', async () => 
   await outbox.refreshOrderMirrors('90', [{ ...state, revision: 1, syncState: 'QUEUED', number1c: null }]);
   expect((await outbox.readOrderMirrors('90'))[0]).toMatchObject({ revision: 6, totalAmount: 1500, syncState: 'SYNCED', number1c: 'ИПУТ-011129' });
 });
+it('only parses mirrors matching an owned polling state', async () => {
+  const { outbox, state } = await redundantSaveFixture();
+  const { ORDER_API_SCOPE } = require('../src/features/clientOrders/offline/orderOutboxScope');
+  const identities = [
+    { guid: state.guid },
+    { appGuid: state.guid },
+    { clientOrderId: state.clientOrderId },
+    { clientOrderId: `legacy-server:${state.guid}` },
+    { guid: 'unrelated' },
+  ];
+  const documents = identities.map(identity => JSON.stringify({ revision: 5, items: [], ...identity }));
+  for (const [index, document] of documents.entries()) {
+    await db.runAsync(`INSERT INTO offline_order_mirrors
+      (api_scope,user_id,client_order_id,client_revision,order_json,updated_at) VALUES (?,?,?,?,?,?)`,
+    ORDER_API_SCOPE, '90', String(index), 1, document, state.updatedAt);
+  }
+  const parse = jest.spyOn(JSON, 'parse');
+  try {
+    await outbox.refreshOrderMirrors('90', [
+      { ...state, guid: 'unrelated', clientOrderId: null, createdByUser: { id: 91 }, revision: 7 },
+      { ...state, revision: 6 },
+    ]);
+    expect(parse).not.toHaveBeenCalledWith(documents[4]);
+  } finally {
+    parse.mockRestore();
+  }
+  const rows = await db.getAllAsync<{ order_json: string }>(
+    'SELECT order_json FROM offline_order_mirrors ORDER BY client_order_id');
+  expect(rows.map(row => JSON.parse(row.order_json).revision)).toEqual([6, 6, 6, 6, 5]);
+});
+
 it('does not retire a local edit using proof older than the persisted server mirror', async () => {
   const { outbox, local, state } = await redundantSaveFixture();
   await outbox.retireRedundantDeviceDraft('90', local, state);

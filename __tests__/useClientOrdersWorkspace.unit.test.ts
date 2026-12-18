@@ -4054,6 +4054,47 @@ describe('useClientOrdersWorkspace', () => {
     await act(async () => h.renderer.unmount());
   });
 
+  it('applies delivery and explicit any-payment edits while the first defaults request is loading', async () => {
+    const h = await editableWorkspace();
+    let resolveDefaults!: (defaults: Awaited<ReturnType<typeof getClientOrderDefaults>>) => void;
+    jest.mocked(getClientOrderDefaults).mockImplementationOnce(() => new Promise(resolve => {
+      resolveDefaults = resolve;
+    }));
+    let changeCustomer!: Promise<unknown>;
+    await act(async () => {
+      changeCustomer = h.current.setCounterparty({guid: 'new', name: 'Контрагент'});
+    });
+    expect(h.current.loadingDefaults).toBe(true);
+    expect(h.current.documentHeaderLoadingState.paymentForm).toBe(true);
+    const items = h.current.draft.items;
+
+    await act(async () => {
+      h.current.patchDraft({paymentForm: 'Наличная'});
+      h.current.patchDraft({deliveryMethod: 'Самовывоз'});
+      h.current.patchDraft({comment: 'Ручной комментарий'});
+    });
+    expect(h.current.loadingDefaults).toBe(true);
+    expect(h.current.draft).toMatchObject({paymentForm: 'Наличная', deliveryMethod: 'Самовывоз'});
+    await act(async () => { h.current.patchDraft({paymentForm: null}); });
+    expect(h.current.documentHeaderLoadingState.paymentForm).toBe(false);
+
+    await act(async () => {
+      resolveDefaults({
+        paymentForm: 'Наличная', deliveryMethod: 'ДоКлиента',
+        deliveryAddress: {guid: 'default-address'}, warehouse: {guid: 'auto-w', name: 'Склад'},
+        readState: freshRead,
+      } as Awaited<ReturnType<typeof getClientOrderDefaults>>);
+      await changeCustomer;
+    });
+    expect(h.current.loadingDefaults).toBe(false);
+    expect(h.current.draft).toMatchObject({
+      paymentForm: null, deliveryMethod: 'Самовывоз', deliveryAddressGuid: '',
+      warehouseGuid: 'auto-w', comment: 'Ручной комментарий',
+    });
+    expect(h.current.draft.items).toBe(items);
+    await act(async () => h.renderer.unmount());
+  });
+
   it('keeps manual pickup when a delivery address arrives late', async () => {
     const h = await editableWorkspace();
     jest.mocked(getClientOrderDefaults).mockResolvedValueOnce({ pending: true, readState: pendingRead } as any)

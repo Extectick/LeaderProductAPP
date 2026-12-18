@@ -1,3 +1,4 @@
+import { useEditorPerformance } from './lib/editorPerformance';
 import { useLineEditorDiagnostics, useOrderSaveDiagnostics } from './lib/orderEditorDiagnostics';
 import { useOrderListBackdrop } from './hooks/useOrderListBackdrop';
 import { countActiveOrderFilters, OrdersFiltersFullscreen } from './OrdersFiltersFullscreen';
@@ -2742,7 +2743,11 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     workspace.draft.priceTypeName,
     workspace.draft.warehouseGuid,
   ]);
+  const measureChoice = useEditorPerformance(workspace.offlineUserId, screenFocused && mode === 'editor' && section === 'header',
+    !!workspace.syncingOfflineData, !!workspace.loadingDefaults, !!workspace.saving, !!workspace.mutationLocked,
+    !!workspace.readOnly, workspace.draft.deliveryMethod, workspace.draft.paymentForm);
   const headerWorkspace = React.useMemo(() => ({
+    measureChoice,
     draft: headerDraft,
     selections: workspace.selections,
     selectedOrder: workspace.selectedOrder,
@@ -2755,7 +2760,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     isHeaderPriceTypeCustom: workspace.isHeaderPriceTypeCustom,
     patchDraft: workspace.patchDraft,
   }), [
-    headerDraft,
+    headerDraft, measureChoice,
     workspace.documentHeaderLoadingState,
     workspace.isHeaderPriceTypeCustom,
     workspace.hasDebt,
@@ -3843,11 +3848,14 @@ const HeaderSection = React.memo(function HeaderSection({
   // Keep the gutter inside each row so its press surface reaches both edges.
   const fieldStyle = React.useMemo(() => [styles.flatField, { paddingHorizontal: horizontalInset }], [horizontalInset]);
   const { workspace, wide } = fields;
+  const { patchDraft } = workspace;
+  const readOnly = !!workspace.readOnly || !!workspace.mutationLocked;
+  const commentInput = React.useMemo(() => (
+    <HeaderCommentField fieldStyle={fieldStyle} comment={comment || ''} patchDraft={patchDraft}
+      readOnly={readOnly} pickerVisible={pickerVisible} onCommentFocus={onCommentFocus} />
+  ), [fieldStyle, comment, patchDraft, readOnly, pickerVisible, onCommentFocus]);
   return <View style={[styles.cardStack, !wide && { marginHorizontal: -horizontalInset }]}>
-    <HeaderCommentSlot.Provider value={
-      <HeaderCommentField fieldStyle={fieldStyle} comment={comment || ''} patchDraft={workspace.patchDraft}
-        readOnly={!!workspace.readOnly || !!workspace.mutationLocked} pickerVisible={pickerVisible} onCommentFocus={onCommentFocus} />
-    }>
+    <HeaderCommentSlot.Provider value={commentInput}>
       <HeaderFields {...fields} fieldStyle={fieldStyle} />
     </HeaderCommentSlot.Provider>
   </View>;
@@ -3896,6 +3904,15 @@ const HeaderFields = React.memo(function HeaderFields({
   const showCounterpartyDebt = workspace.hasDebt
     && !workspace.selectedOrder?.isPostedIn1c;
   const deliveryAddressComment = workspace.selections.deliveryAddress?.deliveryComment || workspace.selections.deliveryAddress?.comment || '';
+  const { patchDraft, measureChoice } = workspace;
+  const changePaymentForm = React.useCallback((value: string | null) => {
+    measureChoice?.('payment');
+    patchDraft({ paymentForm: value });
+  }, [patchDraft, measureChoice]);
+  const changeDeliveryMethod = React.useCallback((value: string | null) => {
+    measureChoice?.('delivery');
+    patchDraft({ deliveryMethod: value });
+  }, [patchDraft, measureChoice]);
   const checking = workspace.loadingDefaults || Object.values(workspace.documentHeaderLoadingState).some(Boolean);
   const logistics = <>
       <FlatDocumentField fieldStyle={fieldStyle} label="Склад" value={workspace.selections.warehouse?.name || 'Выбрать'} icon="warehouse" selected={activePicker === 'warehouse'} onPress={() => openPicker('warehouse')} disabled={readOnly || missingOrderContext} invalid={showDependentRequiredErrors && !hasWarehouseValue} loading={workspace.documentHeaderLoadingState.warehouse} onDetails={() => openDetails('warehouse', workspace.draft.warehouseGuid || workspace.selections.warehouse?.guid)} />
@@ -3932,26 +3949,26 @@ const HeaderFields = React.memo(function HeaderFields({
           requestBusy={invoiceRequesting}
           requestPending={invoiceRequestPending}
         /> : null}
-        <FlatSegmentedField
+        <MemoFlatSegmentedField
           fieldStyle={fieldStyle}
           label="Форма оплаты"
           value={workspace.draft.paymentForm}
           choices={PAYMENT_FORM_CHOICES}
           icon="cash-multiple"
-          disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
+          disabled={readOnly || missingOrderContext}
           loading={workspace.documentHeaderLoadingState.paymentForm}
-          onChange={(value) => workspace.patchDraft({ paymentForm: value })}
+          onChange={changePaymentForm}
         />
-        <FlatSegmentedField
+        <MemoFlatSegmentedField
           fieldStyle={fieldStyle}
           label="Способ доставки"
           invalid={showRequiredErrors && !workspace.draft.deliveryMethod?.trim()}
           value={workspace.draft.deliveryMethod}
           choices={DELIVERY_METHOD_CHOICES}
           icon="truck-delivery-outline"
-          disabled={readOnly || missingOrderContext || workspace.loadingDefaults}
+          disabled={readOnly || missingOrderContext}
           loading={workspace.documentHeaderLoadingState.deliveryMethod}
-          onChange={(value) => workspace.patchDraft({ deliveryMethod: value })}
+          onChange={changeDeliveryMethod}
         />
         {logistics}
         <FlatDateField
@@ -4321,6 +4338,8 @@ function FlatSegmentedField({
     </View>
   );
 }
+
+const MemoFlatSegmentedField = React.memo(FlatSegmentedField);
 
 function DocumentActionsMenu({
   styles,

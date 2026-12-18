@@ -284,18 +284,32 @@ export async function cacheRealizedOrderDetail(userId: string, order: ClientOrde
 
 /** Persist status advancement, so cold starts cannot resurrect an old QUEUED ACK. */
 export async function refreshOrderMirrors(userId: string, states: ClientOrderState[]) {
-  if (!states.length) return;
+  const ownedStates = states.filter(state => state.createdByUser?.id === Number(userId));
+  if (!ownedStates.length) return;
+  const guids = JSON.stringify(ownedStates.map(state => state.guid));
+  const clientIds = JSON.stringify(ownedStates.flatMap(state => [
+    `legacy-server:${state.guid}`, ...(state.clientOrderId ? [state.clientOrderId] : []),
+  ]));
   const db = await database();
   await withSQLiteWriteTransaction(db, async tx => {
-    const mirrors = await tx.getAllAsync<any>('SELECT client_order_id,order_json FROM offline_order_mirrors WHERE user_id=? AND api_scope=?', userId, ORDER_API_SCOPE);
+    // Keep unrelated order details off the JS bridge during status polling.
+    const mirrors = await tx.getAllAsync<{ client_order_id: string; order_json: string }>(
+      `SELECT client_order_id,order_json FROM offline_order_mirrors
+      WHERE user_id=? AND api_scope=? AND (
+        json_extract(order_json,'$.guid') IN (SELECT value FROM json_each(?))
+        OR json_extract(order_json,'$.appGuid') IN (SELECT value FROM json_each(?))
+        OR json_extract(order_json,'$.clientOrderId') IN (SELECT value FROM json_each(?))
+      )`, userId, ORDER_API_SCOPE, guids, guids, clientIds);
     for (const row of mirrors) {
       const previous: ClientOrder = JSON.parse(row.order_json);
-      const state = states.find(item => item.createdByUser?.id === Number(userId) && matchesOrderState(previous, item));
+      const state = ownedStates.find(item => matchesOrderState(previous, item));
       if (!state) continue;
       const next = mirrorFromState(previous, state);
-      if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+      if (next === previous) continue;
+      const orderJson = JSON.stringify(next);
+      if (JSON.stringify(previous) === orderJson) continue;
       await tx.runAsync('UPDATE offline_order_mirrors SET order_json=?,client_revision=?,updated_at=? WHERE user_id=? AND api_scope=? AND client_order_id=?',
-        JSON.stringify(next), state.clientRevision ?? 0, new Date().toISOString(), userId, ORDER_API_SCOPE, row.client_order_id);
+        orderJson, state.clientRevision ?? 0, new Date().toISOString(), userId, ORDER_API_SCOPE, row.client_order_id);
     }
   });
 }
