@@ -1,18 +1,21 @@
-import { useHeaderContentTopInset } from '@/components/Navigation/useHeaderContentTopInset';
+import { AppWorkspaceHeader } from '@/components/ui/AppWorkspaceHeader';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import { UserAvatar } from '@/components/Profile/UserAvatar';
 import { Colors, type ThemeKey } from '@/constants/Colors';
 import { AuthContext } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { httpRequest } from '@/src/shared/api/httpClient';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { uuid } from 'expo';
 import { useCallback, useContext, useRef, useState } from 'react';
 import {
-  AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
+  KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
 import { Draggable, DropColumn } from './KanbanDrag';
+import { connectKanban } from './kanbanSocket';
 
 type Column = { key: string; title: string };
 type Person = { id: number; name: string; avatarUrl: string | null; assignable: boolean };
@@ -32,50 +35,87 @@ function KanbanBoard({ userId }: { userId: number }) {
   const { theme } = useTheme();
   const colors = Colors[theme as ThemeKey] ?? Colors.light;
   const { width } = useWindowDimensions();
-  const inset = useHeaderContentTopInset();
+  const { top, bottom } = useSafeAreaInsets();
+  const router = useRouter();
+  const lastService = useOptionalLastServiceRoute();
   const [boardWidth, setBoardWidth] = useState(width);
   const wide = boardWidth >= 900;
   const [board, setBoard] = useState<Board | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const active = useRef(false);
+  const dragging = useRef(false);
+  const dirty = useRef(false);
   const pending = useRef(false);
   const readRef = useRef<AbortController | null>(null);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const load = useCallback(async (reportFailure = false) => {
-    if (pending.current || readRef.current) return;
+  const deny = useCallback(() => {
+    readRef.current?.abort();
+    readRef.current = null;
+    dirty.current = false;
+    if (retry.current) clearTimeout(retry.current);
+    retry.current = null;
+    setBoard(null);
+    setDraft(null);
+    setLoadError('Доступ к канбану выдаёт администратор.');
+  }, []);
+
+  const load = useCallback(async function refresh() {
+    if (!active.current) return;
+    dirty.current = true;
+    if (pending.current || dragging.current || readRef.current) return;
+    dirty.current = false;
+    if (retry.current) clearTimeout(retry.current);
+    retry.current = null;
     const controller = new AbortController();
     readRef.current = controller;
     try {
       const response = await httpRequest<undefined, Board>('/api/kanban', { expectedUserId: userId, signal: controller.signal });
       if (controller.signal.aborted) return;
-      if (response.ok && response.data) {
+      if ([401, 403, 404].includes(response.status)) {
+        deny();
+      } else if (response.ok && response.data) {
+        if (dragging.current) {
+          dirty.current = true;
+          return;
+        }
         setBoard(response.data);
-        if (reportFailure) setError('');
-      } else if ([401, 403, 404].includes(response.status)) {
-        setBoard(null);
-        setDraft(null);
-        setError('Доступ к канбану выдаёт администратор.');
-      } else if (reportFailure) {
-        setError('Не удалось загрузить доску.');
+        setLoadError('');
+      } else {
+        setLoadError('Не удалось загрузить доску. Ожидаем подключения.');
+        retry.current = setTimeout(() => void refresh(), 5_000);
       }
     } finally {
-      if (readRef.current === controller) readRef.current = null;
+      if (readRef.current === controller) {
+        readRef.current = null;
+        if (dirty.current && !dragging.current) void refresh();
+      }
     }
-  }, [userId]);
+  }, [deny, userId]);
 
   useFocusEffect(useCallback(() => {
-    void load(true);
-    const refresh = setInterval(() => {
-      if (AppState.currentState === 'active') void load();
-    }, 15_000);
+    active.current = true;
+    void load();
+    const connection = connectKanban(userId, () => void load(), deny);
     return () => {
-      clearInterval(refresh);
+      active.current = false;
+      dragging.current = false;
+      connection.disconnect();
       readRef.current?.abort();
       readRef.current = null;
+      dirty.current = false;
+      if (retry.current) clearTimeout(retry.current);
+      retry.current = null;
     };
-  }, [load]));
+  }, [deny, load, userId]));
+
+  function onDragChange(value: boolean) {
+    dragging.current = value;
+    if (!value && dirty.current) void load();
+  }
 
   async function save(input: Partial<Fields> & { requestId?: string }, previous?: Task, closeEditor = false) {
     if (pending.current) return;
@@ -84,7 +124,6 @@ function KanbanBoard({ userId }: { userId: number }) {
     readRef.current = null;
     setBusy(true);
     setError('');
-    setSaved(false);
     try {
       const response = await httpRequest<Partial<Fields> & { revision?: number; requestId?: string }, Task>(
         previous ? `/api/kanban/tasks/${previous.id}` : '/api/kanban/tasks',
@@ -97,12 +136,10 @@ function KanbanBoard({ userId }: { userId: number }) {
           tasks: previous ? current.tasks.map((item) => item.id === task.id ? task : item) : [task, ...current.tasks],
         }));
         if (closeEditor) setDraft(null);
-        setSaved(true);
       } else {
         setError(response.message || 'Не удалось сохранить задачу.');
         if ([401, 403, 404].includes(response.status)) {
-          setBoard(null);
-          setDraft(null);
+          deny();
         }
         if (response.status === 409 && closeEditor) setDraft(null);
       }
@@ -123,30 +160,25 @@ function KanbanBoard({ userId }: { userId: number }) {
   }
 
   return (
-    <View style={[styles.page, { backgroundColor: colors.background, paddingTop: inset }]}>
+    <View style={[styles.page, { backgroundColor: colors.background, paddingTop: top, paddingBottom: bottom }]}>
+      <View style={[styles.header, { borderBottomColor: colors.inputBorder }]}>
+        <AppWorkspaceHeader colors={{ panel: colors.cardBackground, text: colors.text, muted: colors.secondaryText }} contentSurface="plain"
+          leading={<Action label="К сервисам" icon="arrow-back" iconOnly colors={colors} onPress={() => {
+            lastService?.clearLastServiceRoute();
+            router.replace('/services');
+          }} />}>
+          <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.text }]}>Канбан</Text>
+        </AppWorkspaceHeader>
+      </View>
       {!board ? (
         <View style={styles.center}>
-          {error ? (
-            <>
-              <Text accessibilityRole="alert" style={{ color: colors.text }}>{error}</Text>
-              <Action label="Обновить" colors={colors} onPress={() => void load(true)} />
-            </>
-          ) : <ActivityIndicator color={colors.tint} accessibilityLabel="Загружаем канбан" />}
+          {loadError ? <Text accessibilityRole="alert" style={{ color: colors.text }}>{loadError}</Text>
+            : <ActivityIndicator color={colors.tint} accessibilityLabel="Загружаем канбан" />}
         </View>
       ) : (
         <>
-          <View style={styles.toolbar}>
-            <Action label="Обновить" icon="refresh" colors={colors} disabled={busy} onPress={() => { setSaved(false); void load(true); }} />
-            <Action label="Новая задача" icon="add" primary colors={colors} disabled={busy} onPress={() => {
-              setError('');
-              setSaved(false);
-              setDraft({ title: '', description: '', columnKey: board.columns[0].key, assigneeId: null, requestId: uuid.v4() });
-            }} />
-          </View>
-          {!draft && (error || saved) ? (
-            <Text accessibilityLiveRegion="polite" style={[styles.feedback, { color: error ? colors.error : colors.secondaryText }]}>
-              {error || 'Изменения сохранены'}
-            </Text>
+          {!draft && error ? (
+            <Text accessibilityLiveRegion="polite" style={[styles.feedback, { color: colors.error }]}>{error}</Text>
           ) : null}
           <ScrollView horizontal onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns} showsHorizontalScrollIndicator>
             {board.columns.map((column, index) => {
@@ -164,15 +196,20 @@ function KanbanBoard({ userId }: { userId: number }) {
                     <View style={styles.columnHeader}>
                       <View style={[styles.dot, { backgroundColor: statusColor }]} />
                       <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>{column.title}</Text>
-                      <Text style={{ color: colors.secondaryText }}>{tasks.length}</Text>
+                      <Text style={[styles.count, { color: colors.secondaryText }]}>{tasks.length}</Text>
+                      {column.key === 'new' ? (
+                        <Action label="Новая задача" icon="add" compact colors={colors} disabled={busy} onPress={() => {
+                          setError('');
+                          setDraft({ title: '', description: '', columnKey: column.key, assigneeId: null, requestId: uuid.v4() });
+                        }} />
+                      ) : null}
                     </View>
                     <ScrollView nestedScrollEnabled contentContainerStyle={styles.cards}>
                       {tasks.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет задач</Text> : null}
                       {tasks.map((task) => (
-                        <Draggable key={task.id} id={task.id}>
+                        <Draggable key={task.id} id={task.id} onDragChange={onDragChange}>
                           <Pressable accessibilityRole="button" disabled={busy} onPress={() => {
                             setError('');
-                            setSaved(false);
                             setDraft({ title: task.title, description: task.description,
                               columnKey: task.columnKey, assigneeId: task.assigneeId, previous: task });
                           }} style={({ pressed }) => [
@@ -265,20 +302,20 @@ function Assignee({ person, colors }: { person?: Person; colors: Palette }) {
   );
 }
 
-function Action({ label, icon, colors, selected, primary, disabled, onPress }: {
+function Action({ label, icon, colors, selected, primary, disabled, compact, iconOnly, onPress }: {
   label: string; icon?: keyof typeof Ionicons.glyphMap; colors: Palette; selected?: boolean;
-  primary?: boolean; disabled?: boolean; onPress: () => void;
+  primary?: boolean; disabled?: boolean; compact?: boolean; iconOnly?: boolean; onPress: () => void;
 }) {
   const foreground = primary ? colors.buttonText : selected ? colors.tint : colors.text;
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.action, {
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
+      style={({ pressed }) => [styles.action, compact && styles.compactAction, iconOnly && styles.iconAction, {
         backgroundColor: primary ? colors.button : colors.cardBackground,
         borderColor: primary || selected ? colors.tint : colors.inputBorder,
         opacity: disabled ? 0.5 : pressed ? 0.75 : 1,
       }]}>
       {icon ? <Ionicons name={icon} size={17} color={foreground} /> : null}
-      <Text style={{ color: foreground, fontWeight: '600' }}>{label}</Text>
+      {iconOnly ? null : <Text style={{ color: foreground, fontWeight: '600', fontSize: compact ? 12 : 14 }}>{label}</Text>}
     </Pressable>
   );
 }
@@ -286,18 +323,22 @@ function Action({ label, icon, colors, selected, primary, disabled, onPress }: {
 const styles = StyleSheet.create({
   page: { flex: 1 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 12 },
-  toolbar: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, padding: 12 },
+  header: { borderBottomWidth: StyleSheet.hairlineWidth },
+  pageTitle: { fontSize: 20, fontWeight: '700' },
   feedback: { paddingHorizontal: 12, paddingBottom: 8 },
   board: { flex: 1 },
-  columns: { paddingHorizontal: 12, paddingBottom: 12, gap: 12 },
+  columns: { padding: 12, gap: 12 },
   column: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
-  columnHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
+  columnHeader: { flexDirection: 'row', alignItems: 'center', gap: 7, padding: 10, minHeight: 56 },
+  count: { marginRight: 'auto', fontVariant: ['tabular-nums'] },
   dot: { width: 8, height: 8, borderRadius: 4 },
   cards: { gap: 8, paddingHorizontal: 10, paddingBottom: 12 },
   task: { borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
   taskTitle: { fontSize: 15, fontWeight: '700' },
   assignee: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 24 },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1 },
+  compactAction: { minHeight: 34, paddingHorizontal: 7, gap: 4 },
+  iconAction: { width: 40, paddingHorizontal: 0, justifyContent: 'center', borderRadius: 20 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
   dialog: { width: '100%', maxWidth: 560, maxHeight: '95%', flexShrink: 1, borderRadius: 16, overflow: 'hidden' },
   dialogHeader: { padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },

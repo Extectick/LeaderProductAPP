@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export function Draggable({ children }: { id: number; children: ReactNode }) {
+export function Draggable({ children }: { id: number; children: ReactNode; onDragChange: (dragging: boolean) => void }) {
   return <>{children}</>;
 }
 
