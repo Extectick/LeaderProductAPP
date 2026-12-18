@@ -6,7 +6,7 @@ export const INSTALLED_SERVICE_ROUTES: Readonly<Record<string, string>> = {
   help: '/services/help', qrcodes: '/services/qrcodes', appeals: '/services/appeals',
   tracking: '/services/tracking', stock_balances: '/services/stock_balances',
   client_orders: '/services/client_orders', transport_tasks: '/services/transport_tasks',
-  tasks: '/tasks', admin: '/admin',
+  kanban: '/services/kanban', tasks: '/tasks', admin: '/admin',
 };
 
 export function supportsServiceRoute(service: Pick<ServiceAccessItem, 'key' | 'route'>) {
