@@ -44,7 +44,6 @@ export function projectTickets(tickets: Ticket[], actions: PendingAction[]): Tic
 export function allowedStatuses(ticket: Ticket, viewerId: number): Status[] {
   const owner = ticket.ownerId === viewerId;
   if (!owner && ticket.assigneeId !== null && ticket.assigneeId !== viewerId) return [];
-  if (ticket.status === 'CLOSED') return [ticket.assigneeId === null ? 'OPEN' : 'IN_PROGRESS'];
-  if (owner) return ['CLOSED'];
+  if (!owner && ticket.status === 'CLOSED') return [ticket.assigneeId === null ? 'OPEN' : 'IN_PROGRESS'];
   return columns.map(({ key }) => key).filter((key) => key !== ticket.status);
 }

@@ -273,7 +273,8 @@ function KanbanBoard({ userId }: { userId: number }) {
         setBoard(current => current && ({
           ...current,
           tickets: current.tickets.map(item => item.id === ticket.id ? {
-            ...item, status, updatedAt: version ?? item.updatedAt, assigneeName: status === 'OPEN' && item.ownerId !== viewerId ? null : item.assigneeName,
+            ...item, status, updatedAt: version ?? item.updatedAt,
+            ...(status === 'OPEN' ? { assigneeId: null, assigneeName: null } : {}),
           } : item),
         }));
       } else setError(response.status === 409
