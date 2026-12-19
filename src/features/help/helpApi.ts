@@ -91,8 +91,8 @@ async function refreshAuth(auth: HelpAuth): Promise<HelpAuth> {
   await assertAuth(auth);
   return { token, userId: auth.userId };
 }
-async function requestWithAuth<T>(path: string, method: HelpMethod, body: unknown, auth: HelpAuth, options?:{signal?:AbortSignal;timeoutMs?:number}): Promise<T> {
-  const send = (session: HelpAuth) => apiClient<unknown, T>(`/help${path}`, {
+async function requestWithAuth<T>(path: string, method: HelpMethod, body: unknown, auth: HelpAuth, options?:{signal?:AbortSignal;timeoutMs?:number}, service: 'help' | 'feedback' = 'help'): Promise<T> {
+  const send = (session: HelpAuth) => apiClient<unknown, T>(`/${service}${path}`, {
     method, body, timeoutMs: options?.timeoutMs??30000, signal:options?.signal, skipAuth: true, headers: { Authorization: `Bearer ${session.token}` },
   });
   options?.signal?.throwIfAborted();
@@ -101,11 +101,14 @@ async function requestWithAuth<T>(path: string, method: HelpMethod, body: unknow
   if (result.status === 401) result = await send(await refreshAuth(auth));
   await assertAuth(auth);
   options?.signal?.throwIfAborted();
-  if (!result.ok || result.data === undefined) throw new HelpApiError(result.message || 'Не удалось выполнить действие. Попробуйте ещё раз.', result.status, result.backendErrorCode);
-  return result.data;
+  if (!result.ok || (result.data === undefined && !(service === 'feedback' && result.status === 204))) throw new HelpApiError(result.message || 'Не удалось выполнить действие. Попробуйте ещё раз.', result.status, result.backendErrorCode);
+  return result.data as T;
 }
 export async function helpRequest<T>(path: string, method: HelpMethod = 'GET', body?: unknown, expectedUserId?: number): Promise<T> {
   return requestWithAuth<T>(path, method, body, await captureAuth(expectedUserId));
+}
+export async function feedbackRequest<T>(userId: number, path: string, method: HelpMethod = 'GET', body?: unknown): Promise<T> {
+  return requestWithAuth<T>(path, method, body, await captureAuth(userId), undefined, 'feedback');
 }
 export function createHelpApi(expectedUserId?: number) {
   const helpRequest = async <T,>(path: string, method: HelpMethod = 'GET', body?: unknown) =>
@@ -146,7 +149,7 @@ export function createHelpApi(expectedUserId?: number) {
 }
 export const helpApi = createHelpApi();
 
-export async function uploadHelpFiles(files: HelpFile[], expectedUserId?: number, onProgress?:(value:HelpTransferProgress)=>void): Promise<HelpAttachment[]> {
+export async function uploadHelpFiles(files: HelpFile[], expectedUserId?: number, onProgress?:(value:HelpTransferProgress)=>void, service: 'help' | 'feedback' = 'help'): Promise<HelpAttachment[]> {
   if (!files.length || files.length > 10) throw new Error('Можно прикрепить от 1 до 10 файлов.');
   const reportProgress=(value:HelpTransferProgress)=>{try{onProgress?.(value);}catch{/* A UI observer cannot fail a durable upload. */}};
   let auth = await captureAuth(expectedUserId);
@@ -172,7 +175,7 @@ export async function uploadHelpFiles(files: HelpFile[], expectedUserId?: number
         try{
           await fs.copyAsync({from:file.uri,to:uri});
           await assertAuth(auth);
-          const task=fs.createUploadTask(`${API_BASE_URL.replace(/\/$/,'')}/help/attachments`,uri,{
+          const task=fs.createUploadTask(`${API_BASE_URL.replace(/\/$/,'')}/${service}/attachments`,uri,{
             httpMethod:'POST',uploadType:fs.FileSystemUploadType.MULTIPART,fieldName:'files',mimeType:file.mimeType||'application/octet-stream',
             headers:{Authorization:`Bearer ${auth.token}`},parameters:{},
           },...(onProgress?[((value:{totalBytesSent:number;totalBytesExpectedToSend:number})=>reportProgress({transferred:value.totalBytesSent,total:value.totalBytesExpectedToSend>0?value.totalBytesExpectedToSend:null}))] as const:[]));
@@ -206,7 +209,7 @@ export async function uploadHelpFiles(files: HelpFile[], expectedUserId?: number
   let data:{attachments:HelpAttachment[]};
   if(onProgress&&typeof XMLHttpRequest!=='undefined'){
     const send=()=>new Promise<{status:number;body:any}>((resolve,reject)=>{
-      const xhr=new XMLHttpRequest();xhr.open('POST',`${API_BASE_URL.replace(/\/$/,'')}/help/attachments`);xhr.setRequestHeader('Authorization',`Bearer ${auth.token}`);xhr.timeout=30000;
+      const xhr=new XMLHttpRequest();xhr.open('POST',`${API_BASE_URL.replace(/\/$/,'')}/${service}/attachments`);xhr.setRequestHeader('Authorization',`Bearer ${auth.token}`);xhr.timeout=30000;
       xhr.upload.onprogress=event=>reportProgress({transferred:event.loaded,total:event.lengthComputable&&event.total>0?event.total:null});
       xhr.onload=()=>{try{resolve({status:xhr.status,body:JSON.parse(xhr.responseText)});}catch{reject(new HelpApiError('Некорректный ответ сервера при отправке',xhr.status));}};
       xhr.onerror=xhr.ontimeout=xhr.onabort=()=>reject(new HelpApiError('Не удалось загрузить вложение. Повторите отправку.',0,'HELP_UPLOAD_FAILED'));
@@ -217,21 +220,21 @@ export async function uploadHelpFiles(files: HelpFile[], expectedUserId?: number
     if(response.status<200||response.status>=300)throw new HelpApiError('Не удалось загрузить вложение',response.status);
     data=response.body.data??response.body;
     if(!Array.isArray(data.attachments)||data.attachments.length!==files.length)throw new HelpApiError('Сервер не подтвердил вложение',response.status);
-  }else data=await requestWithAuth<{attachments:HelpAttachment[]}>('/attachments','POST',form,auth);
+  }else data=await requestWithAuth<{attachments:HelpAttachment[]}>('/attachments','POST',form,auth,undefined,service);
   for(let index=0;index<data.attachments.length;index++)await rememberUploadedHelpAudio(auth.userId,data.attachments[index],files[index]).catch(()=>{});
   await assertAuth(auth);
   return data.attachments;
 }
 
 // Never send account tokens to an arbitrary URL supplied by message content.
-export function helpAttachmentUrl(attachment: HelpAttachment): string {
+export function helpAttachmentUrl(attachment: HelpAttachment, service: 'help' | 'feedback' = 'help'): string {
   const url = new URL(attachment.url, `${API_BASE_URL}/`);
   const base = new URL(API_BASE_URL);
-  if (url.origin !== base.origin || !url.pathname.startsWith(`${base.pathname.replace(/\/$/, '')}/help/attachments/`)) throw new Error('Недопустимый адрес вложения');
+  if (url.origin !== base.origin || !url.pathname.startsWith(`${base.pathname.replace(/\/$/, '')}/${service}/attachments/`)) throw new Error('Недопустимый адрес вложения');
   return url.toString();
 }
-export async function loadHelpMedia(attachment: HelpAttachment, expectedUserId?: number, options?:HelpMediaResolveOptions): Promise<HelpMediaSource> {
-  const uri = helpAttachmentUrl(attachment);
+export async function loadHelpMedia(attachment: HelpAttachment, expectedUserId?: number, options?:HelpMediaResolveOptions, service: 'help' | 'feedback' = 'help'): Promise<HelpMediaSource> {
+  const uri = helpAttachmentUrl(attachment, service);
   let auth = await captureAuth(expectedUserId);
   await assertAuth(auth);
   if(attachment.kind==='AUDIO'){
@@ -252,7 +255,7 @@ export async function loadHelpMedia(attachment: HelpAttachment, expectedUserId?:
     const blob=await readHelpAudioResponse(response,attachment,transfer);await assertAuth(auth);signal.throwIfAborted();
     rememberDownloadedHelpAudio(auth.userId,attachment,blob);return{uri:URL.createObjectURL(blob)};
   }
-  if (Platform.OS !== 'web') return { uri, headers: { Authorization: `Bearer ${auth.token}` }, cacheKey: `help:${auth.userId}:${attachment.id}:${API_BASE_URL}` };
+  if (Platform.OS !== 'web') return { uri, headers: { Authorization: `Bearer ${auth.token}` }, cacheKey: `${service}:${auth.userId}:${attachment.id}:${API_BASE_URL}` };
   let response = await fetch(uri, { headers: { Authorization: `Bearer ${auth.token}` } });
   if (response.status === 401) {
     auth = await refreshAuth(auth);

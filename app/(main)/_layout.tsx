@@ -1,3 +1,6 @@
+import { FeedbackSessionProvider } from '@/src/features/feedback/feedbackSession';
+import { readHelpActivity } from '@/src/features/help/helpActivity';
+import { emitFeedbackNotice, feedbackNotificationRoute, parseFeedbackNotice, subscribeFeedbackNotices } from '@/src/features/feedback/feedbackPush';
 // app/(main)/_layout.tsx
 import Navigation from '@/components/Navigation/Navigation';
 import { alertEmployeeId, adminAlertPushMatches } from '@/src/features/admin/adminAlertPush';
@@ -38,6 +41,8 @@ function AppealsNotificationsBridge() {
   const MUTE_TTL_MS = 15_000;
 
   const userId = auth?.profile?.id;
+  const feedbackAccount = useRef<number | null>(null);
+  feedbackAccount.current = auth?.isAuthenticated ? Number(userId) : null;
   const departmentIds = useMemo(() => {
     const ids = new Set<number>();
     (auth?.profile?.departmentRoles || []).forEach((dr) => {
@@ -67,6 +72,10 @@ function AppealsNotificationsBridge() {
       if (!alive || !adminAlertPushMatches(recipientUserId, activeEmployeeId)) return false;
       router.navigate('/admin/alerts');
       return true;
+    }, notice => {
+      if (!alive || notice.recipientUserId !== Number(auth.profile?.id)) return false;
+      router.push(feedbackNotificationRoute(notice.ticketId) as any);
+      return true;
     })
       .then((cb) => {
         if(!alive)cb();else cleanup = cb;
@@ -89,6 +98,25 @@ function AppealsNotificationsBridge() {
     }
     return true;
   }, []);
+
+  const handleFeedbackNotice = useCallback((payload: unknown) => {
+    const notice = parseFeedbackNotice(payload);
+    if (!auth?.isAuthenticated || !notice || notice.recipientUserId !== Number(userId) ||
+      AppState.currentState !== 'active' || !rememberShown(`feedback:${userId}:${notice.eventId}`)) return;
+    if (readHelpActivity(Number(userId), 'feedback') === notice.ticketId) return;
+    notify({
+      title: 'Пожелания и ошибки',
+      message: 'Обращение обновлено',
+      type: 'info',
+      icon: 'notifications-outline',
+      durationMs: 6000,
+      onPress: () => {
+        if (feedbackAccount.current === notice.recipientUserId) router.push(feedbackNotificationRoute(notice.ticketId) as any);
+      },
+    });
+  }, [auth?.isAuthenticated, notify, rememberShown, router, userId]);
+
+  useEffect(() => subscribeFeedbackNotices(handleFeedbackNotice), [handleFeedbackNotice]);
 
   const loadSettings = useCallback(
     async (force = false): Promise<NotificationSettings | null> => {
@@ -313,7 +341,12 @@ function AppealsNotificationsBridge() {
 
   useAppealUpdates(
     undefined,
-    handleEvent,
+    event => {
+      if (event.event === 'feedback:notification') {
+        const notice = parseFeedbackNotice(event);
+        if (notice && notice.recipientUserId === feedbackAccount.current) emitFeedbackNotice(notice);
+      } else handleEvent(event);
+    },
     userId,
     departmentIds
   );
@@ -373,7 +406,7 @@ export default function MainLayout() {
 
       {/* Общие UI элементы */}
       {/* <AppHeader /> */}
-      <Navigation />
+      <FeedbackSessionProvider><Navigation /></FeedbackSessionProvider>
     </View>
   );
 }

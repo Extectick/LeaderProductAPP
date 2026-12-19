@@ -299,6 +299,7 @@ export default function ServicesLayout() {
           };
         }}
       >
+        <Stack.Screen name="feedback/index" options={{ headerShown: false }} />
         <Stack.Screen name="kanban/index" options={{ headerShown: false }} />
         <Stack.Screen name="help/index" options={{ headerShown: false }} />
         <Stack.Screen name="help/knowledge" options={{ headerShown: false }} />

@@ -9,6 +9,11 @@ export const SERVICE_CATALOG: CatalogServiceItem[] = [
     gradientStart: '#2563EB', gradientEnd: '#38BDF8', visible: true, enabled: true,
   },
   {
+    id: 10, key: 'feedback', name: 'Пожелания и ошибки', kind: 'CLOUD', route: '/services/feedback',
+    icon: 'chatbubbles-outline', description: 'Сообщите об ошибке или предложите улучшение.',
+    gradientStart: '#4338CA', gradientEnd: '#6366F1', visible: true, enabled: true,
+  },
+  {
     id: 1,
     key: 'qrcodes',
     name: 'QR генератор и аналитика',
