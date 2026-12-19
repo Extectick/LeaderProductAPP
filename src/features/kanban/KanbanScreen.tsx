@@ -1,5 +1,5 @@
 import { AppHeader } from '@/components/AppHeader';
-import { clearDeletedFeedbackMarker, purgeDeletedFeedback } from '../feedback/feedbackSession';
+import { clearDeletedFeedbackMarker } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import { Colors, type ThemeKey } from '@/constants/Colors';
@@ -173,12 +173,6 @@ function KanbanBoard({ userId }: { userId: number }) {
           return;
         }
         const incoming = response.data.pending ?? [];
-        for (const action of actionsRef.current) {
-          if (action.action === 'delete' && !incoming.some(row => row.requestId === action.requestId) &&
-              !response.data.tickets.some(ticket => ticket.id === action.ticketId)) {
-            purgeDeletedFeedback(userId, action.ticketId);
-          }
-        }
         for (const ticket of response.data.tickets) clearDeletedFeedbackMarker(userId, ticket.id);
         updateActions(incoming);
         setBoard(response.data);
@@ -239,8 +233,11 @@ function KanbanBoard({ userId }: { userId: number }) {
             setError(response.message || 'Не удалось применить предыдущее действие.');
             return false;
           }
-          if (action.action === 'delete') purgeDeletedFeedback(userId, action.ticketId);
-          if (action.action === 'complete' && response.data.updatedAt) {
+          if (response.data.updatedAt) {
+            const ticket = board?.tickets.find(row => row.id === action.ticketId);
+            if (response.data.trashed && ticket) {
+              history.trashed.set(ticket.id, { ...ticket, canRestore: ticket.canDelete, updatedAt: response.data.updatedAt });
+            }
             applyChange(action.ticketId, response.data);
             remember(action.ticketId, response.data);
           } else {
@@ -378,6 +375,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     const result = response.data;
     const trashed = result.trashed ?? (change === 'delete' ? true : change === 'restore' ? false : undefined);
     const changedTicket = { ...ticket, status: result.status ?? ticket.status, updatedAt: result.updatedAt,
+      canRestore: trashed ? ticket.canDelete : false,
       assigneeId: result.assigneeId === undefined ? ticket.assigneeId : result.assigneeId,
       assigneeName: result.assigneeName === undefined ? ticket.assigneeName : result.assigneeName };
     if (!replay && history.versions.has(ticket.id) && history.versions.get(ticket.id) !== ticket.updatedAt) {
@@ -401,7 +399,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (pending.current || change === ticket.status) return;
     const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
     const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
-    if (!replay && (change === 'delete' || change === 'restore' ? !ticket.canDelete : assignment ? !canAssign(ticket) :
+    if (!replay && (change === 'delete' ? !ticket.canDelete : change === 'restore' ? !ticket.canRestore : assignment ? !canAssign(ticket) :
       typeof change === 'string' && !allowedStatuses(ticket, viewerId).includes(change))) {
       setError('У вас нет прав на это действие с обращением.');
       return;
@@ -652,7 +650,7 @@ function KanbanBoard({ userId }: { userId: number }) {
             {trash.map(ticket => <View key={ticket.id} style={[styles.chatRow, { borderColor: colors.inputBorder }]}>
               <Ionicons name="trash-outline" size={20} color={colors.secondaryText} />
               <Text numberOfLines={1} style={[styles.taskTitle, styles.chatTitle, { color: colors.text }]}>{ticket.subject}</Text>
-              {ticket.canDelete ? <Action label="Восстановить" icon="arrow-undo-outline" colors={colors} compact disabled={busy}
+              {ticket.canRestore ? <Action label="Восстановить" icon="arrow-undo-outline" colors={colors} compact disabled={busy}
                 onPress={() => void mutate(ticket, 'restore')} /> : null}
             </View>)}
           </ScrollView> : viewMode === 'list' ? <ScrollView contentContainerStyle={styles.chatList}>
