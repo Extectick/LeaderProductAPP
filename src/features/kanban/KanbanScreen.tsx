@@ -60,6 +60,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   const [trashLoading, setTrashLoading] = useState(false);
   const dragScroll = useBoardDragScroll();
   const [boardWidth, setBoardWidth] = useState(width);
+  const menuWidth = Math.min(288, width - 24);
   const columnWidth = boardWidth >= 900
     ? Math.max(180, Math.floor(boardWidth / columns.length))
     : Math.max(180, Math.min(boardWidth - 36, 345));
@@ -747,10 +748,10 @@ function KanbanBoard({ userId }: { userId: number }) {
         <View style={menu.anchor ? styles.popupLayer : styles.overlay}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(null)} accessibilityLabel="Закрыть меню" />
           <View accessibilityViewIsModal style={[
-            styles.dialog, styles.contextMenu, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder },
+            styles.dialog, styles.contextMenu, { width: menuWidth, backgroundColor: colors.cardBackground, borderColor: colors.inputBorder },
             menu.anchor && {
-              position: 'absolute', width: 230,
-              left: Math.max(8, Math.min(menu.anchor.x, width - 238)),
+              position: 'absolute',
+              left: Math.max(8, Math.min(menu.anchor.x, width - menuWidth - 8)),
               top: Math.max(8, Math.min(menu.anchor.y, height - (menu.page === 'assign' ? Math.min(240, height / 3) + 86 : 250))),
             },
           ]}>
@@ -874,6 +875,6 @@ const styles = StyleSheet.create({
   dialog: { width: '100%', maxWidth: 420, gap: 4, padding: 10, borderRadius: 12, borderWidth: 1 },
   input: { borderWidth: 1, borderRadius: 8, padding: 10 },
   messageInput: { minHeight: 90, textAlignVertical: 'top' },
-  contextMenu: { maxWidth: 240, padding: 6, elevation: 8, boxShadow: '0 8px 30px #0003' },
+  contextMenu: { padding: 6, elevation: 8, boxShadow: '0 8px 30px #0003' },
   heading: { fontSize: 15, fontWeight: '700', flexShrink: 1 },
 });
