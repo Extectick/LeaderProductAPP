@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { StyleSheet, Text } from 'react-native';
+import { BackHandler, StyleSheet, Text } from 'react-native';
 import { AuthContext } from '../context/AuthContext';
 import FeedbackScreen from '../src/features/feedback/FeedbackScreen';
 import { FeedbackSessionProvider } from '../src/features/feedback/feedbackSession';
@@ -18,9 +18,10 @@ jest.mock('../src/features/feedback/feedbackHistoryCache', () => ({
 }));
 
 jest.mock('../context/AuthContext', () => ({ AuthContext: require('react').createContext(null) }));
+const mockRoute = { params: {}, canGoBack: jest.fn(() => true), back: jest.fn(), replace: jest.fn() };
 jest.mock('expo-router', () => ({
-  useLocalSearchParams: () => ({}),
-  useRouter: () => ({ canGoBack: () => true, back: jest.fn() }),
+  useLocalSearchParams: () => mockRoute.params,
+  useRouter: () => mockRoute,
 }));
 jest.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
@@ -98,6 +99,10 @@ function screen(visible = true) {
 
 beforeEach(() => {
   jest.useFakeTimers();
+  mockRoute.params = {};
+  mockRoute.canGoBack.mockReturnValue(true);
+  mockRoute.back.mockClear();
+  mockRoute.replace.mockClear();
   jest.mocked(feedbackRequest).mockReset();
 });
 afterEach(async () => {
@@ -292,4 +297,34 @@ test('a closed row shows its avatar badge without a lock or closing event previe
   const labels = row().findAllByType(Text).map(node => node.props.children);
   expect(labels).toContain('Закрыто');
   expect(labels).not.toContain('Статус: Закрыто');
+});
+
+
+test('opening from Kanban reads the original feedback chat and returns to the board', async () => {
+  mockRoute.params = { feedbackId: '42', from: 'kanban' };
+  jest.mocked(feedbackRequest).mockResolvedValue(detail);
+  await act(async () => { view = TestRenderer.create(screen()); });
+  expect(feedbackRequest).toHaveBeenCalledWith(7, '/tickets/42');
+  expect(host('ChatHeader').props.number).toBe(42);
+  await act(async () => host('ChatHeader').props.onBack());
+  expect(mockRoute.back).toHaveBeenCalledTimes(1);
+  expect(mockRoute.replace).not.toHaveBeenCalled();
+});
+
+test('Android hardware back from a direct Kanban chat link restores the board when there is no history', async () => {
+  mockRoute.params = { feedbackId: '42', from: 'kanban' };
+  mockRoute.canGoBack.mockReturnValue(false);
+  jest.mocked(feedbackRequest).mockResolvedValue(detail);
+  let handleBack: (() => boolean | null | undefined) | undefined;
+  const listener = jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_, handler) => {
+    handleBack = handler;
+    return { remove: jest.fn() };
+  });
+  try {
+    await act(async () => { view = TestRenderer.create(screen()); });
+    expect(handleBack?.()).toBe(true);
+    expect(mockRoute.replace).toHaveBeenCalledWith('/services/kanban');
+  } finally {
+    listener.mockRestore();
+  }
 });
