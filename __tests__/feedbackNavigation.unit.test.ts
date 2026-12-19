@@ -304,6 +304,8 @@ test('opening from Kanban reads the original feedback chat and returns to the bo
   mockRoute.params = { feedbackId: '42', from: 'kanban' };
   jest.mocked(feedbackRequest).mockResolvedValue(detail);
   await act(async () => { view = TestRenderer.create(screen()); });
+  expect(view!.root.findAllByType('ListHeader' as any)).toHaveLength(0);
+  expect(view!.root.findAllByType('ChatEntry' as any)).toHaveLength(0);
   expect(feedbackRequest).toHaveBeenCalledWith(7, '/tickets/42');
   expect(host('ChatHeader').props.number).toBe(42);
   await act(async () => host('ChatHeader').props.onBack());

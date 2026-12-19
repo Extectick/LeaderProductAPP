@@ -849,6 +849,17 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
     }} />, [c.accent, error, filtered, inbox, loading]);
 
   const safe = { paddingTop: insets.top, paddingBottom: insets.bottom };
+  if (fromKanban && target !== null) {
+    return <View style={{ flex: 1, backgroundColor: c.background }}>
+      <HelpPhotoPortalProvider>
+        <HelpKeyboardFrame enabled={focused} style={{ flex: 1, paddingTop: insets.top }} bottomInset={insets.bottom}>
+          <FeedbackChat key={target} visible entrySettled summary={tickets.find(ticket => ticket.id === target)}
+            onBack={back} id={target} userId={userId} canManage={canManage}
+            onCreated={setActive} onRead={markRead} />
+        </HelpKeyboardFrame>
+      </HelpPhotoPortalProvider>
+    </View>;
+  }
   return <View style={{ flex: 1, overflow: 'hidden', backgroundColor: c.background }}
     onLayout={event => setWidth(event.nativeEvent.layout.width)}>
     <Reanimated.View style={[{ flex: 1 }, safe, listMotion]} pointerEvents={active === null ? 'auto' : 'none'}
