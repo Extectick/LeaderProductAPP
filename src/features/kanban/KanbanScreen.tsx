@@ -1,3 +1,4 @@
+import { purgeDeletedFeedback } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import { Colors, type ThemeKey } from '@/constants/Colors';
@@ -141,17 +142,18 @@ function KanbanBoard({ userId }: { userId: number }) {
     setError('');
     setMenu(null);
     setDeletion(null);
-    const fallback = status === 'delete' ? 'Не удалось удалить карточку.' : 'Не удалось изменить статус.';
+    const fallback = status === 'delete' ? 'Не удалось удалить обращение.' : 'Не удалось изменить статус.';
     try {
-      const response = await httpRequest<{ status?: Status; updatedAt: string }, { ok: boolean }>(
-        `/api/kanban/tickets/${ticket.id}`, {
+      const response = await httpRequest<{ status?: Status; updatedAt: string; confirm?: 'DELETE_FEEDBACK' }, { ok: boolean }>(
+        `/api/kanban/tickets/${ticket.id}${status === 'delete' ? '/permanent' : ''}`, {
           method: status === 'delete' ? 'DELETE' : 'PATCH', expectedUserId: userId,
-          body: status === 'delete' ? { updatedAt: ticket.updatedAt } : { status, updatedAt: ticket.updatedAt },
+          body: status === 'delete' ? { updatedAt: ticket.updatedAt, confirm: 'DELETE_FEEDBACK' } : { status, updatedAt: ticket.updatedAt },
         },
       );
+      if (status === 'delete' && response.ok && response.data?.ok) purgeDeletedFeedback(userId, ticket.id);
       if (!active.current) return;
       if (response.status === 401) deny();
-      else if (response.ok) {
+      else if (response.ok && response.data?.ok) {
         setBoard(current => current && ({
           ...current,
           tickets: status === 'delete'
@@ -296,10 +298,10 @@ function KanbanBoard({ userId }: { userId: number }) {
       {deletion ? <Modal transparent visible onRequestClose={() => setDeletion(null)}>
         <View style={styles.overlay}>
           <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Удалить карточку?</Text>
-            <Text style={{ color: colors.secondaryText }}>{deletion.subject}</Text>
-            <Text style={{ color: colors.secondaryText }}>Чат останется в обращениях. При новой активности карточка вернётся на доску.</Text>
-            <Action label="Удалить" icon="trash-outline" colors={colors} destructive onPress={() => void mutate(deletion, 'delete')} />
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Удалить обращение?</Text>
+            <Text style={{ color: colors.secondaryText }}>№{deletion.id} · {deletion.subject}</Text>
+            <Text style={{ color: colors.secondaryText }}>Обращение, переписка и вложения будут удалены у всех. Восстановить их нельзя.</Text>
+            <Action label="Удалить навсегда" icon="trash-outline" colors={colors} destructive onPress={() => void mutate(deletion, 'delete')} />
             <Action label="Отмена" colors={colors} onPress={() => setDeletion(null)} />
           </View>
         </View>
