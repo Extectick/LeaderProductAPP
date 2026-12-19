@@ -26,7 +26,8 @@ export type PendingAction = {
   requestId: string;
   ticketId: number;
   action: 'delete' | 'complete';
-  remainingMs: number;
+  remainingMs: number | null;
+  mode?: 'untilNextAction';
 };
 
 export type Board = { tickets: Ticket[]; userId: number; pending?: PendingAction[] };

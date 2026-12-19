@@ -17,7 +17,8 @@ import { connectKanban } from './kanbanSocket';
 
 import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets } from './board';
 
-type TimedAction = PendingAction & { expiresAt: number };
+type MoveHistory = { ticketId: number; before: Status; after: Status; version: string };
+type Redo = { ticketId: number; status: Status | "delete"; move?: MoveHistory };
 
 function createRequestId() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
@@ -46,9 +47,11 @@ function KanbanBoard({ userId }: { userId: number }) {
     ? Math.max(180, Math.floor(boardWidth / columns.length))
     : Math.max(180, Math.min(boardWidth - 36, 345));
   const [board, setBoard] = useState<Board | null>(null);
-  const [actions, setActions] = useState<TimedAction[]>([]);
-  const [now, setNow] = useState(Date.now);
-  const actionsRef = useRef<TimedAction[]>([]);
+  const [actions, setActions] = useState<PendingAction[]>([]);
+  const moveHistory = useRef<MoveHistory | null>(null);
+  const redoHistory = useRef<Redo | null>(null);
+  const commitFlight = useRef<Promise<boolean> | null>(null);
+  const actionsRef = useRef<PendingAction[]>([]);
   const [menu, setMenu] = useState<{ id: number; anchor?: MenuAnchor } | null>(null);
   const [deletion, setDeletion] = useState<Ticket | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
@@ -62,10 +65,9 @@ function KanbanBoard({ userId }: { userId: number }) {
   const readRef = useRef<AbortController | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const updateActions = useCallback((entries: TimedAction[]) => {
+  const updateActions = useCallback((entries: PendingAction[]) => {
     actionsRef.current = entries;
     setActions(entries);
-    setNow(Date.now());
   }, []);
 
   const deny = useCallback(() => {
@@ -86,14 +88,14 @@ function KanbanBoard({ userId }: { userId: number }) {
   const load = useCallback(async function refresh() {
     if (!active.current) return;
     dirty.current = true;
-    if (pending.current || dragging.current || readRef.current) return;
+    if (pending.current || dragging.current || commitFlight.current || readRef.current) return;
     dirty.current = false;
     if (retry.current) clearTimeout(retry.current);
     retry.current = null;
     const controller = new AbortController();
     readRef.current = controller;
     try {
-      const response = await httpRequest<undefined, Board>('/api/kanban/board', { expectedUserId: userId, signal: controller.signal });
+      const response = await httpRequest<undefined, Board>('/api/kanban/board?mode=untilNextAction', { expectedUserId: userId, signal: controller.signal });
       if (controller.signal.aborted) return;
       if ([401, 403, 404].includes(response.status)) {
         deny();
@@ -109,8 +111,7 @@ function KanbanBoard({ userId }: { userId: number }) {
             purgeDeletedFeedback(userId, action.ticketId);
           }
         }
-        const receivedAt = Date.now();
-        updateActions(incoming.map(action => ({ ...action, expiresAt: receivedAt + action.remainingMs })));
+        updateActions(incoming);
         setBoard(response.data);
         setLoadError('');
       } else {
@@ -144,17 +145,60 @@ function KanbanBoard({ userId }: { userId: number }) {
     };
   }, [deny, load, userId]));
 
+  function commitActions() {
+    if (commitFlight.current) return commitFlight.current;
+    if (!actionsRef.current.length) return Promise.resolve(true);
+    readRef.current?.abort();
+    readRef.current = null;
+    const work = (async () => {
+      for (const action of actionsRef.current) {
+        if (action.mode !== 'untilNextAction') continue;
+        try {
+          const response = await httpRequest<object, { ok: boolean }>(
+            `/api/kanban/pending/${action.requestId}/commit`,
+            { method: 'POST', expectedUserId: userId, body: {} },
+          );
+          if (!response.ok || !response.data?.ok) {
+            if (response.status === 401) deny();
+            setError(response.message || 'Не удалось применить предыдущее действие.');
+            return false;
+          }
+          if (action.action === 'delete') purgeDeletedFeedback(userId, action.ticketId);
+          setBoard(current => current && { ...current, tickets: projectTickets(current.tickets, [action]) });
+          updateActions(actionsRef.current.filter(row => row.requestId !== action.requestId));
+        } catch {
+          setError('Не удалось применить предыдущее действие.');
+          return false;
+        }
+      }
+      return true;
+    })().finally(() => {
+      commitFlight.current = null;
+      void load();
+    });
+    commitFlight.current = work;
+    return work;
+  }
+
+  async function continueBoard(next: () => void) {
+    if (pending.current) return;
+    redoHistory.current = null;
+    if (await commitActions() && active.current) next();
+  }
+
   useEffect(() => {
-    if (!actions.length) return;
-    const tick = setInterval(() => setNow(Date.now()), 200);
-    const earliest = Math.min(...actions.map(action => action.expiresAt));
-    const refresh = setTimeout(() => void load(), Math.max(500, earliest - Date.now() + 600));
-    return () => { clearInterval(tick); clearTimeout(refresh); };
+    if (!actions.some(action => action.mode !== 'untilNextAction')) return;
+    const refresh = setInterval(() => void load(), 1100);
+    return () => clearInterval(refresh);
   }, [actions, load]);
 
   function onDragChange(id: number | null) {
     dragging.current = id !== null;
     setDragId(id);
+    if (id !== null) {
+      redoHistory.current = null;
+      void commitActions();
+    }
     if (id === null && dirty.current) void load();
   }
 
@@ -163,10 +207,10 @@ function KanbanBoard({ userId }: { userId: number }) {
   const viewerId = board?.userId ?? userId;
   const choices = selected ? allowedStatuses(selected, viewerId) : [];
 
-  async function mutate(ticket: Ticket, status: Status | 'delete') {
+  async function mutate(ticket: Ticket, status: Status | 'delete', replay?: 'undo' | 'redo') {
     if (pending.current) return;
     if (status === ticket.status) return;
-    if (status === 'delete' ? !ticket.canDelete : !allowedStatuses(ticket, viewerId).includes(status)) {
+    if (!replay && (status === 'delete' ? !ticket.canDelete : !allowedStatuses(ticket, viewerId).includes(status))) {
       setError('У вас нет прав на это действие с обращением.');
       return;
     }
@@ -180,29 +224,30 @@ function KanbanBoard({ userId }: { userId: number }) {
     setDeletion(null);
     const fallback = status === 'delete' ? 'Не удалось удалить обращение.' : 'Не удалось изменить статус.';
     try {
-      if (status === 'delete' || status === 'CLOSED') {
+      if (!await commitActions()) return;
+      if (!replay) redoHistory.current = null;
+      if (status === 'delete' || (status === 'CLOSED' && !replay)) {
         const requestId = createRequestId();
         const action = status === 'delete' ? 'delete' : 'complete';
         const response = await httpRequest<{
-          action: PendingAction['action']; updatedAt: string; confirm?: 'DELETE_FEEDBACK'; requestId: string;
-        }, { ok: boolean; requestId: string; remainingMs: number }>(
+          action: PendingAction['action']; updatedAt: string; confirm?: 'DELETE_FEEDBACK'; requestId: string; mode: 'untilNextAction';
+        }, { ok: boolean; requestId: string; remainingMs: null }>(
           `/api/kanban/tickets/${ticket.id}/pending`, {
             method: 'POST', expectedUserId: userId,
-            body: { action, updatedAt: ticket.updatedAt, requestId, confirm: action === 'delete' ? 'DELETE_FEEDBACK' : undefined },
+            body: { action, updatedAt: ticket.updatedAt, requestId, mode: 'untilNextAction', confirm: action === 'delete' ? 'DELETE_FEEDBACK' : undefined },
           },
         );
         if (!active.current) return;
         if (response.status === 401) deny();
         else if (response.ok && response.data?.ok && response.data.requestId === requestId) {
-          const { remainingMs } = response.data;
-          updateActions([...actionsRef.current, {
-            requestId, ticketId: ticket.id, action, remainingMs, expiresAt: Date.now() + remainingMs,
-          }]);
+          moveHistory.current = null;
+          redoHistory.current = null;
+          updateActions([{ requestId, ticketId: ticket.id, action, mode: 'untilNextAction', remainingMs: null }]);
         } else setError(response.message || fallback);
         return;
       }
 
-      const response = await httpRequest<{ status: Status; updatedAt: string }, { ok: boolean }>(
+      const response = await httpRequest<{ status: Status; updatedAt: string }, { ok: boolean; updatedAt?: string; previousStatus?: Status }>(
         `/api/kanban/tickets/${ticket.id}`, {
           method: 'PATCH', expectedUserId: userId, body: { status, updatedAt: ticket.updatedAt },
         },
@@ -210,10 +255,22 @@ function KanbanBoard({ userId }: { userId: number }) {
       if (!active.current) return;
       if (response.status === 401) deny();
       else if (response.ok && response.data?.ok) {
+        const version = response.data.updatedAt;
+        if (version) {
+          if (replay === 'undo') {
+            moveHistory.current = null;
+            redoHistory.current = { ticketId: ticket.id, status: ticket.status, move: {
+              ticketId: ticket.id, before: status, after: ticket.status, version,
+            }};
+          } else {
+            redoHistory.current = null;
+            moveHistory.current = { ticketId: ticket.id, before: response.data.previousStatus ?? ticket.status, after: status, version };
+          }
+        }
         setBoard(current => current && ({
           ...current,
           tickets: current.tickets.map(item => item.id === ticket.id ? {
-            ...item, status, assigneeName: status === 'OPEN' && item.ownerId !== viewerId ? null : item.assigneeName,
+            ...item, status, updatedAt: version ?? item.updatedAt, assigneeName: status === 'OPEN' && item.ownerId !== viewerId ? null : item.assigneeName,
           } : item),
         }));
       } else setError(response.status === 409
@@ -227,8 +284,8 @@ function KanbanBoard({ userId }: { userId: number }) {
     }
   }
 
-  async function undo(action: TimedAction) {
-    if (pending.current) return;
+  async function undo(action: PendingAction) {
+    if (pending.current || commitFlight.current || !actionsRef.current.some(row => row.requestId === action.requestId)) return;
     pending.current = true;
     readRef.current?.abort();
     readRef.current = null;
@@ -243,6 +300,7 @@ function KanbanBoard({ userId }: { userId: number }) {
       if (!active.current) return;
       if (response.status === 401) deny();
       else if (response.ok && response.data?.ok) {
+        redoHistory.current = { ticketId: action.ticketId, status: action.action === "delete" ? "delete" : "CLOSED" };
         updateActions(actionsRef.current.filter(row => row.requestId !== action.requestId));
       } else setError(response.message || 'Не удалось отменить действие.');
     } catch {
@@ -253,6 +311,41 @@ function KanbanBoard({ userId }: { userId: number }) {
       void load();
     }
   }
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (!active.current || pending.current || commitFlight.current || busy || menu || deletion || dragging.current || event.defaultPrevented ||
+          event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role=textbox]')) return;
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        const last = actionsRef.current.at(-1);
+        if (last) {
+          event.preventDefault();
+          void undo(last);
+          return;
+        }
+        const move = moveHistory.current;
+        const ticket = board?.tickets.find(row => row.id === move?.ticketId);
+        if (move && ticket && ticket.updatedAt === move.version) {
+          event.preventDefault();
+          void mutate(ticket, move.before, 'undo');
+        }
+      } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
+        const redo = redoHistory.current;
+        const ticket = board?.tickets.find(row => row.id === redo?.ticketId);
+        if (!ticket || !redo || (redo.move && ticket.updatedAt !== redo.move.version)) return;
+        event.preventDefault();
+        if (redo.status === 'delete') {
+          if (ticket.canDelete) setDeletion(ticket);
+        } else void mutate(ticket, redo.status, redo.move ? 'redo' : undefined);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  });
 
   function drop(id: number, action: Status | 'delete') {
     const ticket = board?.tickets.find(item => item.id === id);
@@ -265,7 +358,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   }
 
   const ticketsOnBoard = projectTickets(board?.tickets ?? [], actions);
-  const undoable = actions.filter(action => action.expiresAt > now);
+  const undoable = actions.filter(action => action.mode === "untilNextAction" || (action.remainingMs ?? 0) > 0);
   const canDropDelete = Boolean(dragged?.canDelete);
   const canDropComplete = Boolean(dragged && allowedStatuses(dragged, viewerId).includes('CLOSED'));
 
@@ -275,8 +368,10 @@ function KanbanBoard({ userId }: { userId: number }) {
         <Pressable accessibilityRole="button" accessibilityLabel="К сервисам" style={({ pressed }) => [
           styles.back, { opacity: pressed ? 0.65 : 1 },
         ]} onPress={() => {
-          lastService?.clearLastServiceRoute();
-          router.replace('/services');
+          void continueBoard(() => {
+            lastService?.clearLastServiceRoute();
+            router.replace('/services');
+          });
         }}>
           <Ionicons name="arrow-back" size={20} color={colors.text} />
         </Pressable>
@@ -317,9 +412,9 @@ function KanbanBoard({ userId }: { userId: number }) {
                             <Pressable accessibilityRole="button"
                               accessibilityHint={movable ? 'Долгое нажатие открывает действия' : undefined}
                               onLongPress={Platform.OS !== 'web' && movable && !busy ? () => setMenu({ id: ticket.id }) : undefined}
-                              onPress={() => router.push({
+                              onPress={() => void continueBoard(() => router.push({
                               pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' },
-                            })} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, gap: 5 })}>
+                            }))} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, gap: 5 })}>
                               <Text style={{ color: colors.secondaryText }}>#{ticket.id} · {categoryLabels[ticket.category]}</Text>
                               <Text style={[styles.taskTitle, { color: colors.text }]}>{ticket.subject}</Text>
                               <Text style={{ color: colors.secondaryText }}>Автор: {ticket.ownerName || '—'}</Text>
@@ -344,26 +439,27 @@ function KanbanBoard({ userId }: { userId: number }) {
       {dragged || undoable.length > 0 ? (
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
           <View style={styles.targetRow} pointerEvents="box-none">
-            <DropColumn bare onDropTask={id => { if (canDropDelete) drop(id, 'delete'); }}>
-              <View style={styles.target} accessibilityLabel="Удалить">
-                <Ionicons name="trash-outline" size={50} color={colors.error} style={{ opacity: dragged && !canDropDelete ? 0.35 : 1 }} />
-              </View>
-            </DropColumn>
-            <DropColumn bare onDropTask={id => { if (canDropComplete) drop(id, 'CLOSED'); }}>
-              <View style={styles.target} accessibilityLabel="Завершить">
-                <Ionicons name="checkmark-circle-outline" size={50} color={colors.success} style={{ opacity: dragged && !canDropComplete ? 0.35 : 1 }} />
-              </View>
-            </DropColumn>
+            {(['delete', 'complete'] as const).map(kind => {
+              const isDelete = kind === 'delete';
+              const permitted = isDelete ? canDropDelete : canDropComplete;
+              const entries = undoable.filter(action => action.action === kind);
+              return <View key={kind} style={styles.targetSlot} pointerEvents="box-none">
+                {dragged || entries.length ? <DropColumn bare onDropTask={id => {
+                  if (permitted) drop(id, isDelete ? 'delete' : 'CLOSED');
+                }}>
+                  <View style={styles.target} accessibilityLabel={isDelete ? 'Удалить' : 'Завершить'}>
+                    <Ionicons name={isDelete ? 'trash-outline' : 'checkmark-circle-outline'} size={50}
+                      color={isDelete ? colors.error : colors.success} style={{ opacity: dragged && !permitted ? 0.35 : 1 }} />
+                  </View>
+                </DropColumn> : null}
+                {entries.map(action => <Pressable key={action.requestId} accessibilityRole="button" disabled={busy}
+                  accessibilityLabel={`Отменить ${isDelete ? 'удаление' : 'завершение'} обращения №${action.ticketId}`}
+                  style={styles.undo} onPress={() => void undo(action)}>
+                  <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
+                </Pressable>)}
+              </View>;
+            })}
           </View>
-          {undoable.map(action => (
-            <Pressable key={action.requestId} accessibilityRole="button" disabled={busy}
-              accessibilityLabel={`Отменить ${action.action === 'delete' ? 'удаление' : 'завершение'} обращения №${action.ticketId}`}
-              style={styles.undo} onPress={() => void undo(action)}>
-              <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>
-                Отменить{undoable.length > 1 ? ` №${action.ticketId}` : ''} · {Math.ceil((action.expiresAt - now) / 1000)} с
-              </Text>
-            </Pressable>
-          ))}
         </View>
       ) : null}
       {selected && menu ? <Modal transparent visible onRequestClose={() => setMenu(null)}>
@@ -392,7 +488,7 @@ function KanbanBoard({ userId }: { userId: number }) {
           <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
             <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Удалить обращение?</Text>
             <Text style={{ color: colors.secondaryText }}>№{deletion.id} · {deletion.subject}</Text>
-            <Text style={{ color: colors.secondaryText }}>Обращение, переписка и вложения будут удалены у всех. После подтверждения у вас будет 10 секунд на отмену.</Text>
+            <Text style={{ color: colors.secondaryText }}>Обращение, переписка и вложения будут удалены у всех. Отмена доступна до следующего действия на доске.</Text>
             <Action label="Удалить навсегда" icon="trash-outline" colors={colors} destructive onPress={() => void mutate(deletion, 'delete')} />
             <Action label="Отмена" colors={colors} onPress={() => setDeletion(null)} />
           </View>
@@ -441,6 +537,7 @@ const styles = StyleSheet.create({
   targets: { position: 'absolute', alignSelf: 'center', width: 240, maxWidth: '96%', alignItems: 'center' },
   targetRow: { flexDirection: 'row', gap: 24 },
   target: { minWidth: 78, minHeight: 64, alignItems: 'center', justifyContent: 'center' },
+  targetSlot: { minWidth: 84, alignItems: 'center' },
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
   undoLabel: { fontWeight: '700', fontSize: 15, fontVariant: ['tabular-nums'], padding: 4, borderRadius: 4 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
