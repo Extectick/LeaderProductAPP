@@ -624,8 +624,14 @@ function KanbanBoard({ userId }: { userId: number }) {
           else router.replace('/services');
         })}
         rightSlot={<View style={styles.headerActions}>
-          <HeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => selectView('board')} />
-          <HeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
+          {width < 420 ? <HeaderAction
+            icon={viewMode === 'board' ? 'chatbubbles-outline' : 'albums-outline'}
+            label={viewMode === 'board' ? 'Список чатов' : 'Доска'}
+            colors={colors} onPress={() => selectView(viewMode === 'board' ? 'list' : 'board')}
+          /> : <>
+            <HeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => selectView('board')} />
+            <HeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
+          </>}
           <HeaderAction icon="trash-outline" label="Корзина" colors={colors} selected={viewMode === 'trash'} onPress={() => selectView('trash')} />
           <HeaderAction icon="add" label="Новая задача" colors={colors} onPress={() => void openNewTask()} />
         </View>}
