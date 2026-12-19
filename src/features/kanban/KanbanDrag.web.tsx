@@ -1,5 +1,6 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { flushSync } from 'react-dom';
+export { ScrollView as ColumnScroll } from 'react-native';
 import { useThemeColor } from '@/hooks/useThemeColor';
 
 import type { DragProps, DropProps, MenuAnchor } from './KanbanDrag';

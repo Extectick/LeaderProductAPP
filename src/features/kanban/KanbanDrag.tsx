@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { View, type GestureResponderEvent, type ScrollView } from 'react-native';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { View, type GestureResponderEvent, ScrollView, type ScrollViewProps } from 'react-native';
 import { Portal } from 'react-native-paper';
 
 import { useThemeColor } from '@/hooks/useThemeColor';
@@ -24,12 +24,29 @@ export type DropProps = {
 type Bounds = MenuAnchor & { width: number; height: number };
 type Target = { measure: (callback: (bounds: Bounds) => void) => void; drop: (id: number) => void; bare: boolean };
 const targets = new Set<Target>();
-let board: { scroll: (x: number) => void; measure: (callback: (bounds: Bounds) => void) => void; offset: number } | undefined;
+let board: {
+  scroll: (x: number) => void;
+  measure: (callback: (bounds: Bounds) => void) => void;
+  setScrollEnabled: (enabled: boolean) => void;
+  offset: number;
+} | undefined;
+const VerticalScroll = createContext<((enabled: boolean) => void) | null>(null);
+
+export function ColumnScroll({ children, scrollEnabled = true, ...props }: ScrollViewProps) {
+  const [available, setAvailable] = useState(true);
+  return (
+    <ScrollView {...props} scrollEnabled={scrollEnabled && available}>
+      <VerticalScroll.Provider value={setAvailable}>{children}</VerticalScroll.Provider>
+    </ScrollView>
+  );
+}
 
 export function useBoardDragScroll() {
   const scroll = useRef<ScrollView>(null);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
   const controller = useRef({
     offset: 0,
+    setScrollEnabled,
     scroll: (x: number) => scroll.current?.scrollTo({ x, animated: false }),
     measure: (callback: (bounds: Bounds) => void) => scroll.current?.getNativeScrollRef()?.measure((_x, _y, width, height, x, y) => callback({ x, y, width, height })),
   });
@@ -39,6 +56,7 @@ export function useBoardDragScroll() {
   }, []);
   return {
     ref: scroll,
+    scrollEnabled,
     scrollEventThrottle: 16,
     onScroll: (event: { nativeEvent: { contentOffset: { x: number } } }) => {
       controller.current.offset = event.nativeEvent.contentOffset.x;
@@ -51,6 +69,8 @@ type Contact = {
   point: MenuAnchor;
   started: number;
   timer: ReturnType<typeof setTimeout>;
+  armTimer?: ReturnType<typeof setTimeout>;
+  unlock?: () => void;
   scroll?: ReturnType<typeof setInterval>;
   phase: 'tap' | 'swipe' | 'menu' | 'drag';
   bounds?: Bounds;
@@ -63,12 +83,15 @@ function pointOf(event: GestureResponderEvent): MenuAnchor {
 export function Draggable({ id, children, enabled, menuEnabled = enabled, onDragChange, onMenu, onOpen }: DragProps) {
   const card = useRef<View>(null);
   const contact = useRef<Contact | null>(null);
+  const setVerticalScrollEnabled = useContext(VerticalScroll);
   const [preview, setPreview] = useState<Bounds | null>(null);
   const tint = useThemeColor({}, 'tint');
 
   useEffect(() => () => {
     if (contact.current) {
       clearTimeout(contact.current.timer);
+      clearTimeout(contact.current.armTimer);
+      contact.current.unlock?.();
       clearInterval(contact.current.scroll);
       contact.current = null;
     }
@@ -85,6 +108,8 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     if (!gesture) return;
     contact.current = null;
     clearTimeout(gesture.timer);
+    clearTimeout(gesture.armTimer);
+    gesture.unlock?.();
     clearInterval(gesture.scroll);
     if (gesture.phase === 'tap' && point) onOpen();
     if (gesture.phase !== 'drag') return;
@@ -118,10 +143,21 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           timer: setTimeout(() => {
             if (!menuEnabled) return;
             gesture.phase = 'menu';
+            gesture.unlock?.();
+            gesture.unlock = undefined;
             onMenu(start);
           }, 550),
         };
         contact.current = gesture;
+        if (enabled) gesture.armTimer = setTimeout(() => {
+          const horizontal = board;
+          horizontal?.setScrollEnabled(false);
+          setVerticalScrollEnabled?.(false);
+          gesture.unlock = () => {
+            horizontal?.setScrollEnabled(true);
+            setVerticalScrollEnabled?.(true);
+          };
+        }, 160);
         card.current?.measure((_x, _y, width, height, x, y) => {
           gesture.bounds = { x, y, width, height };
           if (gesture.phase === 'drag') updatePreview(gesture);
@@ -134,6 +170,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         if (gesture.phase === 'tap' && Math.hypot(gesture.point.x - gesture.start.x, gesture.point.y - gesture.start.y) >= 8) {
           clearTimeout(gesture.timer);
           if (!enabled || Date.now() - gesture.started < 160) {
+            clearTimeout(gesture.armTimer);
             gesture.phase = 'swipe';
             return;
           }
