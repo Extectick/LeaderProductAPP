@@ -15,7 +15,7 @@ export function useBoardDragScroll() {
 function scrollParents(element: HTMLElement) {
   let horizontal: HTMLElement | undefined;
   let vertical: HTMLElement | undefined;
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+  for (let parent: HTMLElement | null = element; parent; parent = parent.parentElement) {
     const style = getComputedStyle(parent);
     if (!horizontal && /auto|scroll/.test(style.overflowX) && parent.scrollWidth > parent.clientWidth) horizontal = parent;
     if (!vertical && /auto|scroll/.test(style.overflowY) && parent.scrollHeight > parent.clientHeight) vertical = parent;
@@ -102,7 +102,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   }
 
   return (
-    <div draggable={enabled} style={enabled || menuEnabled ? { touchAction: 'none' } : undefined}
+    <div draggable={enabled} style={{ touchAction: enabled ? 'none' : menuEnabled ? 'pan-y' : undefined }}
       onClickCapture={event => {
         if (!suppressClick.current || event.detail === 0) return;
         suppressClick.current = false;
