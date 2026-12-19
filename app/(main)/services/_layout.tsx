@@ -140,6 +140,7 @@ export default function ServicesLayout() {
           // Options also run for the outgoing scene. Help owns its header even
           // after pathname has changed back to the catalogue during transition.
           const isHelpScreen = /^help(?:\/|$)/.test(name);
+          const isKanbanChat = name === 'feedback/index' && (route.params as { from?: string } | undefined)?.from === 'kanban';
           const isCatalogPath = /^\/services\/?$/.test(currentPath);
           const isCatalogRoute = name === 'index' || name === 'index.web';
 
@@ -265,7 +266,8 @@ export default function ServicesLayout() {
             // Tracking owns a safe-area-aware toolbar above the map.
             headerShown: !serviceOwnsHeader(name) && !clientOrdersHeaderHidden && !showTrackingBottomSlot,
             headerTransparent: true,
-            contentStyle: {backgroundColor:background},
+            presentation: isKanbanChat ? 'transparentModal' : undefined,
+            contentStyle: { backgroundColor: isKanbanChat ? 'transparent' : background },
             statusBarStyle: theme==='dark'?'light':'dark',
             headerShadowVisible: false,
             headerStatusBarHeight: 0,
@@ -295,7 +297,7 @@ export default function ServicesLayout() {
                 showServerStatus={activeHeaderOverride?.showServerStatus ?? (!isCatalogPath && !isClientOrdersPath)}
               />
             ),
-            animation: isHelpScreen ? reducedHelpMotion ? 'none' : 'slide_from_right' : isClientOrdersPath ? 'fade' : 'ios_from_left',
+            animation: isKanbanChat ? 'none' : isHelpScreen ? reducedHelpMotion ? 'none' : 'slide_from_right' : isClientOrdersPath ? 'fade' : 'ios_from_left',
           };
         }}
       >
