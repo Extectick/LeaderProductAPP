@@ -19,6 +19,7 @@ export type Ticket = {
   assigneeName: string | null;
   updatedAt: string;
   unreadCount: number;
+  canDelete?: boolean;
 };
 
 export type Board = { tickets: Ticket[]; userId: number };

@@ -637,6 +637,7 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
   const [revision, setRevision] = useState(0);
   const [, updateList] = React.useReducer(value => value + 1, 0);
   const entry = useRef<HelpChatEntryHandle>(null);
+  const leavingKanbanChat = useRef(false);
   const [settledId, setSettledId] = useState<typeof active>(null);
   const chatEntered = useCallback(() => setSettledId(active), [active]);
   const progress = useSharedValue(0);
@@ -774,9 +775,17 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
 
   const back = useCallback(() => {
     if (fromKanban) {
+      if (leavingKanbanChat.current) return true;
+      leavingKanbanChat.current = true;
       Keyboard.dismiss();
-      if (router.canGoBack()) router.back();
-      else router.replace('/services/kanban');
+      void (entry.current?.dismiss() ?? Promise.resolve(true)).then(finished => {
+        if (!finished) {
+          leavingKanbanChat.current = false;
+          return;
+        }
+        if (router.canGoBack()) router.back();
+        else router.replace('/services/kanban');
+      });
       return true;
     }
     if (filterOpen && active === null) { setFilterOpen(false); return true; }
@@ -850,15 +859,15 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
 
   const safe = { paddingTop: insets.top, paddingBottom: insets.bottom };
   if (fromKanban && target !== null) {
-    return <View style={{ flex: 1, backgroundColor: c.background }}>
+    return <HelpChatEntry ref={entry} ready onEntered={chatEntered} backgroundColor={c.background}>
       <HelpPhotoPortalProvider>
-        <HelpKeyboardFrame enabled={focused} style={{ flex: 1, paddingTop: insets.top }} bottomInset={insets.bottom}>
-          <FeedbackChat key={target} visible entrySettled summary={tickets.find(ticket => ticket.id === target)}
+        <HelpKeyboardFrame enabled={focused && settledId === target} style={{ flex: 1, paddingTop: insets.top }} bottomInset={insets.bottom}>
+          <FeedbackChat key={target} visible entrySettled={settledId === target} summary={tickets.find(ticket => ticket.id === target)}
             onBack={back} id={target} userId={userId} canManage={canManage}
             onCreated={setActive} onRead={markRead} />
         </HelpKeyboardFrame>
       </HelpPhotoPortalProvider>
-    </View>;
+    </HelpChatEntry>;
   }
   return <View style={{ flex: 1, overflow: 'hidden', backgroundColor: c.background }}
     onLayout={event => setWidth(event.nativeEvent.layout.width)}>

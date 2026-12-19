@@ -305,7 +305,10 @@ test('opening from Kanban reads the original feedback chat and returns to the bo
   jest.mocked(feedbackRequest).mockResolvedValue(detail);
   await act(async () => { view = TestRenderer.create(screen()); });
   expect(view!.root.findAllByType('ListHeader' as any)).toHaveLength(0);
-  expect(view!.root.findAllByType('ChatEntry' as any)).toHaveLength(0);
+  expect(host('ChatEntry').props.ready).toBe(true);
+  expect(host('Timeline').props.entrySettled).toBe(false);
+  await act(async () => host('ChatEntry').props.onEntered());
+  expect(host('Timeline').props.entrySettled).toBe(true);
   expect(feedbackRequest).toHaveBeenCalledWith(7, '/tickets/42');
   expect(host('ChatHeader').props.number).toBe(42);
   await act(async () => host('ChatHeader').props.onBack());
@@ -324,7 +327,7 @@ test('Android hardware back from a direct Kanban chat link restores the board wh
   });
   try {
     await act(async () => { view = TestRenderer.create(screen()); });
-    expect(handleBack?.()).toBe(true);
+    await act(async () => { expect(handleBack?.()).toBe(true); });
     expect(mockRoute.replace).toHaveBeenCalledWith('/services/kanban');
   } finally {
     listener.mockRestore();
