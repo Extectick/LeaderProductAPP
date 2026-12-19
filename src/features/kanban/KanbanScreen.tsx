@@ -7,7 +7,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { httpRequest } from '@/src/shared/api/httpClient';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useContext, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions,
 } from 'react-native';
@@ -15,7 +15,16 @@ import { ActivityIndicator } from 'react-native-paper';
 import { Draggable, DropColumn, type MenuAnchor } from './KanbanDrag';
 import { connectKanban } from './kanbanSocket';
 
-import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board } from './board';
+import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets } from './board';
+
+type TimedAction = PendingAction & { expiresAt: number };
+
+function createRequestId() {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+    const random = Math.floor(Math.random() * 16);
+    return (char === 'x' ? random : (random & 3) | 8).toString(16);
+  });
+}
 
 type Palette = (typeof Colors)[ThemeKey];
 
@@ -37,6 +46,9 @@ function KanbanBoard({ userId }: { userId: number }) {
     ? Math.max(180, Math.floor(boardWidth / columns.length))
     : Math.max(180, Math.min(boardWidth - 36, 345));
   const [board, setBoard] = useState<Board | null>(null);
+  const [actions, setActions] = useState<TimedAction[]>([]);
+  const [now, setNow] = useState(Date.now);
+  const actionsRef = useRef<TimedAction[]>([]);
   const [menu, setMenu] = useState<{ id: number; anchor?: MenuAnchor } | null>(null);
   const [deletion, setDeletion] = useState<Ticket | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
@@ -50,6 +62,12 @@ function KanbanBoard({ userId }: { userId: number }) {
   const readRef = useRef<AbortController | null>(null);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const updateActions = useCallback((entries: TimedAction[]) => {
+    actionsRef.current = entries;
+    setActions(entries);
+    setNow(Date.now());
+  }, []);
+
   const deny = useCallback(() => {
     readRef.current?.abort();
     readRef.current = null;
@@ -57,12 +75,13 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (retry.current) clearTimeout(retry.current);
     retry.current = null;
     setBoard(null);
+    updateActions([]);
     setDeletion(null);
     dragging.current = false;
     setDragId(null);
     setMenu(null);
     setLoadError('Доступ к канбану выдаёт администратор.');
-  }, []);
+  }, [updateActions]);
 
   const load = useCallback(async function refresh() {
     if (!active.current) return;
@@ -83,6 +102,15 @@ function KanbanBoard({ userId }: { userId: number }) {
           dirty.current = true;
           return;
         }
+        const incoming = response.data.pending ?? [];
+        for (const action of actionsRef.current) {
+          if (action.action === 'delete' && !incoming.some(row => row.requestId === action.requestId) &&
+              !response.data.tickets.some(ticket => ticket.id === action.ticketId)) {
+            purgeDeletedFeedback(userId, action.ticketId);
+          }
+        }
+        const receivedAt = Date.now();
+        updateActions(incoming.map(action => ({ ...action, expiresAt: receivedAt + action.remainingMs })));
         setBoard(response.data);
         setLoadError('');
       } else {
@@ -95,7 +123,7 @@ function KanbanBoard({ userId }: { userId: number }) {
         if (dirty.current && !dragging.current) void refresh();
       }
     }
-  }, [deny, userId]);
+  }, [deny, updateActions, userId]);
 
   useFocusEffect(useCallback(() => {
     active.current = true;
@@ -115,6 +143,14 @@ function KanbanBoard({ userId }: { userId: number }) {
       retry.current = null;
     };
   }, [deny, load, userId]));
+
+  useEffect(() => {
+    if (!actions.length) return;
+    const tick = setInterval(() => setNow(Date.now()), 200);
+    const earliest = Math.min(...actions.map(action => action.expiresAt));
+    const refresh = setTimeout(() => void load(), Math.max(500, earliest - Date.now() + 600));
+    return () => { clearInterval(tick); clearTimeout(refresh); };
+  }, [actions, load]);
 
   function onDragChange(id: number | null) {
     dragging.current = id !== null;
@@ -144,23 +180,41 @@ function KanbanBoard({ userId }: { userId: number }) {
     setDeletion(null);
     const fallback = status === 'delete' ? 'Не удалось удалить обращение.' : 'Не удалось изменить статус.';
     try {
-      const response = await httpRequest<{ status?: Status; updatedAt: string; confirm?: 'DELETE_FEEDBACK' }, { ok: boolean }>(
-        `/api/kanban/tickets/${ticket.id}${status === 'delete' ? '/permanent' : ''}`, {
-          method: status === 'delete' ? 'DELETE' : 'PATCH', expectedUserId: userId,
-          body: status === 'delete' ? { updatedAt: ticket.updatedAt, confirm: 'DELETE_FEEDBACK' } : { status, updatedAt: ticket.updatedAt },
+      if (status === 'delete' || status === 'CLOSED') {
+        const requestId = createRequestId();
+        const action = status === 'delete' ? 'delete' : 'complete';
+        const response = await httpRequest<{
+          action: PendingAction['action']; updatedAt: string; confirm?: 'DELETE_FEEDBACK'; requestId: string;
+        }, { ok: boolean; requestId: string; remainingMs: number }>(
+          `/api/kanban/tickets/${ticket.id}/pending`, {
+            method: 'POST', expectedUserId: userId,
+            body: { action, updatedAt: ticket.updatedAt, requestId, confirm: action === 'delete' ? 'DELETE_FEEDBACK' : undefined },
+          },
+        );
+        if (!active.current) return;
+        if (response.status === 401) deny();
+        else if (response.ok && response.data?.ok && response.data.requestId === requestId) {
+          const { remainingMs } = response.data;
+          updateActions([...actionsRef.current, {
+            requestId, ticketId: ticket.id, action, remainingMs, expiresAt: Date.now() + remainingMs,
+          }]);
+        } else setError(response.message || fallback);
+        return;
+      }
+
+      const response = await httpRequest<{ status: Status; updatedAt: string }, { ok: boolean }>(
+        `/api/kanban/tickets/${ticket.id}`, {
+          method: 'PATCH', expectedUserId: userId, body: { status, updatedAt: ticket.updatedAt },
         },
       );
-      if (status === 'delete' && response.ok && response.data?.ok) purgeDeletedFeedback(userId, ticket.id);
       if (!active.current) return;
       if (response.status === 401) deny();
       else if (response.ok && response.data?.ok) {
         setBoard(current => current && ({
           ...current,
-          tickets: status === 'delete'
-            ? current.tickets.filter(item => item.id !== ticket.id)
-            : current.tickets.map(item => item.id === ticket.id ? {
-              ...item, status, assigneeName: status === 'OPEN' && item.ownerId !== viewerId ? null : item.assigneeName,
-            } : item),
+          tickets: current.tickets.map(item => item.id === ticket.id ? {
+            ...item, status, assigneeName: status === 'OPEN' && item.ownerId !== viewerId ? null : item.assigneeName,
+          } : item),
         }));
       } else setError(response.status === 409
         ? 'Обращение изменилось. Доска обновлена.' : response.message || fallback);
@@ -173,15 +227,47 @@ function KanbanBoard({ userId }: { userId: number }) {
     }
   }
 
+  async function undo(action: TimedAction) {
+    if (pending.current) return;
+    pending.current = true;
+    readRef.current?.abort();
+    readRef.current = null;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await httpRequest<object, { ok: boolean }>(
+        `/api/kanban/pending/${action.requestId}/undo`, {
+          method: 'POST', expectedUserId: userId, body: {},
+        },
+      );
+      if (!active.current) return;
+      if (response.status === 401) deny();
+      else if (response.ok && response.data?.ok) {
+        updateActions(actionsRef.current.filter(row => row.requestId !== action.requestId));
+      } else setError(response.message || 'Не удалось отменить действие.');
+    } catch {
+      if (active.current) setError('Не удалось отменить действие.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
+      void load();
+    }
+  }
+
   function drop(id: number, action: Status | 'delete') {
     const ticket = board?.tickets.find(item => item.id === id);
-    if (ticket) {
+    if (ticket && !actions.some(row => row.ticketId === id)) {
       if (action === 'delete' && ticket.canDelete) setDeletion(ticket);
       else void mutate(ticket, action);
     }
     // The dragged element can move to another column before the browser fires dragend.
     onDragChange(null);
   }
+
+  const ticketsOnBoard = projectTickets(board?.tickets ?? [], actions);
+  const undoable = actions.filter(action => action.expiresAt > now);
+  const canDropDelete = Boolean(dragged?.canDelete);
+  const canDropComplete = Boolean(dragged && allowedStatuses(dragged, viewerId).includes('CLOSED'));
 
   return (
     <View style={[styles.page, { backgroundColor: colors.background, paddingTop: top, paddingBottom: bottom }]}>
@@ -208,7 +294,7 @@ function KanbanBoard({ userId }: { userId: number }) {
           ) : null}
           <ScrollView horizontal onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
-              const tickets = board.tickets.filter((ticket) => ticket.status === column.key);
+              const tickets = ticketsOnBoard.filter((ticket) => ticket.status === column.key);
               const statusColor = [colors.secondaryText, colors.tint, colors.tint, colors.tint, colors.success][index];
               return (
                 <View key={column.key} style={[
@@ -224,7 +310,8 @@ function KanbanBoard({ userId }: { userId: number }) {
                     <ScrollView nestedScrollEnabled contentContainerStyle={styles.cards}>
                       {tickets.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
                       {tickets.map((ticket) => {
-                        const movable = allowedStatuses(ticket, viewerId).length > 0 || ticket.canDelete;
+                        const movable = !actions.some(row => row.ticketId === ticket.id) &&
+                          (allowedStatuses(ticket, viewerId).length > 0 || ticket.canDelete);
                         const card = (
                           <View style={[styles.task, { borderColor: colors.inputBorder, backgroundColor: colors.cardBackground }]}>
                             <Pressable accessibilityRole="button"
@@ -254,24 +341,29 @@ function KanbanBoard({ userId }: { userId: number }) {
           </ScrollView>
         </>
       )}
-      {dragged ? (
+      {dragged || undoable.length > 0 ? (
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
-          {allowedStatuses(dragged, viewerId).includes('CLOSED') ? (
-            <DropColumn onDropTask={(id) => drop(id, 'CLOSED')}>
-              <View style={[styles.target, { backgroundColor: colors.cardBackground, borderColor: colors.success }]}>
-                <Ionicons name="checkmark-circle-outline" size={23} color={colors.success} />
-                <Text style={{ color: colors.text }}>Завершить</Text>
+          <View style={styles.targetRow} pointerEvents="box-none">
+            <DropColumn bare onDropTask={id => { if (canDropDelete) drop(id, 'delete'); }}>
+              <View style={styles.target} accessibilityLabel="Удалить">
+                <Ionicons name="trash-outline" size={50} color={colors.error} style={{ opacity: dragged && !canDropDelete ? 0.35 : 1 }} />
               </View>
             </DropColumn>
-          ) : null}
-          {dragged.canDelete ? (
-            <DropColumn onDropTask={(id) => drop(id, 'delete')}>
-              <View style={[styles.target, { backgroundColor: colors.cardBackground, borderColor: colors.error }]}>
-                <Ionicons name="trash-outline" size={22} color={colors.error} />
-                <Text style={{ color: colors.text }}>Удалить</Text>
+            <DropColumn bare onDropTask={id => { if (canDropComplete) drop(id, 'CLOSED'); }}>
+              <View style={styles.target} accessibilityLabel="Завершить">
+                <Ionicons name="checkmark-circle-outline" size={50} color={colors.success} style={{ opacity: dragged && !canDropComplete ? 0.35 : 1 }} />
               </View>
             </DropColumn>
-          ) : null}
+          </View>
+          {undoable.map(action => (
+            <Pressable key={action.requestId} accessibilityRole="button" disabled={busy}
+              accessibilityLabel={`Отменить ${action.action === 'delete' ? 'удаление' : 'завершение'} обращения №${action.ticketId}`}
+              style={styles.undo} onPress={() => void undo(action)}>
+              <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>
+                Отменить{undoable.length > 1 ? ` №${action.ticketId}` : ''} · {Math.ceil((action.expiresAt - now) / 1000)} с
+              </Text>
+            </Pressable>
+          ))}
         </View>
       ) : null}
       {selected && menu ? <Modal transparent visible onRequestClose={() => setMenu(null)}>
@@ -300,7 +392,7 @@ function KanbanBoard({ userId }: { userId: number }) {
           <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
             <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Удалить обращение?</Text>
             <Text style={{ color: colors.secondaryText }}>№{deletion.id} · {deletion.subject}</Text>
-            <Text style={{ color: colors.secondaryText }}>Обращение, переписка и вложения будут удалены у всех. Восстановить их нельзя.</Text>
+            <Text style={{ color: colors.secondaryText }}>Обращение, переписка и вложения будут удалены у всех. После подтверждения у вас будет 10 секунд на отмену.</Text>
             <Action label="Удалить навсегда" icon="trash-outline" colors={colors} destructive onPress={() => void mutate(deletion, 'delete')} />
             <Action label="Отмена" colors={colors} onPress={() => setDeletion(null)} />
           </View>
@@ -346,8 +438,11 @@ const styles = StyleSheet.create({
   taskTitle: { fontSize: 15, fontWeight: '700' },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1 },
   popupLayer: { flex: 1 },
-  targets: { position: 'absolute', alignSelf: 'center', width: 280, maxWidth: '96%', flexDirection: 'row', justifyContent: 'center', gap: 12 },
-  target: { borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 18, alignItems: 'center', gap: 4, minWidth: 110 },
+  targets: { position: 'absolute', alignSelf: 'center', width: 240, maxWidth: '96%', alignItems: 'center' },
+  targetRow: { flexDirection: 'row', gap: 24 },
+  target: { minWidth: 78, minHeight: 64, alignItems: 'center', justifyContent: 'center' },
+  undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
+  undoLabel: { fontWeight: '700', fontSize: 15, fontVariant: ['tabular-nums'], padding: 4, borderRadius: 4 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
   dialog: { width: '100%', maxWidth: 420, gap: 4, padding: 10, borderRadius: 12, borderWidth: 1 },
   heading: { fontSize: 15, fontWeight: '700', flexShrink: 1 },
