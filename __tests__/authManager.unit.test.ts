@@ -443,6 +443,40 @@ describe('foreground auth recovery', () => {
     expect(auth.hasAuthSessionExpired()).toBe(false);
   });
 
+  test('an Axios refresh timeout preserves the session and allows one recovery request after backoff', async () => {
+    const auth = require('@/utils/tokenService');
+    const old = jwt(1);
+    const fresh = jwt(1, 3600);
+    const timeout = Object.assign(new Error('timeout of 10000ms exceeded'), {
+      name: 'AxiosError',
+      code: 'ECONNABORTED',
+      isAxiosError: true,
+    });
+    await auth.saveTokens(old, 'old-refresh', { id: 1 }, 'device-1');
+    mockAxiosPost.mockRejectedValueOnce(timeout);
+
+    await expect(auth.refreshToken()).resolves.toBeNull();
+    expect(console.error).not.toHaveBeenCalled();
+    expect(auth.getLastRefreshFailure()).toMatchObject({ kind: 'network' });
+    expect(auth.hasAuthSessionExpired()).toBe(false);
+    await expect(auth.getAccessToken()).resolves.toBe(old);
+    await expect(auth.getRefreshToken()).resolves.toBe('old-refresh');
+    await expect(auth.getDeviceSessionId()).resolves.toBe('device-1');
+
+    jest.advanceTimersByTime(4_999);
+    await expect(Promise.all([auth.refreshToken(), auth.refreshToken()])).resolves.toEqual([null, null]);
+    expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(1);
+    mockAxiosPost.mockResolvedValueOnce({
+      data: { accessToken: fresh, refreshToken: 'fresh-refresh', profile: { id: 1 } },
+    });
+    await expect(Promise.all([auth.refreshToken(), auth.refreshToken()])).resolves.toEqual([fresh, fresh]);
+    expect(mockAxiosPost).toHaveBeenCalledTimes(2);
+    await expect(auth.getRefreshToken()).resolves.toBe('fresh-refresh');
+    expect(auth.hasAuthSessionExpired()).toBe(false);
+  });
+
   test('a failed expedited server retry retains backoff and repeated foreground events are rate limited', async () => {
     const auth = require('@/utils/tokenService');
     await auth.saveTokens(jwt(1), 'old-refresh');
