@@ -22,7 +22,23 @@ export type Ticket = {
   canDelete?: boolean;
 };
 
-export type Board = { tickets: Ticket[]; userId: number };
+export type PendingAction = {
+  requestId: string;
+  ticketId: number;
+  action: 'delete' | 'complete';
+  remainingMs: number;
+};
+
+export type Board = { tickets: Ticket[]; userId: number; pending?: PendingAction[] };
+
+export function projectTickets(tickets: Ticket[], actions: PendingAction[]): Ticket[] {
+  const byTicket = new Map(actions.map(action => [action.ticketId, action.action]));
+  return tickets.flatMap(ticket => {
+    const action = byTicket.get(ticket.id);
+    if (action === 'delete') return [];
+    return [action === 'complete' ? { ...ticket, status: 'CLOSED' } : ticket];
+  });
+}
 
 export function allowedStatuses(ticket: Ticket, viewerId: number): Status[] {
   const owner = ticket.ownerId === viewerId;

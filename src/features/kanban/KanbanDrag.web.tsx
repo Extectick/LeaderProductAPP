@@ -44,14 +44,14 @@ export function Draggable({ id, children, enabled, onDragChange, onMenu }: DragP
   );
 }
 
-export function DropColumn({ children, onDropTask }: { onDropTask: (id: number) => void; children: ReactNode }) {
+export function DropColumn({ children, onDropTask, bare }: { bare?: boolean; onDropTask: (id: number) => void; children: ReactNode }) {
   const column = useRef<HTMLDivElement>(null);
   const depth = useRef(0);
   const tint = useThemeColor({}, 'tint');
   useEffect(() => {
     function reset() {
       depth.current = 0;
-      if (column.current) column.current.style.boxShadow = '';
+      if (column.current) { column.current.style.boxShadow = ''; column.current.style.filter = ''; }
     }
     document.addEventListener('dragend', reset);
     document.addEventListener('drop', reset);
@@ -68,7 +68,10 @@ export function DropColumn({ children, onDropTask }: { onDropTask: (id: number) 
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
-        if (depth.current++ === 0) event.currentTarget.style.boxShadow = `inset 0 0 0 2px ${tint}`;
+        if (depth.current++ === 0) {
+          if (bare) event.currentTarget.style.filter = 'drop-shadow(0 2px 6px currentColor)';
+          else event.currentTarget.style.boxShadow = `inset 0 0 0 2px ${tint}`;
+        }
       }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes(dragType)) return;
@@ -76,7 +79,10 @@ export function DropColumn({ children, onDropTask }: { onDropTask: (id: number) 
         event.dataTransfer.dropEffect = 'move';
       }}
       onDragLeave={() => {
-        if (depth.current > 0 && --depth.current === 0 && column.current) column.current.style.boxShadow = '';
+        if (depth.current > 0 && --depth.current === 0 && column.current) {
+          column.current.style.boxShadow = '';
+          column.current.style.filter = '';
+        }
       }}
       onDrop={(event) => {
         if (!event.dataTransfer.types.includes(dragType)) return;

@@ -13,6 +13,6 @@ export function Draggable({ children }: DragProps) {
   return <>{children}</>;
 }
 
-export function DropColumn({ children }: { onDropTask: (id: number) => void; children: ReactNode }) {
+export function DropColumn({ children }: { bare?: boolean; onDropTask: (id: number) => void; children: ReactNode }) {
   return <>{children}</>;
 }
