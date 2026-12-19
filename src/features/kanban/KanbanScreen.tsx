@@ -353,8 +353,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   function drop(id: number, action: Status | 'delete') {
     const ticket = board?.tickets.find(item => item.id === id);
     if (ticket && !actions.some(row => row.ticketId === id)) {
-      if (action === 'delete' && ticket.canDelete) setDeletion(ticket);
-      else void mutate(ticket, action);
+      void mutate(ticket, action);
     }
     // The dragged element can move to another column before the browser fires dragend.
     onDragChange(null);
