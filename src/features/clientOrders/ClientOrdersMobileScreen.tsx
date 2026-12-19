@@ -100,6 +100,7 @@ import { useOrderScreenActivity } from './hooks/useOrderScreenActivity';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React from 'react';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { AndroidOrderPages } from './screen/mobile/AndroidOrderPages';
 import PagerView, {
   type ClientOrdersPagerRef,
   type PagerViewOnPageSelectedEvent,
@@ -2613,7 +2614,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   const handleEditorSectionChange = React.useCallback((nextSection: EditorSection) => {
     const nextTarget = nextSection === 'items' ? 1 : 0;
     const sectionChanged = nextTarget !== editorPagerTargetRef.current;
-    if (!sectionChanged) return;
+    if (!sectionChanged && Platform.OS !== 'android') return;
     Keyboard.dismiss();
     editorFocusedTargetRef.current = null;
     setEditorKeyboardVisible(false);
@@ -2871,7 +2872,8 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   // underneath the stationary header and its blur.
   const editorTopPadding = Math.max(
     (Platform.OS === 'web' ? 0 : safeTop) + MOBILE_ORDER_DOCUMENT_HEADER_HEIGHT,
-    headerBottomOffset,
+    // Another screen can still own the shared notification inset on return.
+    Platform.OS === 'android' ? 0 : headerBottomOffset,
   );
   const showDocumentOpenLoader = documentContentLoading || !!workspace.pendingDetail;
   const defaultsNotice = !workspace.readOnly && workspace.draft.counterpartyGuid
@@ -3057,6 +3059,10 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   ]);
   const editorPages = React.useMemo(() => !renderEditor ? null : (
     <GestureDetector gesture={editorPageSwipeGesture}>
+      <View collapsable={false} style={styles.editorPager}>
+      {Platform.OS === 'android' ? (
+        <AndroidOrderPages section={section} header={editorHeaderPage} items={editorItemsPage} />
+      ) : (
       <NativeAnimatedPagerView
         ref={editorPagerRef as any}
         style={styles.editorPager}
@@ -3092,6 +3098,8 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
           {editorItemsPage}
         </View>
       </NativeAnimatedPagerView>
+      )}
+      </View>
     </GestureDetector>
   ), [renderEditor, editorPageSwipeGesture, section, editorPagerScrollHandler,
     handleEditorPageSelected, editorHeaderPage, editorItemsPage]);

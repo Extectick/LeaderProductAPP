@@ -390,11 +390,11 @@ export default function DateTimeInput({
   const ensureModule = useCallback(async () => {
     if (pickerMod) return pickerMod;
     try {
-      const module = await import('@react-native-community/datetimepicker');
+      const module = require('@react-native-community/datetimepicker') as DateTimePickerModule;
       setPickerMod(module);
       return module;
     } catch {
-      Alert.alert('Нужен модуль даты', 'Установите @react-native-community/datetimepicker и перезапустите приложение.');
+      if (Platform.OS !== 'android') Alert.alert('Нужен модуль даты', 'Установите @react-native-community/datetimepicker и перезапустите приложение.');
       return null;
     }
   }, [pickerMod]);
@@ -416,7 +416,10 @@ export default function DateTimeInput({
     }
 
     const module = await ensureModule();
-    if (!module) return;
+    if (!module || (Platform.OS === 'android' && !module.DateTimePickerAndroid)) {
+      if (Platform.OS === 'android') openWebModal();
+      return;
+    }
 
     const current = applyPrecision(safeDate(value), timePrecision, safeMinuteStep);
     const currentBounds = resolveBounds(minDate, maxDate, disabledPast, disabledFuture);
@@ -428,9 +431,21 @@ export default function DateTimeInput({
       androidOpenRef.current = true;
       const { DateTimePickerAndroid } = module as any;
 
-      DateTimePickerAndroid.open({
+      const onError = () => {
+        androidOpenRef.current = false;
+        openWebModal();
+      };
+      const present = (options: Record<string, unknown>) => {
+        try {
+          DateTimePickerAndroid.open({ ...options, onError });
+        } catch {
+          onError();
+        }
+      };
+      present({
         mode: 'date',
-        value: current,
+        value: pickerMinimumDate && current < pickerMinimumDate ? pickerMinimumDate
+          : pickerMaximumDate && current > pickerMaximumDate ? pickerMaximumDate : current,
         is24Hour: true,
         minimumDate: pickerMinimumDate,
         maximumDate: pickerMaximumDate,
@@ -449,7 +464,7 @@ export default function DateTimeInput({
             return;
           }
 
-          DateTimePickerAndroid.open({
+          present({
             mode: 'time',
             value: current,
             is24Hour: true,
@@ -685,7 +700,7 @@ export default function DateTimeInput({
         </Modal>
       ) : null}
 
-      {Platform.OS === 'web' && webVisible ? (
+      {webVisible ? (
         <Modal transparent animationType="fade" visible onRequestClose={() => setWebVisible(false)}>
           <View style={styles.backdropDark}>
             <Pressable style={styles.backdropHitArea} onPress={closeFromBackdrop(() => setWebVisible(false))} />
