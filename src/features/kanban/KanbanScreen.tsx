@@ -344,7 +344,7 @@ const styles = StyleSheet.create({
   taskTitle: { fontSize: 15, fontWeight: '700' },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1 },
   popupLayer: { flex: 1 },
-  targets: { position: 'absolute', left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 12, paddingHorizontal: 16 },
+  targets: { position: 'absolute', alignSelf: 'center', width: 280, maxWidth: '96%', flexDirection: 'row', justifyContent: 'center', gap: 12 },
   target: { borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 18, alignItems: 'center', gap: 4, minWidth: 110 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
   dialog: { width: '100%', maxWidth: 420, gap: 4, padding: 10, borderRadius: 12, borderWidth: 1 },
