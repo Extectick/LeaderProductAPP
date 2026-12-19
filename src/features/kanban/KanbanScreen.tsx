@@ -1,5 +1,5 @@
 import { AppHeader } from '@/components/AppHeader';
-import { purgeDeletedFeedback } from '../feedback/feedbackSession';
+import { clearDeletedFeedbackMarker, purgeDeletedFeedback } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import { Colors, type ThemeKey } from '@/constants/Colors';
@@ -54,6 +54,8 @@ function KanbanBoard({ userId }: { userId: number }) {
   const router = useRouter();
   const lastService = useOptionalLastServiceRoute();
   const [viewMode, setViewMode] = useState<'board' | 'list' | 'trash'>('board');
+  const showTrash = useRef(false);
+  const trashRead = useRef<AbortController | null>(null);
   const [trash, setTrash] = useState<Ticket[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
   const dragScroll = useBoardDragScroll();
@@ -105,7 +107,10 @@ function KanbanBoard({ userId }: { userId: number }) {
     setOptimistic(null);
     setHidden(null);
     setQuick(null);
+    trashRead.current?.abort();
+    trashRead.current = null;
     setTrash([]);
+    setTrashLoading(false);
     setDraft(null);
     setAssignees(null);
     updateActions([]);
@@ -116,6 +121,36 @@ function KanbanBoard({ userId }: { userId: number }) {
     setMenu(null);
     setLoadError('Доступ к канбану выдаёт администратор.');
   }, [updateActions]);
+
+  const loadTrash = useCallback(async () => {
+    if (!active.current || !showTrash.current || pending.current) return;
+    trashRead.current?.abort();
+    const controller = new AbortController();
+    trashRead.current = controller;
+    setTrashLoading(true);
+    try {
+      const response = await httpRequest<undefined, { tickets: Ticket[] }>('/api/kanban/trash', {
+        expectedUserId: userId, signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if ([401, 403, 404].includes(response.status)) {
+        deny();
+      } else if (response.ok && response.data) {
+        setTrash(response.data.tickets);
+      } else {
+        setError(response.message || 'Не удалось загрузить корзину.');
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error ? failure.message : 'Не удалось загрузить корзину.');
+      }
+    } finally {
+      if (trashRead.current === controller) {
+        trashRead.current = null;
+        setTrashLoading(false);
+      }
+    }
+  }, [deny, userId]);
 
   const load = useCallback(async function refresh() {
     if (!active.current) return;
@@ -143,9 +178,11 @@ function KanbanBoard({ userId }: { userId: number }) {
             purgeDeletedFeedback(userId, action.ticketId);
           }
         }
+        for (const ticket of response.data.tickets) clearDeletedFeedbackMarker(userId, ticket.id);
         updateActions(incoming);
         setBoard(response.data);
         setLoadError('');
+        if (!dirty.current) void loadTrash();
       } else {
         setLoadError('Не удалось загрузить доску. Ожидаем подключения.');
         retry.current = setTimeout(() => void refresh(), 5_000);
@@ -156,7 +193,7 @@ function KanbanBoard({ userId }: { userId: number }) {
         if (dirty.current && !dragging.current) void refresh();
       }
     }
-  }, [deny, updateActions, userId]);
+  }, [deny, loadTrash, updateActions, userId]);
 
   useFocusEffect(useCallback(() => {
     active.current = true;
@@ -170,6 +207,10 @@ function KanbanBoard({ userId }: { userId: number }) {
       setMenu(null);
       setDeletion(null);
       connection.disconnect();
+      trashRead.current?.abort();
+      trashRead.current = null;
+      setTrashLoading(false);
+      setTrash([]);
       readRef.current?.abort();
       readRef.current = null;
       dirty.current = false;
@@ -284,6 +325,9 @@ function KanbanBoard({ userId }: { userId: number }) {
 
   function beginMutation() {
     pending.current = true;
+    trashRead.current?.abort();
+    trashRead.current = null;
+    setTrashLoading(false);
     readRef.current?.abort();
     readRef.current = null;
     setBusy(true);
@@ -339,7 +383,10 @@ function KanbanBoard({ userId }: { userId: number }) {
       forgetTicketHistory(ticket.id);
     }
     if (trashed) history.trashed.set(ticket.id, changedTicket);
-    else if (trashed === false) history.trashed.delete(ticket.id);
+    else if (trashed === false) {
+      history.trashed.delete(ticket.id);
+      clearDeletedFeedbackMarker(userId, ticket.id);
+    }
     applyChange(ticket.id, { ...result, trashed, ticket: result.ticket ?? changedTicket }, assignment?.assignee);
     if (replay) {
       history[replay.replay].pop();
@@ -392,7 +439,6 @@ function KanbanBoard({ userId }: { userId: number }) {
       setOptimistic(null);
       setHidden(null);
       finishMutation();
-      if (viewMode === 'trash') void loadTrash();
     }
   }
 
@@ -489,6 +535,17 @@ function KanbanBoard({ userId }: { userId: number }) {
     onDragChange(null);
   }
 
+  function selectView(mode: typeof viewMode) {
+    showTrash.current = mode === 'trash';
+    setViewMode(mode);
+    if (showTrash.current && board) void loadTrash();
+    else {
+      trashRead.current?.abort();
+      trashRead.current = null;
+      setTrashLoading(false);
+    }
+  }
+
   function openTicket(ticket: Ticket) {
     void continueBoard(() => router.push({
       pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' },
@@ -512,19 +569,6 @@ function KanbanBoard({ userId }: { userId: number }) {
       setError(failure instanceof Error ? failure.message : 'Не удалось загрузить исполнителей.');
     } finally {
       setAssignLoading(false);
-    }
-  }
-
-  async function loadTrash() {
-    setTrashLoading(true);
-    try {
-      const response = await httpRequest<undefined, { tickets: Ticket[] }>('/api/kanban/trash', { expectedUserId: userId });
-      if (!response.ok || !response.data) throw new Error(response.message || 'Не удалось загрузить корзину.');
-      setTrash(response.data.tickets);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Не удалось загрузить корзину.');
-    } finally {
-      setTrashLoading(false);
     }
   }
 
@@ -578,12 +622,9 @@ function KanbanBoard({ userId }: { userId: number }) {
           else router.replace('/services');
         })}
         rightSlot={<View style={styles.headerActions}>
-          <HeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => setViewMode('board')} />
-          <HeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => setViewMode('list')} />
-          <HeaderAction icon="trash-outline" label="Корзина" colors={colors} selected={viewMode === 'trash'} onPress={() => {
-            setViewMode('trash');
-            void loadTrash();
-          }} />
+          <HeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => selectView('board')} />
+          <HeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
+          <HeaderAction icon="trash-outline" label="Корзина" colors={colors} selected={viewMode === 'trash'} onPress={() => selectView('trash')} />
           <HeaderAction icon="add" label="Новая задача" colors={colors} onPress={() => void openNewTask()} />
         </View>}
       />

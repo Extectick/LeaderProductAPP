@@ -18,6 +18,10 @@ export function isFeedbackDeleted(userId: number, ticketId: number) {
   return deletedTickets.get(userId)?.has(ticketId) ?? false;
 }
 
+export function clearDeletedFeedbackMarker(userId: number, ticketId: number) {
+  deletedTickets.get(userId)?.delete(ticketId);
+}
+
 export function subscribeDeletedFeedback(userId: number, listener: (ticketId: number) => void) {
   const notice = (owner: number, ticketId: number) => { if (owner === userId) listener(ticketId); };
   deletionListeners.add(notice);
