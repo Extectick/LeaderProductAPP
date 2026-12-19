@@ -35,7 +35,7 @@ import { HelpApiError } from '../help/helpApi';
 import { clearFeedbackLists, persistFeedbackList, readFeedbackList } from './feedbackListDisk';
 import { mergeFeedbackDetail } from './feedbackHistory';
 import { cacheFeedbackDetail, clearCachedFeedbackHistory, readCachedFeedbackDetail } from './feedbackHistoryCache';
-import { useFeedbackSession, type FeedbackListSnapshot } from './feedbackSession';
+import { isFeedbackDeleted, subscribeDeletedFeedback, useFeedbackSession, type FeedbackListSnapshot } from './feedbackSession';
 import { helpListDate } from '../help/helpUiUtils';
 import { subscribeFeedbackNotices } from './feedbackPush';
 import { clearPending, detachFeedbackPending, emptyDraft, outboxFilesKey, serializeFeedbackComposer, readDraft, readFiles, readPending, writeDraft, writeFiles, writePending, type Draft, type Pending } from './feedbackStorage';
@@ -97,7 +97,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   const network = useServerStatus();
   const c = useHelpTheme();
   const session = useFeedbackSession();
-  const [detail, setDetail] = useState<Detail | undefined>(() => id === 'new' ? undefined : session.details.get(id));
+  const [detail, setDetail] = useState<Detail | undefined>(() => id === 'new' || isFeedbackDeleted(userId, id) ? undefined : session.details.get(id));
   const [accessDenied, setAccessDenied] = useState(false);
   const refreshVersion = useRef(0);
   const fetching = useRef(false);
@@ -183,6 +183,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   }, [session]);
 
   const acceptPage = useCallback((page: Detail, beforeId?: number) => {
+    if (isFeedbackDeleted(userId, page.ticket.id)) return;
     const prior = detailRef.current;
     const result = mergeFeedbackDetail(prior, page, beforeId);
     const checkedAt = beforeId === undefined ? Date.now() : prior && feedbackDetailCheckedAt.get(prior);
@@ -196,10 +197,10 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   }, [rememberDetail, userId]);
 
   useEffect(() => {
-    if (id === 'new' || detailRef.current) return;
+    if (id === 'new' || detailRef.current || isFeedbackDeleted(userId, id)) return;
     let active = true;
     void readCachedFeedbackDetail(userId, id).then(cached => {
-      if (!active || denied.current || !cached) return;
+      if (!active || denied.current || !cached || isFeedbackDeleted(userId, id)) return;
       const fresh = detailRef.current;
       const result = fresh ? mergeFeedbackDetail(cached, fresh) : cached;
       const checkedAt = fresh && feedbackDetailCheckedAt.get(fresh);
@@ -232,8 +233,19 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
     return true;
   }, [id, session, userId]);
 
+  useEffect(() => {
+    if (id === 'new') return;
+    const remove = (deletedId: number) => {
+      if (deletedId !== id) return;
+      revokeDetail(new HelpApiError('Обращение удалено', 404));
+      setError('Обращение удалено');
+    };
+    if (isFeedbackDeleted(userId, id)) remove(id);
+    return subscribeDeletedFeedback(userId, remove);
+  }, [id, revokeDetail, userId]);
+
   const refresh = useCallback(async () => {
-    if (id === 'new' || lock.current || fetching.current) return;
+    if (id === 'new' || isFeedbackDeleted(userId, id) || lock.current || fetching.current) return;
     fetching.current = true;
     const version = ++refreshVersion.current;
     try {
@@ -248,7 +260,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
     } finally {
       fetching.current = false;
     }
-  }, [acceptPage, api, id, revokeDetail]);
+  }, [acceptPage, api, id, revokeDetail, userId]);
 
   const summaryRef = useRef(summary);
   summaryRef.current = summary;
@@ -656,7 +668,11 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
     }
   }
 
+  useEffect(() => subscribeDeletedFeedback(userId, () => updateList()), [userId]);
+
   const save = useCallback((next: FeedbackListSnapshot) => {
+    const tickets = next.tickets.filter(ticket => !isFeedbackDeleted(userId, ticket.id));
+    if (tickets.length !== next.tickets.length) next = { ...next, tickets };
     const previous = session.lists.get(listKey);
     if (previous !== next) {
       session.lists.set(listKey, next);
@@ -676,7 +692,7 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
       void readFeedbackList(userId, scope).then(saved => {
         if (!saved || serverAnswered || pending.current !== request || session.lists.has(listKey)) return;
         const firstLoad = session.canManage === undefined;
-        session.lists.set(listKey, saved);
+        session.lists.set(listKey, { ...saved, tickets: saved.tickets.filter(ticket => !isFeedbackDeleted(userId, ticket.id)) });
         setFailure(null);
         if (firstLoad) session.canManage = saved.canManage;
         if (firstLoad && saved.canManage && scope === 'mine') setScope('queue');

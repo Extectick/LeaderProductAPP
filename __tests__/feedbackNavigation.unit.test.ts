@@ -3,7 +3,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { BackHandler, StyleSheet, Text } from 'react-native';
 import { AuthContext } from '../context/AuthContext';
 import FeedbackScreen from '../src/features/feedback/FeedbackScreen';
-import { FeedbackSessionProvider } from '../src/features/feedback/feedbackSession';
+import { FeedbackSessionProvider, purgeDeletedFeedback } from '../src/features/feedback/feedbackSession';
 import type { Detail, Ticket } from '../src/features/feedback/feedbackApi';
 import { readDraft, writeDraft } from '../src/features/feedback/feedbackStorage';
 import { feedbackRequest } from '../src/features/help/helpApi';
@@ -36,7 +36,10 @@ jest.mock('react-native-reanimated', () => ({
 }));
 jest.mock('../components/Navigation/AppSceneTransition', () => ({ useAppSceneUnderlayMotion: () => null }));
 jest.mock('../src/shared/network/useServerStatus', () => ({ useServerStatus: () => ({ isReachable: true }) }));
-jest.mock('../src/features/help/helpApi', () => ({ feedbackRequest: jest.fn() }));
+jest.mock('../src/features/help/helpApi', () => ({
+  feedbackRequest: jest.fn(),
+  HelpApiError: class extends Error { status: number; constructor(message: string, code: number) { super(message); this.status = code; } },
+}));
 jest.mock('../src/features/help/helpTheme', () => ({ useHelpTheme: () => ({}), useHelpReducedMotion: () => true }));
 jest.mock('../src/features/help/helpActivity', () => ({ publishHelpActivity: () => () => {} }));
 jest.mock('../src/features/help/helpAttachmentDrafts', () => ({}));
@@ -332,4 +335,15 @@ test('Android hardware back from a direct Kanban chat link restores the board wh
   } finally {
     listener.mockRestore();
   }
+});
+
+test('confirmed Kanban deletion removes an already open chat and rejects stale cached details', async () => {
+  mockRoute.params = { feedbackId: '42', from: 'kanban' };
+  jest.mocked(feedbackRequest).mockResolvedValue(detail);
+  await act(async () => { view = TestRenderer.create(screen()); });
+  expect(host('Timeline').props.messages).toHaveLength(1);
+  await act(async () => purgeDeletedFeedback(7, 42));
+  expect(host('Timeline').props.messages).toHaveLength(0);
+  await act(async () => { view.unmount(); view = TestRenderer.create(screen()); });
+  expect(host('Timeline').props.messages).toHaveLength(0);
 });
