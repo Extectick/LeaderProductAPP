@@ -1,4 +1,3 @@
-import { AppWorkspaceHeader } from '@/components/ui/AppWorkspaceHeader';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import { Colors, type ThemeKey } from '@/constants/Colors';
@@ -33,7 +32,9 @@ function KanbanBoard({ userId }: { userId: number }) {
   const router = useRouter();
   const lastService = useOptionalLastServiceRoute();
   const [boardWidth, setBoardWidth] = useState(width);
-  const wide = boardWidth >= 900;
+  const columnWidth = boardWidth >= 900
+    ? Math.max(180, Math.floor(boardWidth / columns.length))
+    : Math.max(180, Math.min(boardWidth - 36, 345));
   const [board, setBoard] = useState<Board | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -141,13 +142,15 @@ function KanbanBoard({ userId }: { userId: number }) {
   return (
     <View style={[styles.page, { backgroundColor: colors.background, paddingTop: top, paddingBottom: bottom }]}>
       <View style={[styles.header, { borderBottomColor: colors.inputBorder }]}>
-        <AppWorkspaceHeader colors={{ panel: colors.cardBackground, text: colors.text, muted: colors.secondaryText }} contentSurface="plain"
-          leading={<Action label="К сервисам" icon="arrow-back" iconOnly colors={colors} onPress={() => {
-            lastService?.clearLastServiceRoute();
-            router.replace('/services');
-          }} />}>
-          <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.text }]}>Канбан</Text>
-        </AppWorkspaceHeader>
+        <Pressable accessibilityRole="button" accessibilityLabel="К сервисам" style={({ pressed }) => [
+          styles.back, { opacity: pressed ? 0.65 : 1 },
+        ]} onPress={() => {
+          lastService?.clearLastServiceRoute();
+          router.replace('/services');
+        }}>
+          <Ionicons name="arrow-back" size={20} color={colors.text} />
+        </Pressable>
+        <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.text }]}>Канбан</Text>
       </View>
       {!board ? (
         <View style={styles.center}>
@@ -165,8 +168,8 @@ function KanbanBoard({ userId }: { userId: number }) {
               const statusColor = [colors.secondaryText, colors.tint, colors.tint, colors.tint, colors.success][index];
               return (
                 <View key={column.key} style={[
-                  styles.column, { width: wide ? Math.max(240, (boardWidth - 24 - 12 * (columns.length - 1)) / columns.length) : Math.max(180, Math.min(boardWidth - 44, 345)),
-                    borderColor: colors.inputBorder, backgroundColor: colors.cardBackground },
+                  styles.column, { width: columnWidth },
+                  index > 0 && { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.inputBorder },
                 ]}>
                   <DropColumn onDropTask={(id) => {
                     const ticket = board.tickets.find((item) => item.id === id);
@@ -174,7 +177,7 @@ function KanbanBoard({ userId }: { userId: number }) {
                   }}>
                     <View style={styles.columnHeader}>
                       <View style={[styles.dot, { backgroundColor: statusColor }]} />
-                      <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>{column.title}</Text>
+                      <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 14, flexShrink: 1 }}>{column.title}</Text>
                       <Text style={[styles.count, { color: colors.secondaryText }]}>{tickets.length}</Text>
                     </View>
                     <ScrollView nestedScrollEnabled contentContainerStyle={styles.cards}>
@@ -182,7 +185,7 @@ function KanbanBoard({ userId }: { userId: number }) {
                       {tickets.map((ticket) => {
                         const movable = allowedStatuses(ticket, viewerId).length > 0;
                         const card = (
-                          <View style={[styles.task, { borderColor: colors.inputBorder, backgroundColor: colors.background }]}>
+                          <View style={[styles.task, { borderColor: colors.inputBorder, backgroundColor: colors.cardBackground }]}>
                             <Pressable accessibilityRole="button" onPress={() => router.push({
                               pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' },
                             })} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, gap: 5 })}>
@@ -222,20 +225,20 @@ function KanbanBoard({ userId }: { userId: number }) {
   );
 }
 
-function Action({ label, icon, colors, disabled, compact, iconOnly, onPress }: {
+function Action({ label, icon, colors, disabled, compact, onPress }: {
   label: string; icon?: keyof typeof Ionicons.glyphMap; colors: Palette;
-  disabled?: boolean; compact?: boolean; iconOnly?: boolean; onPress: () => void;
+  disabled?: boolean; compact?: boolean; onPress: () => void;
 }) {
   const foreground = colors.text;
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.action, compact && styles.compactAction, iconOnly && styles.iconAction, {
+      style={({ pressed }) => [styles.action, compact && styles.compactAction, {
         backgroundColor: colors.cardBackground,
         borderColor: colors.inputBorder,
         opacity: disabled ? 0.5 : pressed ? 0.75 : 1,
       }]}>
       {icon ? <Ionicons name={icon} size={17} color={foreground} /> : null}
-      {iconOnly ? null : <Text style={{ color: foreground, fontWeight: '600', fontSize: compact ? 12 : 14 }}>{label}</Text>}
+      <Text style={{ color: foreground, fontWeight: '600', fontSize: compact ? 12 : 14 }}>{label}</Text>
     </Pressable>
   );
 }
@@ -243,13 +246,14 @@ function Action({ label, icon, colors, disabled, compact, iconOnly, onPress }: {
 const styles = StyleSheet.create({
   page: { flex: 1 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 12 },
-  header: { borderBottomWidth: StyleSheet.hairlineWidth },
-  pageTitle: { fontSize: 20, fontWeight: '700' },
+  header: { flexDirection: 'row', alignItems: 'center', minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth },
+  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  pageTitle: { fontSize: 17, fontWeight: '700' },
   feedback: { paddingHorizontal: 12, paddingBottom: 8 },
   board: { flex: 1 },
-  columns: { padding: 12, gap: 12 },
-  column: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
-  columnHeader: { flexDirection: 'row', alignItems: 'center', gap: 7, padding: 10, minHeight: 56 },
+  columns: { flexGrow: 1, alignItems: 'stretch' },
+  column: { minHeight: 0 },
+  columnHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, minHeight: 38 },
   count: { marginRight: 'auto', fontVariant: ['tabular-nums'] },
   dot: { width: 8, height: 8, borderRadius: 4 },
   cards: { gap: 8, paddingHorizontal: 10, paddingBottom: 12 },
@@ -257,7 +261,6 @@ const styles = StyleSheet.create({
   taskTitle: { fontSize: 15, fontWeight: '700' },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1 },
   compactAction: { minHeight: 34, paddingHorizontal: 7, gap: 4 },
-  iconAction: { width: 40, paddingHorizontal: 0, justifyContent: 'center', borderRadius: 20 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
   dialog: { width: '100%', maxWidth: 420, gap: 8, padding: 16, borderRadius: 16 },
   heading: { fontSize: 19, fontWeight: '700', flexShrink: 1 },

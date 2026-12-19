@@ -35,7 +35,7 @@ export function DropColumn({ children, onDropTask }: { onDropTask: (id: number) 
   return (
     <div
       ref={column}
-      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, borderRadius: 14 }}
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
