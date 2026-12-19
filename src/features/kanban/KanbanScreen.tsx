@@ -18,7 +18,7 @@ import { connectKanban } from './kanbanSocket';
 import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets } from './board';
 
 type MoveHistory = { ticketId: number; before: Status; after: Status; version: string };
-type Redo = { ticketId: number; status: Status | "delete"; move?: MoveHistory };
+type Redo = { ticketId: number; status: Status | "delete"; version: string; move?: MoveHistory };
 
 function createRequestId() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
@@ -259,7 +259,7 @@ function KanbanBoard({ userId }: { userId: number }) {
         if (version) {
           if (replay === 'undo') {
             moveHistory.current = null;
-            redoHistory.current = { ticketId: ticket.id, status: ticket.status, move: {
+            redoHistory.current = { ticketId: ticket.id, status: ticket.status, version, move: {
               ticketId: ticket.id, before: status, after: ticket.status, version,
             }};
           } else {
@@ -300,7 +300,10 @@ function KanbanBoard({ userId }: { userId: number }) {
       if (!active.current) return;
       if (response.status === 401) deny();
       else if (response.ok && response.data?.ok) {
-        redoHistory.current = { ticketId: action.ticketId, status: action.action === "delete" ? "delete" : "CLOSED" };
+        const version = board?.tickets.find(ticket => ticket.id === action.ticketId)?.updatedAt;
+        redoHistory.current = version
+          ? { ticketId: action.ticketId, status: action.action === "delete" ? "delete" : "CLOSED", version }
+          : null;
         updateActions(actionsRef.current.filter(row => row.requestId !== action.requestId));
       } else setError(response.message || 'Не удалось отменить действие.');
     } catch {
@@ -319,7 +322,7 @@ function KanbanBoard({ userId }: { userId: number }) {
           event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)) return;
       const target = event.target;
       if (target instanceof HTMLElement && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role=textbox]')) return;
-      const key = event.key.toLowerCase();
+      const key = event.code === 'KeyZ' ? 'z' : event.code === 'KeyY' ? 'y' : event.key.toLowerCase();
       if (key === 'z' && !event.shiftKey) {
         const last = actionsRef.current.at(-1);
         if (last) {
@@ -336,7 +339,7 @@ function KanbanBoard({ userId }: { userId: number }) {
       } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
         const redo = redoHistory.current;
         const ticket = board?.tickets.find(row => row.id === redo?.ticketId);
-        if (!ticket || !redo || (redo.move && ticket.updatedAt !== redo.move.version)) return;
+        if (!ticket || !redo || ticket.updatedAt !== redo.version) return;
         event.preventDefault();
         if (redo.status === 'delete') {
           if (ticket.canDelete) setDeletion(ticket);
