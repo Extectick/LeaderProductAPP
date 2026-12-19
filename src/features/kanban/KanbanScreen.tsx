@@ -616,7 +616,8 @@ function KanbanBoard({ userId }: { userId: number }) {
 
   return (
     <View style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
-      <AppHeader compact entranceMotion="none" title="Канбан" icon="albums-outline"
+      <AppHeader compact tight={width < 420} showServerStatus={width >= 520}
+        entranceMotion="none" title="Канбан" icon="albums-outline"
         onBack={() => void continueBoard(() => {
           lastService?.clearLastServiceRoute();
           if (router.canGoBack()) router.back();
@@ -849,7 +850,7 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 12 },
   headerActions: { flexDirection: 'row', gap: 2 },
-  headerAction: { width: 36, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  headerAction: { width: 34, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
   chatList: { paddingHorizontal: 16, paddingBottom: 16 },
   chatRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   chatTitle: { flex: 1, gap: 4 },
