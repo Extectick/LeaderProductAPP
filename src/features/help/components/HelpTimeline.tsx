@@ -15,7 +15,7 @@ import { createHelpImageCache, HelpImageCacheContext, HelpMediaLoadingContext } 
 import { useHelpReducedMotion, useHelpTheme } from '../helpTheme';
 import { HelpUnreadSeparator, HelpHistoryStatus, HelpJumpToLatest } from './HelpTimelineIndicators';
 import {HelpTimelineDates,HelpInlineDate,HelpInlineDateContext,helpDatePinTop,HELP_DATE_PILL_HEIGHT,type HelpDateMarker,type HelpDatePresentation} from './HelpTimelineDates';
-import { hasNativeChatLayout, hasNativeAtomicTailMotion } from './HelpNativeChatLayout';
+import { hasNativeChatLayout as supportsNativeChatLayout, hasNativeAtomicTailMotion as supportsNativeAtomicTailMotion } from './HelpNativeChatLayout';
 import { HELP_COMPOSER_ACTION_RIGHT } from '../helpLayout';
 import { HELP_LATEST_SCROLL_BEZIER, helpLatestNavigationMotion, hiddenHelpLatest, updateHelpLatestAffordance } from '../helpJumpToLatestModel';
 import {HelpMessageArrival,HelpMessageArrivalContext,HelpArrivalGeometryContext,helpArrivalIdentity} from './HelpMessageArrival';
@@ -35,6 +35,8 @@ export type HelpTimelineHandle = {
 };
 export type HelpLatestControlState={visible:boolean;count:number;loading:boolean};
 type Props = {
+  /** Use measured latest opening and ScrollView geometry outside the native Help chat host. */
+  standalone?: boolean;
   prepareBeforeEntry?: boolean;
   obscuredBottom?:{current:number};
   pendingMessages?:readonly HelpPending[]; renderPending?:(item:HelpPending)=>React.ReactElement;
@@ -43,7 +45,7 @@ type Props = {
   messages: HelpMessage[]; nativeID: string; headerHeight: number; dockHeight: number;
   navigationTarget?: HelpNavigationTarget | null; firstUnreadSequence?: number | null;
   hasOlder?: boolean; hasNewer?: boolean; loadingOlder?: boolean; loadingNewer?: boolean;
-  loading?: boolean; online: boolean; active: boolean; unreadCount?: number;
+  loading?: boolean; showInitialLoader?: boolean; online: boolean; active: boolean; unreadCount?: number;
   hideLatestButton?: boolean;
   onLatestState?:(state:HelpLatestControlState)=>void;
   hideStickyDate?: boolean;
@@ -71,7 +73,12 @@ const rowKey = (row: HelpTimelineRow) => row.key;
 const rowType = helpTimelineRowType;
 
 /** FlashList owns history anchors; native layout owns composer geometry only while following the tail. */
-export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpTimeline(props, ref) {
+const standaloneLatest:HelpNavigationTarget = {key:-1,kind:'latest'};
+
+export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpTimeline(input, ref) {
+  const props = input.standalone && !input.navigationTarget ? {...input,navigationTarget:standaloneLatest} : input;
+  const hasNativeChatLayout = !props.standalone && supportsNativeChatLayout;
+  const hasNativeAtomicTailMotion = !props.standalone && supportsNativeAtomicTailMotion;
   const c = useHelpTheme(), reduced = useHelpReducedMotion();
   const parentImageCache=useContext(HelpImageCacheContext);
   const localImageCache=useMemo(() => createHelpImageCache(), []);
@@ -202,11 +209,11 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
   const [initialLoadingVisible,setInitialLoadingVisible]=useState(false);
   useEffect(()=>{
     setInitialLoadingVisible(false);
-    if(ready||!props.loading&&!rows.length)return;
+    if(ready || !props.loading || props.showInitialLoader === false || rows.length > 0)return;
     // Local disk hydration should not flash a network loader for a single frame.
     const timer=setTimeout(()=>setInitialLoadingVisible(true),200);
     return()=>clearTimeout(timer);
-  },[props.loading,rows.length,ready]);
+  },[props.loading,props.showInitialLoader,rows.length,ready]);
   const readyRef = useRef(false), followingRef = useRef(false), mounted = useRef(true);
   const inheritedArrivals=useContext(HelpMessageArrivalContext),localArrivals=useRef(new Set<string>());
   const arrivalWater=useRef({initialized:false,sequence:0,hasNewer:false});
@@ -462,7 +469,7 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
     // FlashList's scrollToEnd always defers the final scroll with setTimeout.
     // A measured web tail must move in the same layout commit as its cells,
     // before the browser paints changed estimates/offscreen measurements.
-    if ((hasNativeChatLayout || Platform.OS==='web' && !animated) && native?.scrollToEnd) native.scrollToEnd({animated});
+    if ((hasNativeChatLayout || (Platform.OS==='web' || live.current.standalone) && !animated) && native?.scrollToEnd) native.scrollToEnd({animated});
     else list.current?.scrollToEnd({animated});
   }, []);
   useLayoutEffect(()=>{
@@ -636,7 +643,7 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
       if(measured&&height>0&&content>0&&(settled||seededAndAligned||seededShort||alignedAndStable||measuredTail)){
         pending.active=false;readyRef.current=true;readyOpacity.setValue(1);setReady(true);inNavigation.current=false;setNavigating(false);
         setFollow(tailTarget&&!live.current.hasNewer);
-        if(tailTarget)scrollEnd(false);
+        if(tailTarget&&!live.current.standalone)scrollEnd(false);
         if(target.kind==='message'&&target.messageId)live.current.onHighlight(target.messageId);
         helpDevEvent('chat.open.positioned',{target:target.kind,initialIndex:true,settlePasses:pending.passes,elapsedMs:Date.now()-mountedAt.current});
         updateMediaRange(true);observe();return;
@@ -665,9 +672,10 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
     scrollToEnd: ({animated} = {}) => pinLatest(animated),
   }), [save,prepareJump,cancelJump,jumpDate,setFollow,pinLatest,waitForJumpReady,resetTailMotion,scrollByWheel]);
 
-  const stickyDate = ready && !outgoing && currentDate ? currentDate : null;
+  const datesReady = ready && (!props.standalone || firstContentSettled);
+  const stickyDate = datesReady && !outgoing && currentDate ? currentDate : null;
   useEffect(() => { props.onStickyDateChange?.(stickyDate); }, [stickyDate, props.onStickyDateChange]);
-  const datePresentation=useMemo<HelpDatePresentation|null>(()=>ready&&!outgoing&&dateMarkers.length?{markers:dateMarkers,scrollOffset:dateScrollOffset,scrollId:props.nativeID}:null,[ready,outgoing,dateMarkers,dateScrollOffset,props.nativeID]);
+  const datePresentation=useMemo<HelpDatePresentation|null>(()=>datesReady&&!outgoing&&dateMarkers.length?{markers:dateMarkers,scrollOffset:dateScrollOffset,scrollId:props.nativeID}:null,[datesReady,outgoing,dateMarkers,dateScrollOffset,props.nativeID]);
   const inlineDatePresentation=useMemo(()=>datePresentation?{...datePresentation,headerHeight:props.headerHeight}:null,[datePresentation,props.headerHeight]);
   useLayoutEffect(()=>{props.onDatePresentationChange?.(datePresentation);},[props.onDatePresentationChange,datePresentation]);
   useLayoutEffect(()=>{if(ready)measureDates();},[ready,rows,props.headerHeight,props.dockHeight,measureDates]);
@@ -802,7 +810,7 @@ export const HelpTimeline = forwardRef<HelpTimelineHandle, Props>(function HelpT
     })().catch(()=>{if(!mounted.current || generation!==navigationGeneration.current)return;inNavigation.current=false;setNavigating(false);readyRef.current=true;readyOpacity.setValue(1);setReady(true);cancelJump();live.current.onError('Не удалось перейти к сообщению. Попробуйте ещё раз.');});
   }, [props.navigationTarget,rows,loaded,props.headerHeight,props.dockHeight,reduced,cancelJump,observe,scrollEnd,setFollow,stopIdleSave,transition,incomingTransition,stageViewport,updateMediaRange,visible,pinLatest,animateLatest,finishLoadedLatest,settleOpening,itemStartOffset,currentBottomInset,resetTailMotion]);
   // Empty/new conversations have no anchor to resolve.
-  useEffect(()=>{if(!props.loading && !rows.length){readyRef.current=true;readyOpacity.setValue(1);setReady(true);setFollow(!props.hasNewer);}},[props.loading,rows.length,props.hasNewer,setFollow]);
+  useEffect(()=>{if(!props.standalone && !props.loading && !rows.length){readyRef.current=true;readyOpacity.setValue(1);setReady(true);setFollow(!props.hasNewer);}},[props.standalone,props.loading,rows.length,props.hasNewer,setFollow]);
   useEffect(()=>{if(!props.navigationTarget && loaded && rows.length && !readyRef.current){readyRef.current=true;readyOpacity.setValue(1);setReady(true);setFollow(!props.hasNewer);scrollEnd(false);}},[loaded,rows.length,props.navigationTarget,props.hasNewer,setFollow,scrollEnd]);
   useEffect(()=>{if(props.hasNewer)setFollow(false);},[props.hasNewer,setFollow]);
   useEffect(()=>{if(!hasNativeChatLayout && followingRef.current && readyRef.current && !inNavigation.current)scrollEnd(false);},[props.dockHeight,rows.length,scrollEnd]);

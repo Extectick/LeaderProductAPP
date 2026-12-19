@@ -1,3 +1,4 @@
+import { emitFeedbackNotice, parseFeedbackNotice, type FeedbackNotice } from '@/src/features/feedback/feedbackPush';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import * as TaskManager from 'expo-task-manager';
@@ -104,7 +105,7 @@ export async function initPushNotifications() {
   }
 
   if (!handlerInitialized) {
-    Notifications.addNotificationReceivedListener((notification) => { void handleTrackingPush(notification); const help=parseHelpPush(notification.request.content.data);if(help)emitHelpPushReceived({...help,title:notification.request.content.title??undefined,body:notification.request.content.body??undefined}); });
+    Notifications.addNotificationReceivedListener((notification) => { void handleTrackingPush(notification); const feedback = parseFeedbackNotice(notification.request.content.data); if (feedback) emitFeedbackNotice(feedback); const help=parseHelpPush(notification.request.content.data);if(help)emitHelpPushReceived({...help,title:notification.request.content.title??undefined,body:notification.request.content.body??undefined}); });
     Notifications.setNotificationHandler({
       handleNotification: async notification => {
         const data = notification.request.content.data;
@@ -112,10 +113,10 @@ export async function initPushNotifications() {
         const adminAlert = parseAdminAlertPush(data);
         const wrongRecipient = type === 'ADMIN_ALERT' &&
           (!adminAlert || !adminAlertPushMatches(adminAlert.recipientUserId, alertEmployeeId(currentOwnProfile())));
-        const show = !wrongRecipient && !['APPEAL_MESSAGE', 'HELP_MESSAGE', 'TRACKING_LOCATION_REQUEST'].includes(type);
+        const show = !wrongRecipient && !['APPEAL_MESSAGE', 'HELP_MESSAGE', 'FEEDBACK', 'TRACKING_LOCATION_REQUEST'].includes(type);
         return {
           shouldShowAlert: show, shouldShowBanner: show, shouldShowList: show,
-          shouldPlaySound: !wrongRecipient && !['HELP_MESSAGE', 'HELP_TICKET', 'TRACKING_LOCATION_REQUEST'].includes(type),
+          shouldPlaySound: !wrongRecipient && !['HELP_MESSAGE', 'HELP_TICKET', 'FEEDBACK', 'TRACKING_LOCATION_REQUEST'].includes(type),
           shouldSetBadge: false,
         };
       },
@@ -124,6 +125,9 @@ export async function initPushNotifications() {
   }
 
   if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('feedback', {
+      name: 'Обратная связь', importance: Notifications.AndroidImportance.DEFAULT,
+    });
     await Notifications.setNotificationChannelAsync('admin-alerts', {
       name: 'Сбои сервисов', importance: Notifications.AndroidImportance.HIGH,
     });
@@ -223,13 +227,15 @@ function parseAppealIdFromData(data: any): number | null {
   return parseAppealId(data.appealId);
 }
 
-export async function bindPushNavigation(onOpenAppeal: (appealId: number) => boolean|void, onOpenHelp?: (ticketId: number, target?: HelpPushTarget) => boolean|void, onOpenAdminAlert?: (recipientUserId: number) => boolean) {
+export async function bindPushNavigation(onOpenAppeal: (appealId: number) => boolean|void, onOpenHelp?: (ticketId: number, target?: HelpPushTarget) => boolean|void, onOpenAdminAlert?: (recipientUserId: number) => boolean, onOpenFeedback?: (notice: FeedbackNotice) => boolean) {
   const Notifications = await getNotificationsModule();
   if (!Notifications) return () => {};
   if(__DEV__)console.info('[push] navigation binding ready');
 
   responseListener?.remove();
   const dispatch = (response: NativePushResponse) => {
+    const feedback = parseFeedbackNotice(response.notification.request.content.data);
+    if (feedback) return onOpenFeedback?.(feedback) ?? false;
     const alert = parseAdminAlertPush(response.notification.request.content.data);
     if (alert) return onOpenAdminAlert?.(alert.recipientUserId) ?? false;
     const help = parseHelpPush(response.notification.request.content.data);

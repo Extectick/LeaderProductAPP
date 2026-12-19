@@ -1,28 +1,22 @@
 import { AppWorkspaceHeader } from '@/components/ui/AppWorkspaceHeader';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
-import { UserAvatar } from '@/components/Profile/UserAvatar';
 import { Colors, type ThemeKey } from '@/constants/Colors';
 import { AuthContext } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { httpRequest } from '@/src/shared/api/httpClient';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { uuid } from 'expo';
 import { useCallback, useContext, useRef, useState } from 'react';
 import {
-  KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
+  Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions,
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
 import { Draggable, DropColumn } from './KanbanDrag';
 import { connectKanban } from './kanbanSocket';
 
-type Column = { key: string; title: string };
-type Person = { id: number; name: string; avatarUrl: string | null; assignable: boolean };
-type Fields = { title: string; description: string; columnKey: string; assigneeId: number | null };
-type Task = Fields & { id: number; revision: number };
-type Board = { columns: Column[]; tasks: Task[]; people: Person[] };
-type Draft = Fields & { previous?: Task; requestId?: string };
+import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board } from './board';
+
 type Palette = (typeof Colors)[ThemeKey];
 
 export default function KanbanScreen() {
@@ -41,7 +35,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   const [boardWidth, setBoardWidth] = useState(width);
   const wide = boardWidth >= 900;
   const [board, setBoard] = useState<Board | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -59,7 +53,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (retry.current) clearTimeout(retry.current);
     retry.current = null;
     setBoard(null);
-    setDraft(null);
+    setSelectedId(null);
     setLoadError('Доступ к канбану выдаёт администратор.');
   }, []);
 
@@ -73,7 +67,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     const controller = new AbortController();
     readRef.current = controller;
     try {
-      const response = await httpRequest<undefined, Board>('/api/kanban', { expectedUserId: userId, signal: controller.signal });
+      const response = await httpRequest<undefined, Board>('/api/kanban/board', { expectedUserId: userId, signal: controller.signal });
       if (controller.signal.aborted) return;
       if ([401, 403, 404].includes(response.status)) {
         deny();
@@ -117,46 +111,31 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (!value && dirty.current) void load();
   }
 
-  async function save(input: Partial<Fields> & { requestId?: string }, previous?: Task, closeEditor = false) {
-    if (pending.current) return;
+  const selected = board?.tickets.find((ticket) => ticket.id === selectedId);
+  const viewerId = board?.userId ?? userId;
+
+  async function move(ticket: Ticket, status: Status) {
+    if (pending.current || !allowedStatuses(ticket, viewerId).includes(status)) return;
     pending.current = true;
-    readRef.current?.abort();
-    readRef.current = null;
     setBusy(true);
     setError('');
+    setSelectedId(null);
     try {
-      const response = await httpRequest<Partial<Fields> & { revision?: number; requestId?: string }, Task>(
-        previous ? `/api/kanban/tasks/${previous.id}` : '/api/kanban/tasks',
-        { expectedUserId: userId, method: previous ? 'PATCH' : 'POST', body: { ...input, revision: previous?.revision } },
+      const response = await httpRequest<{ status: Status; updatedAt: string }, { ok: boolean }>(
+        `/api/kanban/tickets/${ticket.id}`, { method: 'PATCH', expectedUserId: userId,
+          body: { status, updatedAt: ticket.updatedAt } },
       );
-      const task = response.data;
-      if (response.ok && task) {
-        setBoard((current) => current && ({
-          ...current,
-          tasks: previous ? current.tasks.map((item) => item.id === task.id ? task : item) : [task, ...current.tasks],
-        }));
-        if (closeEditor) setDraft(null);
-      } else {
-        setError(response.message || 'Не удалось сохранить задачу.');
-        if ([401, 403, 404].includes(response.status)) {
-          deny();
-        }
-        if (response.status === 409 && closeEditor) setDraft(null);
-      }
+      if (!active.current) return;
+      if (response.status === 401 || response.status === 403) deny();
+      else if (!response.ok) setError(response.status === 409
+        ? 'Обращение изменилось. Доска обновлена.' : response.message || 'Не удалось изменить статус.');
+    } catch {
+      if (active.current) setError('Не удалось изменить статус.');
     } finally {
       pending.current = false;
       setBusy(false);
       void load();
     }
-  }
-
-  function submit() {
-    if (!draft) return;
-    const { previous, requestId, ...fields } = draft;
-    const input: Partial<Fields> = { ...fields, title: fields.title.trim() };
-    if (!input.title) return;
-    if (previous && fields.assigneeId === previous.assigneeId) delete input.assigneeId;
-    void save({ ...input, requestId }, previous, true);
   }
 
   return (
@@ -177,50 +156,50 @@ function KanbanBoard({ userId }: { userId: number }) {
         </View>
       ) : (
         <>
-          {!draft && error ? (
-            <Text accessibilityLiveRegion="polite" style={[styles.feedback, { color: colors.error }]}>{error}</Text>
+          {error || loadError ? (
+            <Text accessibilityLiveRegion="polite" style={[styles.feedback, { color: colors.error }]}>{error || loadError}</Text>
           ) : null}
-          <ScrollView horizontal onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns} showsHorizontalScrollIndicator>
-            {board.columns.map((column, index) => {
-              const tasks = board.tasks.filter((task) => task.columnKey === column.key);
-              const statusColor = [colors.secondaryText, colors.tint, colors.success][index] ?? colors.secondaryText;
+          <ScrollView horizontal onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
+            {columns.map((column, index) => {
+              const tickets = board.tickets.filter((ticket) => ticket.status === column.key);
+              const statusColor = [colors.secondaryText, colors.tint, colors.tint, colors.tint, colors.success][index];
               return (
                 <View key={column.key} style={[
-                  styles.column, { width: wide ? Math.max(270, (boardWidth - 24 - 12 * (board.columns.length - 1)) / board.columns.length) : Math.max(180, Math.min(boardWidth - 44, 345)),
+                  styles.column, { width: wide ? Math.max(240, (boardWidth - 24 - 12 * (columns.length - 1)) / columns.length) : Math.max(180, Math.min(boardWidth - 44, 345)),
                     borderColor: colors.inputBorder, backgroundColor: colors.cardBackground },
                 ]}>
                   <DropColumn onDropTask={(id) => {
-                    const task = board.tasks.find((item) => item.id === id);
-                    if (task && task.columnKey !== column.key) void save({ columnKey: column.key }, task);
+                    const ticket = board.tickets.find((item) => item.id === id);
+                    if (ticket) void move(ticket, column.key);
                   }}>
                     <View style={styles.columnHeader}>
                       <View style={[styles.dot, { backgroundColor: statusColor }]} />
                       <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 16 }}>{column.title}</Text>
-                      <Text style={[styles.count, { color: colors.secondaryText }]}>{tasks.length}</Text>
-                      {column.key === 'new' ? (
-                        <Action label="Новая задача" icon="add" compact colors={colors} disabled={busy} onPress={() => {
-                          setError('');
-                          setDraft({ title: '', description: '', columnKey: column.key, assigneeId: null, requestId: uuid.v4() });
-                        }} />
-                      ) : null}
+                      <Text style={[styles.count, { color: colors.secondaryText }]}>{tickets.length}</Text>
                     </View>
                     <ScrollView nestedScrollEnabled contentContainerStyle={styles.cards}>
-                      {tasks.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет задач</Text> : null}
-                      {tasks.map((task) => (
-                        <Draggable key={task.id} id={task.id} onDragChange={onDragChange}>
-                          <Pressable accessibilityRole="button" disabled={busy} onPress={() => {
-                            setError('');
-                            setDraft({ title: task.title, description: task.description,
-                              columnKey: task.columnKey, assigneeId: task.assigneeId, previous: task });
-                          }} style={({ pressed }) => [
-                            styles.task, { borderColor: colors.inputBorder, backgroundColor: colors.background, opacity: pressed ? 0.75 : 1 },
-                          ]}>
-                            <Text style={[styles.taskTitle, { color: colors.text }]}>{task.title}</Text>
-                            {task.description ? <Text numberOfLines={3} style={{ color: colors.secondaryText }}>{task.description}</Text> : null}
-                            <Assignee person={board.people.find((person) => person.id === task.assigneeId)} colors={colors} />
-                          </Pressable>
-                        </Draggable>
-                      ))}
+                      {tickets.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
+                      {tickets.map((ticket) => {
+                        const movable = allowedStatuses(ticket, viewerId).length > 0;
+                        const card = (
+                          <View style={[styles.task, { borderColor: colors.inputBorder, backgroundColor: colors.background }]}>
+                            <Pressable accessibilityRole="button" onPress={() => router.push({
+                              pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' },
+                            })} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, gap: 5 })}>
+                              <Text style={{ color: colors.secondaryText }}>#{ticket.id} · {categoryLabels[ticket.category]}</Text>
+                              <Text style={[styles.taskTitle, { color: colors.text }]}>{ticket.subject}</Text>
+                              <Text style={{ color: colors.secondaryText }}>Автор: {ticket.ownerName || '—'}</Text>
+                              <Text style={{ color: colors.secondaryText }}>{ticket.assigneeName ? `Исполнитель: ${ticket.assigneeName}` : 'Без исполнителя'}</Text>
+                              {ticket.unreadCount > 0 ? <Text style={{ color: colors.tint }}>Непрочитано: {ticket.unreadCount}</Text> : null}
+                            </Pressable>
+                            {movable ? <Action label="Изменить статус" icon="swap-horizontal" colors={colors} compact disabled={busy}
+                              onPress={() => setSelectedId(ticket.id)} /> : null}
+                          </View>
+                        );
+                        return movable && !busy ? (
+                          <Draggable key={ticket.id} id={ticket.id} onDragChange={onDragChange}>{card}</Draggable>
+                        ) : <View key={ticket.id}>{card}</View>;
+                      })}
                     </ScrollView>
                   </DropColumn>
                 </View>
@@ -229,89 +208,30 @@ function KanbanBoard({ userId }: { userId: number }) {
           </ScrollView>
         </>
       )}
-      {draft && board ? <TaskEditor draft={draft} setDraft={setDraft} board={board} colors={colors} busy={busy} error={error}
-        onClose={() => { if (!pending.current) setDraft(null); }} onSubmit={submit} /> : null}
-    </View>
-  );
-}
-
-function TaskEditor({ draft, setDraft, board, colors, busy, error, onClose, onSubmit }: {
-  draft: Draft; setDraft: (draft: Draft) => void; board: Board; colors: Palette; busy: boolean; error: string;
-  onClose: () => void; onSubmit: () => void;
-}) {
-  const [search, setSearch] = useState('');
-  const query = search.trim().toLocaleLowerCase('ru');
-  const selected = board.people.find((person) => person.id === draft.assigneeId);
-  const people = board.people.filter((person) => person.assignable && person.name.toLocaleLowerCase('ru').includes(query)).slice(0, 30);
-  const fieldStyle = [styles.input, { color: colors.text, backgroundColor: colors.inputBackground, borderColor: colors.inputBorder }];
-  return (
-    <Modal visible transparent animationType="none" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground }]}>
-          <View style={styles.dialogHeader}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{draft.previous ? 'Редактировать задачу' : 'Новая задача'}</Text>
-            <Action label="Закрыть" colors={colors} disabled={busy} onPress={onClose} />
-          </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
-            <Text style={{ color: colors.text }}>Название</Text>
-            <TextInput accessibilityLabel="Название" value={draft.title} maxLength={160} editable={!busy}
-              onChangeText={(title) => setDraft({ ...draft, title })} style={fieldStyle} />
-            <Text style={{ color: colors.text }}>Описание</Text>
-            <TextInput accessibilityLabel="Описание" value={draft.description} maxLength={4000} multiline editable={!busy}
-              onChangeText={(description) => setDraft({ ...draft, description })} style={[...fieldStyle, styles.description]} />
-            <Text style={{ color: colors.text }}>Колонка</Text>
-            <View style={styles.options}>
-              {board.columns.map((column) => (
-                <Action key={column.key} label={column.title} colors={colors} selected={column.key === draft.columnKey} disabled={busy}
-                  onPress={() => setDraft({ ...draft, columnKey: column.key })} />
-              ))}
-            </View>
-            <Text style={{ color: colors.text }}>Исполнитель</Text>
-            <Assignee person={selected} colors={colors} />
-            <TextInput accessibilityLabel="Поиск сотрудника" placeholder="Поиск сотрудника" placeholderTextColor={colors.placeholder}
-              value={search} onChangeText={setSearch} editable={!busy} style={fieldStyle} />
-            <View style={styles.options}>
-              <Action label="Без исполнителя" colors={colors} selected={draft.assigneeId === null} disabled={busy}
-                onPress={() => setDraft({ ...draft, assigneeId: null })} />
-              {people.map((person) => (
-                <Action key={person.id} label={person.name} colors={colors} selected={person.id === draft.assigneeId} disabled={busy}
-                  onPress={() => { setDraft({ ...draft, assigneeId: person.id }); setSearch(''); }} />
-              ))}
-            </View>
-            {people.length === 0 ? <Text style={{ color: colors.secondaryText }}>Сотрудники не найдены</Text> : null}
-            {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text> : null}
-          </ScrollView>
-          <View style={styles.dialogFooter}>
-            <Action label={busy ? 'Сохраняем…' : 'Сохранить'} primary colors={colors} disabled={busy || !draft.title.trim()} onPress={onSubmit} />
+      {selected ? <Modal transparent visible onRequestClose={() => setSelectedId(null)}>
+        <View style={styles.overlay}>
+          <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground }]}>
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Изменить статус</Text>
+            {columns.filter((column) => allowedStatuses(selected, viewerId).includes(column.key)).map((column) =>
+              <Action key={column.key} label={column.title} colors={colors} onPress={() => void move(selected, column.key)} />)}
+            <Action label="Отмена" colors={colors} onPress={() => setSelectedId(null)} />
           </View>
         </View>
-      </KeyboardAvoidingView>
-    </Modal>
-  );
-}
-
-function Assignee({ person, colors }: { person?: Person; colors: Palette }) {
-  return (
-    <View style={styles.assignee}>
-      {person ? <UserAvatar identityKey={person.id} uri={person.avatarUrl} size={24}
-        initials={person.name.split(' ').slice(0, 2).map((part) => part[0]).join('')} /> : null}
-      <Text numberOfLines={1} style={{ color: colors.secondaryText, flexShrink: 1 }}>
-        {person?.name ?? 'Без исполнителя'}
-      </Text>
+      </Modal> : null}
     </View>
   );
 }
 
-function Action({ label, icon, colors, selected, primary, disabled, compact, iconOnly, onPress }: {
-  label: string; icon?: keyof typeof Ionicons.glyphMap; colors: Palette; selected?: boolean;
-  primary?: boolean; disabled?: boolean; compact?: boolean; iconOnly?: boolean; onPress: () => void;
+function Action({ label, icon, colors, disabled, compact, iconOnly, onPress }: {
+  label: string; icon?: keyof typeof Ionicons.glyphMap; colors: Palette;
+  disabled?: boolean; compact?: boolean; iconOnly?: boolean; onPress: () => void;
 }) {
-  const foreground = primary ? colors.buttonText : selected ? colors.tint : colors.text;
+  const foreground = colors.text;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => [styles.action, compact && styles.compactAction, iconOnly && styles.iconAction, {
-        backgroundColor: primary ? colors.button : colors.cardBackground,
-        borderColor: primary || selected ? colors.tint : colors.inputBorder,
+        backgroundColor: colors.cardBackground,
+        borderColor: colors.inputBorder,
         opacity: disabled ? 0.5 : pressed ? 0.75 : 1,
       }]}>
       {icon ? <Ionicons name={icon} size={17} color={foreground} /> : null}
@@ -335,17 +255,10 @@ const styles = StyleSheet.create({
   cards: { gap: 8, paddingHorizontal: 10, paddingBottom: 12 },
   task: { borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
   taskTitle: { fontSize: 15, fontWeight: '700' },
-  assignee: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 24 },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1 },
   compactAction: { minHeight: 34, paddingHorizontal: 7, gap: 4 },
   iconAction: { width: 40, paddingHorizontal: 0, justifyContent: 'center', borderRadius: 20 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
-  dialog: { width: '100%', maxWidth: 560, maxHeight: '95%', flexShrink: 1, borderRadius: 16, overflow: 'hidden' },
-  dialogHeader: { padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  dialog: { width: '100%', maxWidth: 420, gap: 8, padding: 16, borderRadius: 16 },
   heading: { fontSize: 19, fontWeight: '700', flexShrink: 1 },
-  form: { paddingHorizontal: 14, gap: 10 },
-  input: { minHeight: 42, borderWidth: 1, borderRadius: 8, padding: 9, fontSize: 15 },
-  description: { minHeight: 82, textAlignVertical: 'top' },
-  options: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  dialogFooter: { alignItems: 'flex-end', padding: 14 },
 });

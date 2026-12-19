@@ -5,17 +5,17 @@ import Reanimated,{cancelAnimation,Easing,runOnJS,useAnimatedStyle,useSharedValu
 /** One source for Help chat entry and service-section navigation. */
 export const APP_SCENE_MOTION={enterDuration:240,exitDuration:220,underlayFraction:.25,underlayMaximum:120} as const;
 export type AppSceneTransitionHandle={reveal:()=>void;dismiss:()=>Promise<boolean>};
-export type AppSceneTransitionProps={ready:boolean;reducedMotion:boolean;animateEntry?:boolean;animateExit?:boolean;interactive?:boolean;children:React.ReactNode;onLayout?:(event:LayoutChangeEvent)=>void;onEntered?:()=>void;backgroundColor:string;progress?:SharedValue<number>;sceneTestID?:string;initialWidth?:number};
+export type AppSceneTransitionProps={ready:boolean;present?:boolean;reducedMotion:boolean;animateEntry?:boolean;animateExit?:boolean;interactive?:boolean;children:React.ReactNode;onLayout?:(event:LayoutChangeEvent)=>void;onEntered?:()=>void;backgroundColor:string;progress?:SharedValue<number>;sceneTestID?:string;initialWidth?:number};
 
 /** UI-thread progress owns both directions; unmount only after dismiss resolves. */
-export const AppSceneTransition=forwardRef<AppSceneTransitionHandle,AppSceneTransitionProps>(function AppSceneTransition({ready:initiallyReady,reducedMotion:reduced,animateEntry=true,animateExit=true,interactive=true,children,onLayout,onEntered,backgroundColor,progress:sharedProgress,sceneTestID='app-scene-viewport',initialWidth=0},ref){
+export const AppSceneTransition=forwardRef<AppSceneTransitionHandle,AppSceneTransitionProps>(function AppSceneTransition({ready:initiallyReady,present=true,reducedMotion:reduced,animateEntry=true,animateExit=true,interactive=true,children,onLayout,onEntered,backgroundColor,progress:sharedProgress,sceneTestID='app-scene-viewport',initialWidth=0},ref){
   const localProgress=useSharedValue(0),progress=sharedProgress??localProgress;
   // Window width is not the scene width in a sidebar, split view or QA surface.
   // Measure while hidden; otherwise the first frame can expose half a page or
   // change travel distance after the animation has already started.
   const [width,setWidth]=useState(()=>Number.isFinite(initialWidth)?Math.max(0,initialWidth):0);
   const [revealed,setRevealed]=useState(false),[exiting,setExiting]=useState(false),[settled,setSettled]=useState(false);
-  const ready=(initiallyReady||revealed)&&width>0;
+  const ready=present&&(initiallyReady||revealed)&&width>0;
   const live=useRef({reduced,onEntered,animateExit});live.current={reduced,onEntered,animateExit};
   const mounted=useRef(true),leaving=useRef(false),didEnter=useRef(false),exitStarted=useRef(false);
   const completion=useRef<((finished:boolean)=>void)|null>(null),exitPromise=useRef<Promise<boolean>|null>(null);
@@ -25,20 +25,28 @@ export const AppSceneTransition=forwardRef<AppSceneTransitionHandle,AppSceneTran
     mounted.current=true;progress.value=0;
     return()=>{mounted.current=false;cancelAnimation(progress);completion.current?.(false);completion.current=null;};
   },[progress]);
+  // A retained scene stays laid out between visits; only its transition resets.
+  useLayoutEffect(()=>{
+    if(present){leaving.current=false;return;}
+    leaving.current=true;didEnter.current=false;exitStarted.current=false;
+    completion.current?.(false);completion.current=null;exitPromise.current=null;
+    cancelAnimation(progress);progress.value=0;
+    setSettled(false);setExiting(false);setRevealed(false);
+  },[present,progress]);
   useLayoutEffect(()=>{
     if(!ready||leaving.current||didEnter.current)return;
     if(reduced||!animateEntry){progress.value=1;entered();return;}
     progress.value=withTiming(1,{duration:APP_SCENE_MOTION.enterDuration,easing:Easing.out(Easing.cubic)},finished=>{if(finished)runOnJS(entered)();});
   },[ready,reduced,animateEntry,progress,entered]);
   useLayoutEffect(()=>{
-    if(!exiting||exitStarted.current)return;
+    if(!present||!exiting||exitStarted.current)return;
     exitStarted.current=true;
     // Remove the settled React transform before the UI thread starts the exit.
     // Starting withTiming in dismiss raced that commit and reset the first
     // moving frame back to zero on Fabric.
     if(live.current.reduced||!live.current.animateExit||!ready){progress.value=0;dismissed();}
     else progress.value=withTiming(0,{duration:APP_SCENE_MOTION.exitDuration,easing:Easing.out(Easing.cubic)},finished=>{if(finished)runOnJS(dismissed)();});
-  },[exiting,ready,progress,dismissed]);
+  },[present,exiting,ready,progress,dismissed]);
   useImperativeHandle(ref,()=>({
     reveal:()=>setRevealed(true),
     dismiss:()=>{
@@ -56,7 +64,7 @@ export const AppSceneTransition=forwardRef<AppSceneTransitionHandle,AppSceneTran
   // Fabric may reapply an animated style's initial transform when IME/portal
   // updates commit. Persist the completed scene position in React as well.
   // Remove that override before an intentional exit so the UI thread owns it.
-  return <Reanimated.View testID={sceneTestID} onLayout={event=>{const measured=event.nativeEvent.layout.width;if(measured>0)setWidth(previous=>Math.abs(previous-measured)>.5?measured:previous);onLayout?.(event);}} pointerEvents={ready&&!exiting&&interactive?'auto':'none'} style={[{flex:1,backgroundColor},style,settled&&!exiting?{opacity:1,transform:[{translateX:0}]}:undefined]}>{children}</Reanimated.View>;
+  return <Reanimated.View testID={sceneTestID} onLayout={event=>{const measured=event.nativeEvent.layout.width;if(measured>0)setWidth(previous=>Math.abs(previous-measured)>.5?measured:previous);onLayout?.(event);}} pointerEvents={ready&&!exiting&&interactive?'auto':'none'} style={[{flex:1,backgroundColor},style,present&&settled&&!exiting?{opacity:1,transform:[{translateX:0}]}:undefined]}>{children}</Reanimated.View>;
 });
 
 /** Retain the previous page and move it with the exact same foreground progress. */
