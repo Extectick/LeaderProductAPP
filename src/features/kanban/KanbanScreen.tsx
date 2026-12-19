@@ -13,7 +13,7 @@ import {
   Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
-import { Draggable, DropColumn, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
+import { ColumnScroll, Draggable, DropColumn, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
 import { connectKanban } from './kanbanSocket';
 
 import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets } from './board';
@@ -667,7 +667,7 @@ function KanbanBoard({ userId }: { userId: number }) {
                   <Ionicons name="chevron-forward" size={16} color={colors.secondaryText} />
                 </Pressable>
               </Draggable>)}
-          </ScrollView> : <ScrollView horizontal {...dragScroll} scrollEnabled={Platform.OS === 'web' || dragId === null} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
+          </ScrollView> : <ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
               const tickets = ticketsOnBoard.filter((ticket) => ticket.status === column.key);
               const statusColor = [colors.secondaryText, colors.tint, colors.tint, colors.tint, colors.success][index];
@@ -682,7 +682,7 @@ function KanbanBoard({ userId }: { userId: number }) {
                       <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 14, flexShrink: 1 }}>{column.title}</Text>
                       <Text style={[styles.count, { color: colors.secondaryText }]}>{tickets.length}</Text>
                     </View>
-                    <ScrollView nestedScrollEnabled scrollEnabled={Platform.OS === 'web' || dragId === null} contentContainerStyle={styles.cards}>
+                    <ColumnScroll nestedScrollEnabled contentContainerStyle={styles.cards}>
                       {tickets.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
                       {tickets.map((ticket) => {
                         const movable = !actions.some(row => row.ticketId === ticket.id) &&
@@ -705,7 +705,7 @@ function KanbanBoard({ userId }: { userId: number }) {
                             if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor });
                           }}>{card}</Draggable>;
                       })}
-                    </ScrollView>
+                    </ColumnScroll>
                   </DropColumn>
                 </View>
               );
