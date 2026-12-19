@@ -10,10 +10,19 @@ test('shows all five feedback statuses in workflow order', () => {
   expect(columns.map(({ key }) => key)).toEqual(['OPEN', 'IN_PROGRESS', 'NEEDS_INFO', 'PLANNED', 'CLOSED']);
 });
 
-test('owner can close and then reopen to the correct status', () => {
-  expect(allowedStatuses(ticket, 1)).toEqual(['CLOSED']);
-  expect(allowedStatuses({ ...ticket, status: 'CLOSED' }, 1)).toEqual(['OPEN']);
-  expect(allowedStatuses({ ...ticket, status: 'CLOSED', assigneeId: 2 }, 1)).toEqual(['IN_PROGRESS']);
+test.each([null, 1, 2])('owner can move from any status when assignee is %s', assigneeId => {
+  const statuses = columns.map(({ key }) => key);
+  for (const status of statuses) {
+    expect(allowedStatuses({ ...ticket, status, assigneeId }, 1))
+      .toEqual(statuses.filter(target => target !== status));
+  }
+});
+
+test('other viewers retain the original restricted reopen targets', () => {
+  const closed = { ...ticket, status: 'CLOSED' as const };
+  expect(allowedStatuses(closed, 2)).toEqual(['OPEN']);
+  expect(allowedStatuses({ ...closed, assigneeId: 2 }, 2)).toEqual(['IN_PROGRESS']);
+  expect(allowedStatuses({ ...closed, assigneeId: 2 }, 3)).toEqual([]);
 });
 
 test('manager can pick up an unassigned ticket but cannot move another manager’s ticket', () => {
