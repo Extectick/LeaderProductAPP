@@ -55,6 +55,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   const [menu, setMenu] = useState<{ id: number; anchor?: MenuAnchor } | null>(null);
   const [deletion, setDeletion] = useState<Ticket | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<PendingAction['action'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -81,6 +82,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     setDeletion(null);
     dragging.current = false;
     setDragId(null);
+    setDropTarget(null);
     setMenu(null);
     setLoadError('Доступ к канбану выдаёт администратор.');
   }, [updateActions]);
@@ -134,6 +136,7 @@ function KanbanBoard({ userId }: { userId: number }) {
       active.current = false;
       dragging.current = false;
       setDragId(null);
+      setDropTarget(null);
       setMenu(null);
       setDeletion(null);
       connection.disconnect();
@@ -351,9 +354,14 @@ function KanbanBoard({ userId }: { userId: number }) {
   });
 
   function drop(id: number, action: Status | 'delete') {
+    if (!dragging.current || id !== dragId) return;
     const ticket = board?.tickets.find(item => item.id === id);
-    if (ticket && !actions.some(row => row.ticketId === id)) {
-      void mutate(ticket, action);
+    if (ticket && !pending.current && !actions.some(row => row.ticketId === id)) {
+      const target = action === 'delete' ? 'delete' : action === 'CLOSED' ? 'complete' : null;
+      if (target) setDropTarget(target);
+      void mutate(ticket, action).finally(() => {
+        if (target) setDropTarget(null);
+      });
     }
     // The dragged element can move to another column before the browser fires dragend.
     onDragChange(null);
@@ -438,7 +446,7 @@ function KanbanBoard({ userId }: { userId: number }) {
           </ScrollView>
         </>
       )}
-      {dragged || undoable.length > 0 ? (
+      {dragged || dropTarget || undoable.length > 0 ? (
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
           <View style={styles.targetRow} pointerEvents="box-none">
             {(['delete', 'complete'] as const).map(kind => {
@@ -446,7 +454,7 @@ function KanbanBoard({ userId }: { userId: number }) {
               const permitted = isDelete ? canDropDelete : canDropComplete;
               const entries = undoable.filter(action => action.action === kind);
               return <View key={kind} style={styles.targetSlot} pointerEvents="box-none">
-                {dragged || entries.length ? <DropColumn bare onDropTask={id => {
+                {dragged || dropTarget === kind || entries.length ? <DropColumn bare onDropTask={id => {
                   if (permitted) drop(id, isDelete ? 'delete' : 'CLOSED');
                 }}>
                   <View style={styles.target} accessibilityLabel={isDelete ? 'Удалить' : 'Завершить'}>
@@ -539,7 +547,7 @@ const styles = StyleSheet.create({
   targets: { position: 'absolute', alignSelf: 'center', width: 240, maxWidth: '96%', alignItems: 'center' },
   targetRow: { flexDirection: 'row', gap: 24 },
   target: { minWidth: 78, minHeight: 64, alignItems: 'center', justifyContent: 'center' },
-  targetSlot: { minWidth: 84, alignItems: 'center' },
+  targetSlot: { width: 108, minHeight: 108, alignItems: 'center' },
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
   undoLabel: { fontWeight: '700', fontSize: 15, fontVariant: ['tabular-nums'], padding: 4, borderRadius: 4 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
