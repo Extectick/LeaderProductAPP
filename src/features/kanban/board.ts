@@ -20,6 +20,10 @@ export type Ticket = {
   updatedAt: string;
   unreadCount: number;
   canDelete?: boolean;
+  canRestore?: boolean;
+  canAssign?: boolean;
+  lastMessageText?: string | null;
+  lastMessageAt?: string | null;
 };
 
 export type PendingAction = {
