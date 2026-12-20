@@ -26,6 +26,10 @@ export type Ticket = {
   canAssign?: boolean;
   canRename?: boolean;
   createdAt?: string;
+  ownerAvatarUrl?: string | null;
+  assigneeAvatarUrl?: string | null;
+  adminComment?: string | null;
+  canEditComment?: boolean;
   lastMessage?: FeedbackTicket['lastMessage'];
   lastMessageText?: string | null;
   lastMessageAt?: string | null;
@@ -55,4 +59,27 @@ export function allowedStatuses(ticket: Ticket, viewerId: number): Status[] {
   if (!owner && ticket.assigneeId !== null && ticket.assigneeId !== viewerId) return [];
   if (!owner && ticket.status === 'CLOSED') return [ticket.assigneeId === null ? 'OPEN' : 'IN_PROGRESS'];
   return columns.map(({ key }) => key).filter((key) => key !== ticket.status);
+}
+
+export type Move = { status: Status; beforeId: number | null };
+export type TicketMove = Move & { id: number };
+
+export function placeTicket(tickets: Ticket[], move: TicketMove): Ticket[] {
+  const ticket = tickets.find(row => row.id === move.id);
+  if (!ticket || move.beforeId === move.id) return tickets;
+  const remaining = tickets.filter(row => row.id !== move.id);
+  const index = move.beforeId === null ? -1
+    : remaining.findIndex(row => row.id === move.beforeId && row.status === move.status);
+  const updated = {
+    ...ticket,
+    status: move.status,
+    ...(move.status === 'OPEN' && ticket.status !== 'OPEN' ? { assigneeId: null, assigneeName: null, assigneeAvatarUrl: null } : {}),
+  };
+  if (index < 0) return [...remaining, updated];
+  return [...remaining.slice(0, index), updated, ...remaining.slice(index)];
+}
+
+export function canMoveTicket(ticket: Ticket, status: Status, viewerId: number) {
+  if (status !== ticket.status) return allowedStatuses(ticket, viewerId).includes(status);
+  return ticket.ownerId === viewerId || ticket.assigneeId === null || ticket.assigneeId === viewerId;
 }
