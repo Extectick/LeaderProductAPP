@@ -1,4 +1,5 @@
 import React from 'react';
+import {Platform, ToastAndroid, AccessibilityInfo} from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { getClientOrder } from '@/utils/clientOrdersService';
 import type { useClientOrdersWorkspace } from '../useClientOrdersWorkspace';
@@ -88,7 +89,14 @@ export function useOrderShareActions(workspace: Workspace) {
         const { link } = await publishClientOrderShare(current, false, request.guid, Number(request.userId));
         if (!isCurrent()) return;
         if (await Clipboard.setStringAsync(link.url) === false) throw new Error('Не удалось скопировать ссылку.');
-        if (isCurrent()) setFeedback('Ссылка скопирована');
+        if (!isCurrent()) return;
+        const message = 'Ссылка скопирована';
+        if (Platform.OS === 'web') setFeedback(message);
+        else {
+          dismiss();
+          if (Platform.OS === 'android') ToastAndroid.show(message, ToastAndroid.SHORT);
+          else AccessibilityInfo.announceForAccessibility(message);
+        }
         return;
       }
 
@@ -116,7 +124,7 @@ export function useOrderShareActions(workspace: Workspace) {
       busyRef.current = false;
       setWorking(null);
     }
-  }, []);
+  }, [dismiss]);
 
   const options = orderOfferFormats.map(({ format, name }) => {
     const file = cached?.key === cacheKey ? cached?.files[format] : undefined;

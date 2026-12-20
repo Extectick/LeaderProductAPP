@@ -125,7 +125,14 @@ function HelpMobileSheet({title,children,onClose,scrollOffset=0,resizable=true,m
     if(closing.value)return;closing.value=true;cancelAnimation(height);
     y.value=withTiming(height.value+padding,{duration:reduced?0:180},finished=>{if(finished)runOnJS(dismissed)();});
   },[closing,height,y,padding,reduced,dismissed]);
-  useEffect(()=>{height.value=collapsed;y.value=withTiming(0,{duration:reduced?0:220});return()=>{cancelAnimation(y);cancelAnimation(height);};},[collapsed,height,y,reduced]);
+  // A late status/height update must not cancel the exit animation and leave closing latched.
+  useEffect(()=>{
+    if (!closing.value) height.value=collapsed;
+  },[collapsed,closing,height]);
+  useEffect(()=>{
+    if (!closing.value) y.value=withTiming(0,{duration:reduced?0:220});
+  },[closing,y,reduced]);
+  useEffect(()=>()=>{cancelAnimation(y);cancelAnimation(height);},[height,y]);
   const motion=useAnimatedStyle(()=>({height:height.value,transform:[{translateY:y.value}]}));
   const pan=React.useMemo(()=>Gesture.Pan().withTestId('help-sheet-resize').enabled(scrollOffset<=0).maxPointers(1).activeOffsetY(resizable?[-8,8]:8).failOffsetX([-24,24])
     .onStart(()=>{if(closing.value)return;cancelAnimation(height);start.value=height.value;dragging.value=true;})

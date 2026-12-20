@@ -52,7 +52,7 @@ export function OrderShareSheet({ online, sharing }: { online: boolean; sharing:
         style={{ maxHeight: Math.max(100, height - insets.top - insets.bottom - 160) }}
       >
         {online || hasSavedFile ? (
-          <View style={[styles.actions, { backgroundColor: theme.incoming }]}>
+          <>
             {online ? actionRow('link', 'Скопировать ссылку') : null}
             {options.map(({ format, name, file, cachedLabel }) => (
               <React.Fragment key={format}>
@@ -62,7 +62,7 @@ export function OrderShareSheet({ online, sharing }: { online: boolean; sharing:
                   : null}
               </React.Fragment>
             ))}
-          </View>
+          </>
         ) : null}
         {status ? <Text accessibilityLiveRegion="polite" style={[styles.status, { color: theme.muted }]}>{status}</Text> : null}
       </ScrollView>
@@ -71,7 +71,6 @@ export function OrderShareSheet({ online, sharing }: { online: boolean; sharing:
 }
 
 const styles = StyleSheet.create({
-  actions: { borderRadius: 16, overflow: 'hidden' },
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, gap: 12 },
   icon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   labels: { flex: 1, gap: 3 },

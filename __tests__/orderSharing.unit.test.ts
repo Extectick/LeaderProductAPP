@@ -82,6 +82,10 @@ describe('sharing entry points', () => {
     expect(ws.selectOrder).not.toHaveBeenCalled();
     expect(ws.saveDraft).not.toHaveBeenCalled();
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith(link.url);
+    expect(actions.dialogOpen).toBe(false);
+    act(() => actions.open());
+    expect(actions.dialogOpen).toBe(true);
+    expect(actions.feedback).toBe('');
   });
 
   it('serializes multiple actions and reports a clipboard rejection', async () => {
@@ -91,6 +95,7 @@ describe('sharing entry points', () => {
     await act(async () => { await Promise.all([actions.run('link'), actions.run('link')]); });
     expect(apiClient).toHaveBeenCalledTimes(1);
     expect(actions.feedback).toContain('Не удалось скопировать');
+    expect(actions.dialogOpen).toBe(true);
   });
 
   it('shares an existing file offline without contacting the server', async () => {
