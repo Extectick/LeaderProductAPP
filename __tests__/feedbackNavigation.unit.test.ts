@@ -6,7 +6,8 @@ import FeedbackScreen from '../src/features/feedback/FeedbackScreen';
 import { FeedbackSessionProvider, purgeDeletedFeedback } from '../src/features/feedback/feedbackSession';
 import type { Detail, Ticket } from '../src/features/feedback/feedbackApi';
 import { readDraft, writeDraft } from '../src/features/feedback/feedbackStorage';
-import { feedbackRequest } from '../src/features/help/helpApi';
+import { feedbackRequest, uploadHelpFiles } from '../src/features/help/helpApi';
+import { helpClientId } from '../src/features/help/helpStorage';
 import { readFeedbackList } from '../src/features/feedback/feedbackListDisk';
 import { readCachedFeedbackDetail } from '../src/features/feedback/feedbackHistoryCache';
 
@@ -38,13 +39,19 @@ jest.mock('../components/Navigation/AppSceneTransition', () => ({ useAppSceneUnd
 jest.mock('../src/shared/network/useServerStatus', () => ({ useServerStatus: () => ({ isReachable: true }) }));
 jest.mock('../src/features/help/helpApi', () => ({
   feedbackRequest: jest.fn(),
+  uploadHelpFiles: jest.fn(),
   HelpApiError: class extends Error { status: number; constructor(message: string, code: number) { super(message); this.status = code; } },
 }));
 jest.mock('../src/features/help/helpTheme', () => ({ useHelpTheme: () => ({}), useHelpReducedMotion: () => true }));
 jest.mock('../src/features/help/helpActivity', () => ({ publishHelpActivity: () => () => {} }));
-jest.mock('../src/features/help/helpAttachmentDrafts', () => ({}));
-jest.mock('../src/features/help/helpStorage', () => ({}));
-jest.mock('../src/features/help/helpClientContextRuntime', () => ({}));
+jest.mock('../src/features/help/helpAttachmentDrafts', () => ({
+  holdHelpAttachmentFiles: () => () => {},
+  saveHelpAttachmentDraft: async (_user: number, _key: string, files: unknown[]) => files,
+}));
+jest.mock('../src/features/help/helpStorage', () => ({ helpClientId: jest.fn() }));
+jest.mock('../src/features/help/helpClientContextRuntime', () => ({
+  captureHelpClientContext: () => ({ app: {} }),
+}));
 jest.mock('../src/features/help/helpDiagnostics', () => ({ helpDevRef: jest.fn() }));
 jest.mock('../src/features/help/HelpAudioPlayback', () => ({
   HelpAudioPlaybackProvider: ({ children }: { children: React.ReactNode }) => children,
@@ -321,8 +328,8 @@ test('opening from Kanban reads the original feedback chat and returns to the bo
   expect(mockRoute.back).not.toHaveBeenCalled();
 });
 
-test('Android hardware back from a direct Kanban chat link restores the board when there is no history', async () => {
-  mockRoute.params = { feedbackId: '42', from: 'kanban' };
+test.each(['42', 'new'])('Android hardware back from Kanban chat %s restores the board when there is no history', async feedbackId => {
+  mockRoute.params = { feedbackId, from: 'kanban' };
   mockRoute.canGoBack.mockReturnValue(false);
   jest.mocked(feedbackRequest).mockResolvedValue(detail);
   let handleBack: (() => boolean | null | undefined) | undefined;
@@ -348,4 +355,63 @@ test('confirmed Kanban deletion removes an already open chat and rejects stale c
   expect(host('Timeline').props.messages).toHaveLength(0);
   await act(async () => { view.unmount(); view = TestRenderer.create(screen()); });
   expect(host('Timeline').props.messages).toHaveLength(0);
+});
+
+test('a new Kanban chat saves an isolated suggestion, retries the same submission and continues the created conversation', async () => {
+  mockRoute.params = { feedbackId: 'new', from: 'kanban' };
+  jest.mocked(helpClientId).mockReturnValueOnce('ticket-id').mockReturnValueOnce('message-id');
+  const suggestion: Detail = {
+    ...detail,
+    messages: detail.messages.map(message => ({ ...message, ticketId: 43 })),
+    ticket: { ...ticket, id: 43, subject: 'Улучшение', category: 'SUGGESTION' },
+  };
+  const create = deferred<Detail>();
+  jest.mocked(feedbackRequest).mockImplementation(async (_user, path, method) => {
+    if (path === '/tickets' && method === 'POST') {
+      if (jest.mocked(feedbackRequest).mock.calls.length === 1) throw new Error('Соединение потеряно');
+      return create.promise;
+    }
+    return suggestion as never;
+  });
+  const image = { uri: 'file://image.png', name: 'image.png', mimeType: 'image/png' };
+  const voice = { uri: 'file://voice.m4a', name: 'voice.m4a', mimeType: 'audio/mp4' };
+  jest.mocked(uploadHelpFiles).mockResolvedValue([{ id: 11 }, { id: 12 }] as never);
+  await act(async () => { view = TestRenderer.create(screen()); });
+  expect(feedbackRequest).not.toHaveBeenCalled();
+  expect(readDraft).toHaveBeenLastCalledWith(7, 'kanban-new');
+  expect(view.root.findAllByType('ListHeader' as React.ElementType)).toHaveLength(0);
+  expect(host('Composer').props.voiceDraftKey).toBe('feedback:7:kanban-new');
+  expect(host('Composer').props.disableVoice).toBe(false);
+  await act(async () => host('ChatEntry').props.onEntered());
+  await act(async () => host('Composer').props.onChange('Улучшение\nПодробности'));
+  const composer = host('Composer').props;
+  await act(async () => {
+    void composer.onSend(voice, [image]);
+    expect(await composer.onSend(voice, [image])).toBe(false);
+    composer.onChange('Следующее сообщение');
+  });
+  expect(uploadHelpFiles).toHaveBeenCalledTimes(1);
+  expect(feedbackRequest).toHaveBeenCalledTimes(1);
+  const payload = {
+    clientTicketId: 'ticket-id', clientMessageId: 'message-id', category: 'SUGGESTION',
+    subject: 'Улучшение', text: 'Улучшение\nПодробности', attachmentIds: [11, 12],
+  };
+  expect(feedbackRequest).toHaveBeenLastCalledWith(7, '/tickets', 'POST', expect.objectContaining(payload));
+  const retry = view.root.findAllByProps({ label: 'Повторить отправку' })
+    .find(node => typeof node.props.onPress === 'function');
+  expect(retry).toBeDefined();
+  await act(async () => retry?.props.onPress());
+  expect(feedbackRequest).toHaveBeenLastCalledWith(7, '/tickets', 'POST', expect.objectContaining(payload));
+  expect(uploadHelpFiles).toHaveBeenCalledTimes(1);
+  await act(async () => create.resolve(suggestion));
+
+  expect(host('ChatHeader').props.number).toBe(43);
+  expect(host('Timeline').props.entrySettled).toBe(true);
+  expect(host('Composer').props.value).toBe('');
+  await act(async () => host('Composer').props.onChange('Следующее сообщение'));
+  await act(async () => host('Composer').props.onSend());
+  expect(feedbackRequest).toHaveBeenCalledWith(7, '/tickets/43/messages', 'POST',
+    expect.objectContaining({ text: 'Следующее сообщение' }));
+  await act(async () => host('ChatHeader').props.onBack());
+  expect(mockRoute.dismissTo).toHaveBeenCalledWith('/services/kanban');
 });

@@ -88,11 +88,11 @@ function Action({ label, onPress, selected, disabled }: {
 
 const feedbackDetailCheckedAt = new WeakMap<Detail, number>();
 
-function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, onBack, onCreated, onRead }: {
-  userId: number; id: number | 'new'; summary?: Ticket; visible: boolean; entrySettled: boolean; canManage: boolean; onBack: () => void; onCreated: (id: number) => void; onRead: (id: number) => void;
+function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, visible, entrySettled, canManage, onBack, onCreated, onRead }: {
+  userId: number; id: number | 'new'; kanbanSuggestion?: boolean; summary?: Ticket; visible: boolean; entrySettled: boolean; canManage: boolean; onBack: () => void; onCreated: (id: number) => void; onRead: (id: number) => void;
 }) {
   const api = useMemo(() => feedbackApi(userId), [userId]);
-  const chat = String(id);
+  const chat = kanbanSuggestion ? 'kanban-new' : String(id);
   const focused = useIsFocused() && visible;
   const network = useServerStatus();
   const c = useHelpTheme();
@@ -107,7 +107,8 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   const [loadingOlder, setLoadingOlder] = useState(false);
   const fetchingOlder = useRef(false);
   const historyCursor = detail?.nextBeforeId;
-  const initialDraft: Draft = id === 'new' ? { ...emptyDraft, category: 'BUG' } : emptyDraft;
+  const fixedCategory: Category | undefined = kanbanSuggestion ? 'SUGGESTION' : undefined;
+  const initialDraft: Draft = id === 'new' ? { ...emptyDraft, category: fixedCategory ?? 'BUG' } : emptyDraft;
   const [openingDraft] = useState(() => session.drafts.get(chat));
   const [draft, setDraft] = useState(openingDraft ?? initialDraft);
   const [files, setFiles] = useState<HelpLocalFile[]>([]);
@@ -145,7 +146,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
           state.queuedFiles = await readFiles(userId, outboxFilesKey(chat, stored));
         }
         const restored = stored && !stored.detached ? emptyDraft : saved;
-        state.draft = { ...restored, category: restored.category ?? initialDraft.category };
+        state.draft = { ...restored, category: fixedCategory ?? restored.category ?? initialDraft.category };
         state.files = stored && !stored.detached ? [] : attachments;
         if (!live.current) return;
         setDraft(current => ({
@@ -288,7 +289,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   }, [api, focused, id, onRead]);
 
   function recordDraft(patch: Partial<Draft>) {
-    if (lock.current || pending) return;
+    if (lock.current || pending || (kanbanSuggestion && !ready)) return;
     const firstTextEdit = patch.text !== undefined && !early.current.text && !ready && !openingDraft;
     const needsPrefix = firstTextEdit || earlyTextPrefix.current !== null;
     if (firstTextEdit) earlyTextPrefix.current = '';
@@ -314,7 +315,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   }
 
   function selectFiles(next: HelpLocalFile[]) {
-    if (lock.current) return;
+    if (lock.current || (kanbanSuggestion && !ready)) return;
     if (!validAttachments(next)) { setError(attachmentError); return; }
     early.current.files = true;
     const revision = ++fileRevision.current;
@@ -345,7 +346,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
   }
 
   async function send(voice?: HelpLocalFile, selectedFiles?: HelpLocalFile[]) {
-    if (!writable.current || !live.current || lock.current) return false;
+    if (!writable.current || !live.current || lock.current || (kanbanSuggestion && !ready)) return false;
     const release = holdHelpAttachmentFiles([...(selectedFiles ?? []), ...(voice ? [voice] : [])]);
     let queuedVoice = false;
     let delivered = false;
@@ -370,7 +371,7 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
       if (selectedFiles) attachments = [...attachments.filter(file => !selectedFiles.some(item => item.uri === file.uri)), ...selectedFiles];
       if (voice) attachments = [...attachments.filter(file => file.uri !== voice.uri), voice];
       if (!submission) {
-        const category = state.draft.category ?? 'BUG';
+        const category = fixedCategory ?? state.draft.category ?? 'BUG';
         const text = state.draft.text.trim();
         if (text.length > 20000) throw new Error('Сообщение должно содержать не больше 20 000 символов.');
         if (!text && !attachments.length) throw new Error('Введите сообщение, запишите голосовое или прикрепите скриншот.');
@@ -506,10 +507,10 @@ function FeedbackChat({ userId, id, summary, visible, entrySettled, canManage, o
     />}
     {!!error && <Text accessibilityRole="alert" style={{ color: c.text, padding: 12 }}>{error}</Text>}
     {id !== 'new' && !detail && error ? <Action label="Повторить загрузку" onPress={() => void refresh()} /> : null}
-    {id === 'new' && <FeedbackSegments<Category> labels={categoryLabels} value={draft.category}
+    {id === 'new' && !kanbanSuggestion && <FeedbackSegments<Category> labels={categoryLabels} value={draft.category}
       disabled={busy || Boolean(pending)} onSelect={category => recordDraft({ category })} />}
     {canSend && pending && !needsFiles ? <Action label={busy ? 'Отправляется…' : 'Повторить отправку'} disabled={busy} onPress={() => void send()} /> : null}
-    {canSend && (!pending || needsFiles) && <HelpComposer disabled={busy}
+    {canSend && (!pending || needsFiles) && <HelpComposer disabled={busy || (kanbanSuggestion && !ready)}
       disableVoice={(id === 'new' && !draft.category) || Boolean(pending && !needsVoice)} mode="message" rating={0} onRating={noop} onCancelMode={noop} onCancelQuote={noop} voiceDraftKey={`feedback:${userId}:${chat}`}
       onResize={noop} value={pending ? '' : draft.text} onChange={text => { if (!pending) recordDraft({ text }); }}
       files={visibleFiles} onFiles={selectFiles} onSend={send} busy={busy} screenActive={focused}
@@ -614,7 +615,7 @@ const feedbackTicketKey = (ticket: Ticket) => String(ticket.id);
 const feedbackListStyle = { flex: 1 };
 const emptyListStyle = { flexGrow: 1, justifyContent: 'center' as const };
 
-function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; target: number | null; fromKanban: boolean }) {
+function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; target: number | 'new' | null; fromKanban: boolean }) {
   const router = useRouter();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
@@ -862,12 +863,12 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
     }} />, [c.accent, error, filtered, inbox, loading]);
 
   const safe = { paddingTop: insets.top, paddingBottom: insets.bottom };
-  if (fromKanban && target !== null) {
+  if (fromKanban && active !== null) {
     return <HelpChatEntry ref={entry} ready onEntered={chatEntered} backgroundColor={c.background}>
       <HelpPhotoPortalProvider>
-        <HelpKeyboardFrame enabled={focused && settledId === target} style={{ flex: 1, paddingTop: insets.top }} bottomInset={insets.bottom}>
-          <FeedbackChat key={target} visible entrySettled={settledId === target} summary={tickets.find(ticket => ticket.id === target)}
-            onBack={back} id={target} userId={userId} canManage={canManage}
+        <HelpKeyboardFrame enabled={focused && settledId !== null} style={{ flex: 1, paddingTop: insets.top }} bottomInset={insets.bottom}>
+          <FeedbackChat key={active} visible entrySettled={settledId !== null} summary={tickets.find(ticket => ticket.id === active)}
+            onBack={back} id={active} kanbanSuggestion={active === 'new'} userId={userId} canManage={canManage}
             onCreated={setActive} onRead={markRead} />
         </HelpKeyboardFrame>
       </HelpPhotoPortalProvider>
@@ -929,6 +930,7 @@ export default function FeedbackScreen() {
   const profile = auth?.isAuthenticated ? auth.profile : null;
   const { feedbackId, ticketId, from } = useLocalSearchParams<{ feedbackId?: string; ticketId?: string; from?: string }>();
   const parsed = Number(feedbackId ?? ticketId);
-  const target = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  const target = from === 'kanban' && feedbackId === 'new' ? 'new' :
+    Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   return auth?.isAuthenticated && profile?.id ? <FeedbackWorkspace key={profile.id} userId={profile.id} target={target} fromKanban={target !== null && from === 'kanban'} /> : null;
 }
