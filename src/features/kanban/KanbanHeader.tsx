@@ -1,10 +1,11 @@
-import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, I18nManager, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Colors, type ThemeKey } from '@/constants/Colors';
 import { HelpHeaderFrame } from '../help/components/HelpHeaderFrame';
+import { useHelpReducedMotion } from '../help/helpTheme';
 
 type Palette = (typeof Colors)[ThemeKey];
 
@@ -24,13 +25,41 @@ export function KanbanViewSwitch({ listSelected, colors, onChange }: {
   listSelected: boolean; colors: Palette; onChange: (listSelected: boolean) => void;
 }) {
   const { fontScale } = useWindowDimensions();
+  const reducedMotion = useHelpReducedMotion();
+  const [switchWidth, setSwitchWidth] = useState(0);
+  const position = useRef(new Animated.Value(Number(listSelected))).current;
+  const segmentWidth = Math.max(0, (switchWidth - 2) / 2);
+  const travel = I18nManager.isRTL ? -segmentWidth : segmentWidth;
+  const translateX = position.interpolate({ inputRange: [0, 1], outputRange: [0, travel] });
+
+  useEffect(() => {
+    if (reducedMotion) {
+      position.setValue(Number(listSelected));
+      return;
+    }
+    const animation = Animated.timing(position, {
+      toValue: Number(listSelected),
+      duration: 190,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web',
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [listSelected, position, reducedMotion]);
+
   const isDark = colors === Colors.dark;
   const trackColor = isDark ? colors.disabledBackground : '#E8E9E7';
   const selectedColor = isDark ? colors.buttonDisabled : colors.cardBackground;
 
   return (
-    <View style={[styles.switchRow, { width: 136 * Math.max(1, fontScale) }]}>
+    <View onLayout={({ nativeEvent }) => setSwitchWidth(nativeEvent.layout.width)}
+      style={[styles.switchRow, { width: 136 * Math.max(1, fontScale) }]}>
       <View pointerEvents="none" style={[styles.track, { backgroundColor: trackColor }]} />
+      <Animated.View pointerEvents="none" style={[styles.highlight, {
+        backgroundColor: selectedColor,
+        width: Math.max(0, segmentWidth - 2),
+        transform: [{ translateX: reducedMotion ? Number(listSelected) * travel : translateX }],
+      }]} />
       {[false, true].map(list => {
         const selected = listSelected === list;
         return (
@@ -40,7 +69,7 @@ export function KanbanViewSwitch({ listSelected, colors, onChange }: {
             {({ pressed }) => (
               <View style={[
                 styles.capsule,
-                { backgroundColor: selected ? selectedColor : 'transparent', opacity: pressed ? 0.65 : 1 },
+                { opacity: pressed ? 0.65 : 1 },
               ]}>
                 <Text style={[styles.switchLabel, { color: colors.text, fontWeight: selected ? '700' : '400' }]}>
                   {list ? 'Список' : 'Канбан'}
@@ -73,6 +102,7 @@ const styles = StyleSheet.create({
   action: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 5, minHeight: 34, borderRadius: 7 },
   switchRow: { flexDirection: 'row', maxWidth: '100%', paddingHorizontal: 1 },
   track: { position: 'absolute', top: 7, bottom: 7, left: 0, right: 0, borderRadius: 999 },
+  highlight: { position: 'absolute', top: 9, bottom: 9, start: 2, borderRadius: 999 },
   segment: { flex: 1, minHeight: 44, paddingVertical: 9, paddingHorizontal: 1 },
   capsule: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4, borderRadius: 999 },
   switchLabel: { fontSize: 12, textAlign: 'center' },
