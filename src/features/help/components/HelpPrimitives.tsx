@@ -79,7 +79,9 @@ export function HelpSheet(props:HelpSheetProps){
     :<HelpMobileSheet {...props}/>;
 }
 /** Isolated UI-thread panel: dragging never resizes or rerenders the chat. */
-function HelpMobileSheet({title,children,onClose,scrollOffset=0,resizable=true,maxHeight}:HelpSheetProps){
+export function HelpMobileSheet({title,children,onClose,scrollOffset=0,resizable=true,maxHeight,Boundary=React.Fragment}:HelpSheetProps & {
+  Boundary?: React.ComponentType<{ children: React.ReactNode }>;
+}){
   const c=useHelpTheme(),reduced=useHelpReducedMotion(),insets=useSafeAreaInsets(),window=useWindowDimensions();
   const maximum=Math.min(maxHeight??Infinity,Math.max(180,window.height-insets.top-24)),padding=Math.max(24,insets.bottom+16);
   const [natural,setNatural]=useState(260),collapsed=Math.min(maximum,natural);
@@ -108,15 +110,40 @@ function HelpMobileSheet({title,children,onClose,scrollOffset=0,resizable=true,m
       dragging.value=false;
     }),
     [scrollOffset,resizable,closing,dragging,height,start,maximum,collapsed,close]);
-  return <Modal transparent animationType="none" onRequestClose={close} statusBarTranslucent><GestureHandlerRootView style={{flex:1}}><View style={{flex:1,justifyContent:'flex-end',backgroundColor:'#00000057'}}>
+  return <Modal transparent animationType="none" onRequestClose={close} statusBarTranslucent><GestureHandlerRootView style={{flex:1}}><Boundary><View style={{flex:1,justifyContent:'flex-end',backgroundColor:'#00000057'}}>
     <Pressable accessibilityLabel="Закрыть" onPress={close} style={StyleSheet.absoluteFill}/>
     <GestureDetector gesture={pan}><Reanimated.View testID="help-sheet-surface" style={[{backgroundColor:c.panel,borderTopLeftRadius:22,borderTopRightRadius:22,paddingHorizontal:18,paddingBottom:padding,overflow:'hidden'},motion]}>
-      <View style={{height:30,alignItems:'center',justifyContent:'center'}}><View style={{width:42,height:5,borderRadius:3,backgroundColor:c.muted,opacity:.45}}/></View>
+      <HelpSheetHandle />
       <View style={{flexDirection:'row',alignItems:'center',paddingBottom:14,minHeight:36}}><Text style={{flex:1,color:c.text,fontSize:18,fontWeight:'600',paddingRight:34}}>{title}</Text><HelpIcon name="close-outline" label="Закрыть" onPress={close} size={22} style={{position:'absolute',right:-6,top:-7}}/></View>
       <View onLayout={event=>setNatural(Math.max(260,event.nativeEvent.layout.height+80+padding))}>{children}</View>
     </Reanimated.View></GestureDetector>
-  </View></GestureHandlerRootView></Modal>;
+  </View></Boundary></GestureHandlerRootView></Modal>;
 }
+export function HelpSheetHandle() {
+  const c = useHelpTheme();
+  return <View style={{ height: 30, alignItems: 'center', justifyContent: 'center' }}>
+    <View style={{ width: 42, height: 5, borderRadius: 3, backgroundColor: c.muted, opacity: 0.45 }} />
+  </View>;
+}
+
+export function HelpSheetAction({ label, icon, trailing, onPress, disabled = false, destructive = false }: {
+  label: string; icon?: HelpIconName; trailing?: HelpIconName; onPress: () => void; disabled?: boolean; destructive?: boolean;
+}) {
+  const c = useHelpTheme();
+  const reduced = useHelpReducedMotion();
+  return <Pressable {...appWebControlProps('row')} accessibilityRole="button" accessibilityLabel={label}
+    disabled={disabled} accessibilityState={{ disabled }} onPress={onPress}
+    style={({ pressed }) => ({
+      minHeight: 51, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.line,
+      flexDirection: 'row', alignItems: 'center', gap: 7, opacity: disabled ? 0.38 : pressed ? 0.6 : 1,
+      transform: [{ scale: pressed && !disabled && !reduced ? 0.96 : 1 }],
+    })}>
+    {icon ? <Ionicons {...appWebControlContentProps()} name={icon} color={destructive ? c.danger : c.accentText} size={22} /> : null}
+    <Text {...appWebControlContentProps()} style={{ color: destructive ? c.danger : c.text, flex: 1, fontSize: 14 }}>{label}</Text>
+    {trailing ? <Ionicons name={trailing} color={c.muted} size={14} /> : null}
+  </Pressable>;
+}
+
 export function HelpTyping({ text, users, color, compact=false }: { text?: string; users?: readonly HelpTypingUser[]; color?: string; compact?:boolean }) {
   const c=useHelpTheme(); const reduced=useHelpReducedMotion(); const phases=useRef([0,1,2].map(()=>new Animated.Value(0))).current;
   useEffect(()=>{if(reduced){phases.forEach(phase=>phase.setValue(0));return;}const loops=phases.map((phase,index)=>Animated.loop(Animated.sequence([Animated.delay(index*160),Animated.timing(phase,{toValue:1,duration:360,useNativeDriver:true}),Animated.timing(phase,{toValue:0,duration:360,useNativeDriver:true}),Animated.delay(480-index*160)])));loops.forEach(loop=>loop.start());return()=>loops.forEach(loop=>loop.stop());},[reduced]);
