@@ -46,7 +46,7 @@ function InsertionGap({ beforeId }: { beforeId: number | null }) {
   const target = useContext(CurrentColumn);
   const placement = useContext(Placeholder);
   const gap = useRef<View>(null);
-  const tint = useThemeColor({}, 'tint');
+  const dropColor = useThemeColor({}, 'info');
   const height = placement?.beforeId === beforeId ? placement.height : 0;
   useEffect(() => {
     if (!target || !height) return;
@@ -55,7 +55,7 @@ function InsertionGap({ beforeId }: { beforeId: number | null }) {
     return () => { if (target.gap === measure) delete target.gap; };
   }, [target, height]);
   return height > 0 ? <View ref={gap} collapsable={false} pointerEvents="none"
-    style={{ height, borderColor: tint, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10 }} /> : null;
+    style={{ height, borderColor: dropColor, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10 }} /> : null;
 }
 
 export function DropPlaceholder() {
@@ -294,7 +294,9 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   const contact = useRef<Contact | null>(null);
   const setVerticalScrollEnabled = useContext(VerticalScroll);
   const [preview, setPreview] = useState<Bounds | null>(null);
-  const tint = useThemeColor({}, 'tint');
+  const [isOriginalSlot, setIsOriginalSlot] = useState(false);
+  const sourceColor = useThemeColor({}, 'placeholder');
+  const dropColor = useThemeColor({}, 'info');
 
   useEffect(() => {
     if (!sourceColumn) return;
@@ -340,6 +342,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         : null;
       gesture.hovered?.setPlaceholder(null);
       setPreview(null);
+      setIsOriginalSlot(false);
       if (target && insertion && !insertion.isOriginalSlot && targets.has(target)) target.drop(id, insertion.beforeId);
       onDragChange(null);
     }
@@ -412,6 +415,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
                   if (target !== gesture.hovered) gesture.hovered?.setPlaceholder(null);
                   gesture.hovered = target ?? undefined;
                   gesture.insertion = insertion;
+                  setIsOriginalSlot(insertion?.isOriginalSlot ?? false);
                   if (target && insertion && !target.bare) {
                     target.setPlaceholder(insertion.isOriginalSlot ? null : {
                       beforeId: insertion.beforeId,
@@ -438,7 +442,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         <View style={preview ? { opacity: 0 } : undefined}>{children}</View>
         {preview ? <View pointerEvents="none" style={{
           position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
-          borderColor: tint, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10,
+          borderColor: isOriginalSlot ? dropColor : sourceColor, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10,
         }} /> : null}
         {preview ? <Portal>
           <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"

@@ -186,7 +186,7 @@ function scrollParents(element: HTMLElement) {
 
 let desktopDrag: { preview: ReturnType<typeof makePreview>; finish: () => void } | null = null;
 
-function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
+function makePreview(source: HTMLDivElement, point: MenuAnchor, sourceColor: string, dropColor: string) {
   const rect = source.getBoundingClientRect();
   const preview = source.cloneNode(true) as HTMLDivElement;
   const contents = source.firstElementChild as HTMLElement;
@@ -195,7 +195,7 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   placeholder.setAttribute('aria-hidden', 'true');
   Object.assign(placeholder.style, {
     height: `${rect.height}px`, borderRadius: '10px', flexShrink: '0',
-    border: `2px dashed ${tint}`, boxSizing: 'border-box', pointerEvents: 'none',
+    border: `2px dashed ${dropColor}`, boxSizing: 'border-box', pointerEvents: 'none',
   });
   let placement: { target: HTMLElement; beforeId: number | null; isOriginalSlot: boolean } | null = null;
   preview.setAttribute('aria-hidden', 'true');
@@ -209,7 +209,8 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   };
   move(point);
   document.body.append(preview);
-  source.style.setProperty('outline', `2px dashed ${tint}`, 'important');
+  const setSourceColor = (color: string) => source.style.setProperty('outline', `2px dashed ${color}`, 'important');
+  setSourceColor(sourceColor);
   source.style.outlineOffset = '-2px';
   source.style.borderRadius = '10px';
   contents.style.visibility = 'hidden';
@@ -222,6 +223,7 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
     }
     const end = target?.querySelector<HTMLElement>('[data-kanban-drop-end]');
     if (!target || !end) {
+      setSourceColor(sourceColor);
       placeholder.remove();
       placement = target ? { target, beforeId: null, isOriginalSlot: false } : null;
       return placement;
@@ -237,6 +239,7 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
     const beforeId = next ? Number(next.dataset.kanbanCard) : null;
     const sourceIndex = cards.indexOf(source);
     const isOriginalSlot = sourceIndex >= 0 && next === cards[sourceIndex + 1];
+    setSourceColor(isOriginalSlot ? dropColor : sourceColor);
     if (isOriginalSlot) placeholder.remove();
     else if (target !== placement?.target || beforeId !== placement.beforeId || placement.isOriginalSlot) {
       (next ?? end).before(placeholder);
@@ -272,7 +275,8 @@ type TouchContact = {
 };
 
 export function Draggable({ id, children, enabled, menuEnabled = enabled, onDragChange, onMenu, onOpen }: DragProps) {
-  const tint = useThemeColor({}, 'tint');
+  const sourceColor = useThemeColor({}, 'placeholder');
+  const dropColor = useThemeColor({}, 'info');
   const cleanup = useRef<(() => void) | null>(null);
   const contact = useRef<TouchContact | null>(null);
   const suppressClick = useRef(false);
@@ -354,7 +358,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
             previous = gesture.start;
           } else {
             gesture.phase = 'drag';
-            gesture.preview = makePreview(event.currentTarget, gesture.start, tint);
+            gesture.preview = makePreview(event.currentTarget, gesture.start, sourceColor, dropColor);
             onDragChange(id);
             const horizontal = gesture.scroll.horizontal;
             gesture.autoScroll = setInterval(() => {
@@ -402,7 +406,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         const { dataTransfer, currentTarget } = event;
         dataTransfer.setData(dragType, String(id));
         dataTransfer.effectAllowed = 'move';
-        const preview = makePreview(currentTarget, { x: event.clientX, y: event.clientY }, tint);
+        const preview = makePreview(currentTarget, { x: event.clientX, y: event.clientY }, sourceColor, dropColor);
         const movePreview = (position: DragEvent) => {
           const point = { x: position.clientX, y: position.clientY };
           preview.move(point);
