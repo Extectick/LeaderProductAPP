@@ -181,7 +181,7 @@ function targetAt(point: MenuAnchor) {
       resolve(point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height ? target : null);
     });
   }))).then(matches => {
-    return matches.find(match => match?.bare) ?? matches.find(Boolean);
+    return matches.find(match => match?.bare) ?? matches.find((match): match is Target => Boolean(match));
   });
 }
 
@@ -231,8 +231,8 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         : null;
       gesture?.hovered?.setPlaceholder(null);
       setPreview(null);
-      onDragChange(null);
       if (target && targets.has(target)) target.drop(id, beforeId);
+      onDragChange(null);
     }
     void drop();
   }
@@ -241,90 +241,90 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     <View>
       <InsertionGap beforeId={id} />
       <View ref={card} collapsable={false}
-      onStartShouldSetResponderCapture={() => enabled || menuEnabled}
-      onResponderGrant={event => {
-        const start = pointOf(event);
-        const gesture: Contact = {
-          start, point: start, phase: 'tap',
-          timer: setTimeout(() => {
-            if (!menuEnabled) return;
-            gesture.phase = 'menu';
-            gesture.unlock?.();
-            gesture.unlock = undefined;
-            onMenu(start);
-          }, 550),
-        };
-        contact.current = gesture;
-        if (enabled) {
-          const horizontal = board;
-          horizontal?.setScrollEnabled(false);
-          setVerticalScrollEnabled?.(false);
-          gesture.unlock = () => {
-            horizontal?.setScrollEnabled(true);
-            setVerticalScrollEnabled?.(true);
+        onStartShouldSetResponderCapture={() => enabled || menuEnabled}
+        onResponderGrant={event => {
+          const start = pointOf(event);
+          const gesture: Contact = {
+            start, point: start, phase: 'tap',
+            timer: setTimeout(() => {
+              if (!menuEnabled) return;
+              gesture.phase = 'menu';
+              gesture.unlock?.();
+              gesture.unlock = undefined;
+              onMenu(start);
+            }, 550),
           };
-        }
-        card.current?.measure((_x, _y, width, height, x, y) => {
-          gesture.bounds = { x, y, width, height };
-          if (gesture.phase === 'drag') updatePreview(gesture);
-        });
-      }}
-      onResponderMove={event => {
-        const gesture = contact.current;
-        if (!gesture) return;
-        gesture.point = pointOf(event);
-        if (gesture.phase === 'tap' && Math.hypot(gesture.point.x - gesture.start.x, gesture.point.y - gesture.start.y) >= 8) {
-          clearTimeout(gesture.timer);
-          if (!enabled) {
-            gesture.phase = 'swipe';
-            return;
+          contact.current = gesture;
+          if (enabled) {
+            const horizontal = board;
+            horizontal?.setScrollEnabled(false);
+            setVerticalScrollEnabled?.(false);
+            gesture.unlock = () => {
+              horizontal?.setScrollEnabled(true);
+              setVerticalScrollEnabled?.(true);
+            };
           }
-          gesture.phase = 'drag';
-          onDragChange(id);
-          gesture.scroll = setInterval(() => {
-            if (!gesture.measuring && gesture.bounds) {
-              gesture.measuring = true;
-              const point = gesture.point;
-              void targetAt(point).then(async target => {
-                const beforeId = target
-                  ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.beforeId : undefined)
-                  : null;
-                gesture.measuring = false;
-                if (contact.current !== gesture) return;
-                target?.scrollAt?.(point);
-                if (target === gesture.hovered && beforeId === gesture.beforeId) return;
-                if (target !== gesture.hovered) gesture.hovered?.setPlaceholder(null);
-                gesture.hovered = target ?? undefined;
-                gesture.beforeId = beforeId;
-                if (target && !target.bare) target.setPlaceholder({ beforeId, height: gesture.bounds?.height ?? 0 });
-              });
+          card.current?.measure((_x, _y, width, height, x, y) => {
+            gesture.bounds = { x, y, width, height };
+            if (gesture.phase === 'drag') updatePreview(gesture);
+          });
+        }}
+        onResponderMove={event => {
+          const gesture = contact.current;
+          if (!gesture) return;
+          gesture.point = pointOf(event);
+          if (gesture.phase === 'tap' && Math.hypot(gesture.point.x - gesture.start.x, gesture.point.y - gesture.start.y) >= 8) {
+            clearTimeout(gesture.timer);
+            if (!enabled) {
+              gesture.phase = 'swipe';
+              return;
             }
-            board?.measure(({ x, width }) => {
-              if (!board || contact.current !== gesture) return;
-              const edge = Math.min(48, width / 5);
-              const distance = gesture.point.x - x;
-              const step = distance < edge ? -14 : distance > width - edge ? 14 : 0;
-              if (step) board.scroll(Math.max(0, board.offset + step));
-            });
-          }, 32);
-        }
-        if (gesture.phase === 'drag') updatePreview(gesture);
-      }}
-      onResponderTerminationRequest={() => contact.current?.phase !== 'drag' && !(enabled && contact.current?.phase === 'tap')}
-      onResponderTerminate={() => finish()}
-      onResponderRelease={event => finish(pointOf(event))}
-    >
-      <View style={preview ? { opacity: 0 } : undefined}>{children}</View>
-      {preview ? <View pointerEvents="none" style={{
-        position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
-        borderColor: tint, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10,
-      }} /> : null}
-      {preview ? <Portal>
-        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-          style={{ position: 'absolute', left: preview.x, top: preview.y, width: preview.width, elevation: 8, borderRadius: 10 }}>
-          {children}
-        </View>
-      </Portal> : null}
+            gesture.phase = 'drag';
+            onDragChange(id);
+            gesture.scroll = setInterval(() => {
+              if (!gesture.measuring && gesture.bounds) {
+                gesture.measuring = true;
+                const point = gesture.point;
+                void targetAt(point).then(async target => {
+                  const beforeId = target
+                    ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.beforeId : undefined)
+                    : null;
+                  gesture.measuring = false;
+                  if (contact.current !== gesture) return;
+                  target?.scrollAt?.(point);
+                  if (target === gesture.hovered && beforeId === gesture.beforeId) return;
+                  if (target !== gesture.hovered) gesture.hovered?.setPlaceholder(null);
+                  gesture.hovered = target ?? undefined;
+                  gesture.beforeId = beforeId;
+                  if (target && !target.bare) target.setPlaceholder({ beforeId, height: gesture.bounds?.height ?? 0 });
+                });
+              }
+              board?.measure(({ x, width }) => {
+                if (!board || contact.current !== gesture) return;
+                const edge = Math.min(48, width / 5);
+                const distance = gesture.point.x - x;
+                const step = distance < edge ? -14 : distance > width - edge ? 14 : 0;
+                if (step) board.scroll(Math.max(0, board.offset + step));
+              });
+            }, 32);
+          }
+          if (gesture.phase === 'drag') updatePreview(gesture);
+        }}
+        onResponderTerminationRequest={() => contact.current?.phase !== 'drag' && !(enabled && contact.current?.phase === 'tap')}
+        onResponderTerminate={() => finish()}
+        onResponderRelease={event => finish(pointOf(event))}
+      >
+        <View style={preview ? { opacity: 0 } : undefined}>{children}</View>
+        {preview ? <View pointerEvents="none" style={{
+          position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
+          borderColor: tint, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10,
+        }} /> : null}
+        {preview ? <Portal>
+          <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+            style={{ position: 'absolute', left: preview.x, top: preview.y, width: preview.width, elevation: 8, borderRadius: 10 }}>
+            {children}
+          </View>
+        </Portal> : null}
       </View>
     </View>
   );

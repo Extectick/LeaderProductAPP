@@ -139,8 +139,8 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     const placement = released ? gesture.preview?.hover({ x: event.clientX, y: event.clientY }) : null;
     gesture.preview?.clear();
     flushSync(() => {
-      onDragChange(null);
       if (placement) touchTargets.get(placement.target)?.(id, placement.beforeId);
+      onDragChange(null);
     });
   }
 
@@ -305,8 +305,8 @@ export function DropColumn({ children, onDropTask, enabled = true }: DropProps) 
         const placement = desktopDrag?.preview.hover({ x: event.clientX, y: event.clientY });
         const finish = desktopDrag?.finish;
         flushSync(() => {
-          finish?.();
           if (Number.isSafeInteger(id) && id > 0) onDropTask(id, placement?.beforeId ?? null);
+          finish?.();
         });
       }}
     >
