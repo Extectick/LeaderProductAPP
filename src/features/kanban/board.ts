@@ -1,3 +1,5 @@
+import type { Ticket as FeedbackTicket } from '../feedback/feedbackApi';
+
 export const columns = [
   { key: 'OPEN', title: 'Новое' },
   { key: 'IN_PROGRESS', title: 'В работе' },
@@ -22,6 +24,9 @@ export type Ticket = {
   canDelete?: boolean;
   canRestore?: boolean;
   canAssign?: boolean;
+  canRename?: boolean;
+  createdAt?: string;
+  lastMessage?: FeedbackTicket['lastMessage'];
   lastMessageText?: string | null;
   lastMessageAt?: string | null;
 };

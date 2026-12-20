@@ -18,7 +18,7 @@ jest.mock('../src/features/feedback/feedbackHistoryCache', () => ({
 }));
 
 jest.mock('../context/AuthContext', () => ({ AuthContext: require('react').createContext(null) }));
-const mockRoute = { params: {}, canGoBack: jest.fn(() => true), back: jest.fn(), replace: jest.fn() };
+const mockRoute = { params: {}, canGoBack: jest.fn(() => true), back: jest.fn(), replace: jest.fn(), dismissTo: jest.fn() };
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockRoute.params,
   useRouter: () => mockRoute,
@@ -106,6 +106,7 @@ beforeEach(() => {
   mockRoute.canGoBack.mockReturnValue(true);
   mockRoute.back.mockClear();
   mockRoute.replace.mockClear();
+  mockRoute.dismissTo.mockClear();
   jest.mocked(feedbackRequest).mockReset();
 });
 afterEach(async () => {
@@ -315,8 +316,9 @@ test('opening from Kanban reads the original feedback chat and returns to the bo
   expect(feedbackRequest).toHaveBeenCalledWith(7, '/tickets/42');
   expect(host('ChatHeader').props.number).toBe(42);
   await act(async () => host('ChatHeader').props.onBack());
-  expect(mockRoute.back).toHaveBeenCalledTimes(1);
-  expect(mockRoute.replace).not.toHaveBeenCalled();
+  expect(mockRoute.dismissTo).toHaveBeenCalledTimes(1);
+  expect(mockRoute.dismissTo).toHaveBeenCalledWith('/services/kanban');
+  expect(mockRoute.back).not.toHaveBeenCalled();
 });
 
 test('Android hardware back from a direct Kanban chat link restores the board when there is no history', async () => {
@@ -331,7 +333,7 @@ test('Android hardware back from a direct Kanban chat link restores the board wh
   try {
     await act(async () => { view = TestRenderer.create(screen()); });
     await act(async () => { expect(handleBack?.()).toBe(true); });
-    expect(mockRoute.replace).toHaveBeenCalledWith('/services/kanban');
+    expect(mockRoute.dismissTo).toHaveBeenCalledWith('/services/kanban');
   } finally {
     listener.mockRestore();
   }

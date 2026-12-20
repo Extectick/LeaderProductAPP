@@ -23,14 +23,14 @@ import { HelpEmptyConversation } from '../help/components/HelpEmptyConversation'
 import { OrderDocumentSegmentedTrack } from '../clientOrders/components/OrderDocumentSegmentedTrack';
 import { HelpIcon, HelpPrimaryButton } from '../help/components/HelpPrimitives';
 import { HelpTimeline } from '../help/components/HelpTimeline';
-import { HelpTicketRow } from '../help/components/HelpTicketRow';
+import { FeedbackListRow } from './FeedbackListRow';
 import { publishHelpActivity } from '../help/helpActivity';
 import { holdHelpAttachmentFiles } from '../help/helpAttachmentDrafts';
 import { helpClientId } from '../help/helpStorage';
 import { captureHelpClientContext } from '../help/helpClientContextRuntime';
 import { useHelpReducedMotion, useHelpTheme } from '../help/helpTheme';
 import type { HelpAttachment } from '../help/helpApi';
-import { asHelpMessage, asHelpTicket, categoryLabels, feedbackApi, statusLabels, type Category, type Detail, type FilterStatus, type Status, type Ticket } from './feedbackApi';
+import { asHelpMessage, categoryLabels, feedbackApi, statusLabels, type Category, type Detail, type FilterStatus, type Status, type Ticket } from './feedbackApi';
 import { HelpApiError } from '../help/helpApi';
 import { clearFeedbackLists, persistFeedbackList, readFeedbackList } from './feedbackListDisk';
 import { mergeFeedbackDetail } from './feedbackHistory';
@@ -614,17 +614,6 @@ const feedbackTicketKey = (ticket: Ticket) => String(ticket.id);
 const feedbackListStyle = { flex: 1 };
 const emptyListStyle = { flexGrow: 1, justifyContent: 'center' as const };
 
-const FeedbackListRow = React.memo(function FeedbackListRow({ ticket, dateNow, onOpen, onMenu }: {
-  ticket: Ticket; dateNow: number; onOpen: (id: number) => void; onMenu: (id: number, anchor: HelpTicketMenuAnchor) => void;
-}) {
-  return <HelpTicketRow anchorLongPress onMenu={anchor => { if (anchor) onMenu(ticket.id, anchor); }} ticket={asHelpTicket(ticket)} dateNow={dateNow} diagnostics={false}
-    hideMessagePreview={ticket.status === 'CLOSED' && ticket.lastMessage?.authorRole === 'SYSTEM' &&
-      ticket.lastMessage.text === `Статус: ${statusLabels.CLOSED}`}
-    badge={statusLabels[ticket.status]}
-    leadingUser={{ id: ticket.assigneeId ?? ticket.ownerId, name: ticket.assigneeName || 'ИТ', avatarUrl: null }}
-    onPress={() => onOpen(ticket.id)} />;
-});
-
 function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; target: number | null; fromKanban: boolean }) {
   const router = useRouter();
   const focused = useIsFocused();
@@ -799,8 +788,7 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
           leavingKanbanChat.current = false;
           return;
         }
-        if (router.canGoBack()) router.back();
-        else router.replace('/services/kanban');
+        router.dismissTo('/services/kanban');
       });
       return true;
     }
