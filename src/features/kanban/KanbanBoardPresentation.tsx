@@ -6,11 +6,11 @@ import { categoryLabels, type Ticket } from './board';
 
 type Palette = (typeof Colors)[ThemeKey];
 export const columnColors = [
-  { ribbon: '#38a6e3', accent: '#238ac2' },
-  { ribbon: '#73a8f5', accent: '#527bc8' },
-  { ribbon: '#f3bc70', accent: '#b37328' },
-  { ribbon: '#be9bed', accent: '#8658bd' },
-  { ribbon: '#76c9a2', accent: '#40876a' },
+  '#38a6e3',
+  '#73a8f5',
+  '#f3bc70',
+  '#be9bed',
+  '#76c9a2',
 ];
 
 export function ColumnRibbon({ title, count, color, overview }: {
@@ -45,13 +45,13 @@ function CardPerson({ id, name, avatar, label, colors, overview }: {
   );
 }
 
-export function KanbanCard({ ticket, colors, accent, overview, menuEnabled, onOpen }: {
-  ticket: Ticket; colors: Palette; accent: string; overview: boolean; menuEnabled: boolean; onOpen: () => void;
+export function KanbanCard({ ticket, colors, assignedToViewer, overview, menuEnabled, onOpen }: {
+  ticket: Ticket; colors: Palette; assignedToViewer: boolean; overview: boolean; menuEnabled: boolean; onOpen: () => void;
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityHint={menuEnabled ? 'Долгое нажатие открывает действия' : undefined}
       onPress={onOpen} style={({ pressed }) => [styles.card, {
-        borderColor: colors.inputBorder, borderLeftColor: accent, backgroundColor: colors.cardBackground, opacity: pressed ? 0.75 : 1,
+        borderColor: colors.inputBorder, borderLeftColor: assignedToViewer ? '#e78930' : '#38a6e3', backgroundColor: colors.cardBackground, opacity: pressed ? 0.75 : 1,
       }, overview && styles.cardCompact]}>
       <Text style={{ color: colors.secondaryText, fontSize: overview ? 9 : 12 }}>
         {overview ? `#${ticket.id}` : `#${ticket.id} · ${categoryLabels[ticket.category]}`}
