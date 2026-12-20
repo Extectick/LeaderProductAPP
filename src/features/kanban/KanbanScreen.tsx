@@ -1,4 +1,4 @@
-import { UserAvatar } from '@/components/Profile/UserAvatar';
+import { resolveProfileAvatar, UserAvatar } from '@/components/Profile/UserAvatar';
 import { useEntityCards } from '@/src/features/entityCards/EntityCardContext';
 import { clearDeletedFeedbackMarker } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,17 +20,17 @@ import { ColumnRibbon, KanbanCard, columnColors } from './KanbanBoardPresentatio
 import { KanbanChatList } from './KanbanChatList';
 import { connectKanban } from './kanbanSocket';
 
-import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type TicketMove } from './board';
+import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type TicketMove, type BoardPerson, type DeletedTicket, nextTicketId, restorePosition } from './board';
 
 type HistoryEntry = { ticketId: number; historyId: string };
-type TicketChange = { ok: boolean; updatedAt: string; status: Status; assigneeId: number | null; assigneeName?: string | null; historyId?: string; subject?: string; adminComment?: string | null; beforeId?: number | null; trashed?: boolean; ticket?: Ticket };
-type Assignee = { id: number; name: string };
+type TicketChange = { ok: boolean; updatedAt: string; status: Status; assigneeId: number | null; assigneeName?: string | null; assigneeAvatarUrl?: string | null; historyId?: string; subject?: string; adminComment?: string | null; beforeId?: number | null; trashed?: boolean; ticket?: Ticket };
+type Assignee = BoardPerson;
 type Change = Move | { comment: string } | 'delete' | 'restore' | { assignee: Assignee | null } | { subject: string } | { replay: 'undo' | 'redo'; entry: HistoryEntry };
 const HISTORY_LIMIT = 100;
-const historyByProfile = new Map<number, { undo: HistoryEntry[]; redo: HistoryEntry[]; versions: Map<number, string>; trashed: Map<number, Ticket> }>();
+const historyByProfile = new Map<number, { undo: HistoryEntry[]; redo: HistoryEntry[]; versions: Map<number, string>; trashed: Map<number, DeletedTicket> }>();
 
 function getHistory(userId: number) {
-  const history = historyByProfile.get(userId) ?? { undo: [], redo: [], versions: new Map<number, string>(), trashed: new Map<number, Ticket>() };
+  const history = historyByProfile.get(userId) ?? { undo: [], redo: [], versions: new Map<number, string>(), trashed: new Map<number, DeletedTicket>() };
   historyByProfile.set(userId, history);
   return history;
 }
@@ -47,10 +47,17 @@ type Palette = (typeof Colors)[ThemeKey];
 export default function KanbanScreen() {
   const auth = useContext(AuthContext);
   const userId = Number(auth?.profile?.id);
-  return auth?.isAuthenticated && userId > 0 ? <KanbanBoard key={userId} userId={userId} /> : null;
+  const profile = auth?.profile;
+  const viewer = {
+    id: userId,
+    name: [profile?.lastName, profile?.firstName, profile?.middleName].filter(Boolean).join(' '),
+    avatarUrl: resolveProfileAvatar(profile),
+  };
+  return auth?.isAuthenticated && userId > 0 ? <KanbanBoard key={userId} viewer={viewer} /> : null;
 }
 
-function KanbanBoard({ userId }: { userId: number }) {
+function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
+  const userId = viewer.id;
   const { theme } = useTheme();
   const colors = Colors[theme as ThemeKey] ?? Colors.light;
   const { width, height } = useWindowDimensions();
@@ -83,9 +90,9 @@ function KanbanBoard({ userId }: { userId: number }) {
   const moving = useRef(false);
   const [actions, setActions] = useState<PendingAction[]>([]);
   const history = getHistory(userId);
-  const [restoring, setRestoring] = useState<Ticket | null>(null);
+  const [restoring, setRestoring] = useState<DeletedTicket | null>(null);
   const [hidden, setHidden] = useState<number | null>(null);
-  const [quick, setQuick] = useState<{ ticket: Ticket; action: PendingAction['action']; entry?: HistoryEntry } | null>(null);
+  const [quick, setQuick] = useState<{ ticket: DeletedTicket; action: PendingAction['action']; entry?: HistoryEntry } | null>(null);
   const quickInFlight = useRef(false);
   const [queuedUndo, setQueuedUndo] = useState<string | null>(null);
   const undoRequested = useRef<string | null>(null);
@@ -302,7 +309,10 @@ function KanbanBoard({ userId }: { userId: number }) {
           if (response.data.updatedAt) {
             const ticket = board?.tickets.find(row => row.id === action.ticketId);
             if (response.data.trashed && ticket) {
-              history.trashed.set(ticket.id, { ...ticket, canRestore: ticket.canDelete, updatedAt: response.data.updatedAt });
+              history.trashed.set(ticket.id, {
+                ...ticket, canRestore: ticket.canDelete, updatedAt: response.data.updatedAt,
+                beforeId: nextTicketId(boardRef.current?.tickets ?? [], ticket),
+              });
             }
             applyChange(action.ticketId, response.data);
             remember(action.ticketId, response.data);
@@ -347,7 +357,7 @@ function KanbanBoard({ userId }: { userId: number }) {
 
   const selected = board?.tickets.find((ticket) => ticket.id === menu?.id);
   const assignmentTicket = board?.tickets.find(ticket => ticket.id === assignmentId);
-  const projected = moves.reduce(placeTicket, board?.tickets ?? []);
+  const projected = moves.reduce((tickets, move) => placeTicket(tickets, move, viewer), board?.tickets ?? []);
   const detailTicket = board?.tickets.find(ticket => ticket.id === details?.id);
   const dragged = projected.find(ticket => ticket.id === dragId);
   const viewerId = board?.userId ?? userId;
@@ -361,8 +371,9 @@ function KanbanBoard({ userId }: { userId: number }) {
       adminComment: change.adminComment === undefined ? ticket.adminComment : change.adminComment,
       subject: change.subject ?? change.ticket?.subject ?? ticket.subject, status: change.status ?? ticket.status, updatedAt: change.updatedAt,
       assigneeId: change.assigneeId === undefined ? ticket.assigneeId : change.assigneeId,
-      assigneeAvatarUrl: change.assigneeId === undefined || change.assigneeId === ticket.assigneeId
-        ? ticket.assigneeAvatarUrl : change.ticket?.assigneeAvatarUrl ?? null,
+      assigneeAvatarUrl: change.assigneeAvatarUrl !== undefined ? change.assigneeAvatarUrl
+        : change.assigneeId === undefined || change.assigneeId === ticket.assigneeId ? ticket.assigneeAvatarUrl
+        : assignee?.avatarUrl ?? change.ticket?.assigneeAvatarUrl ?? null,
       assigneeName: change.assigneeId === undefined ? ticket.assigneeName : change.assigneeId === null ? null
         : assigneeName ?? (ticket.assigneeId === change.assigneeId ? ticket.assigneeName : null),
     });
@@ -425,7 +436,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     updateActions(actionsRef.current.filter(row => row.requestId !== action.requestId));
   }
 
-  async function sendChange(ticket: Ticket, change: Change) {
+  async function sendChange(ticket: DeletedTicket, change: Change) {
     const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
     const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
     const renameChange = typeof change === 'object' && 'subject' in change ? change : undefined;
@@ -451,10 +462,14 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (!response.ok || !response.data?.ok) throw new Error(response.message || 'Не удалось изменить задачу.');
     const result = response.data;
     const trashed = result.trashed ?? (change === 'delete' ? true : change === 'restore' ? false : undefined);
-    const changedTicket = { ...ticket, subject: result.subject ?? ticket.subject, status: result.status ?? ticket.status, updatedAt: result.updatedAt,
+    const beforeId = result.beforeId === undefined
+      ? (trashed ? nextTicketId(boardRef.current?.tickets ?? [], ticket) : history.trashed.get(ticket.id)?.beforeId)
+      : result.beforeId;
+    const changedTicket = { ...ticket, beforeId, subject: result.subject ?? ticket.subject, status: result.status ?? ticket.status, updatedAt: result.updatedAt,
       canRestore: trashed ? ticket.canDelete : false,
       assigneeId: result.assigneeId === undefined ? ticket.assigneeId : result.assigneeId,
-      assigneeName: result.assigneeName === undefined ? ticket.assigneeName : result.assigneeName };
+      assigneeName: result.assigneeName === undefined ? ticket.assigneeName : result.assigneeName,
+      assigneeAvatarUrl: result.assigneeAvatarUrl === undefined ? ticket.assigneeAvatarUrl : result.assigneeAvatarUrl };
     if (!replay && history.versions.has(ticket.id) && history.versions.get(ticket.id) !== ticket.updatedAt) {
       forgetTicketHistory(ticket.id);
     }
@@ -464,7 +479,7 @@ function KanbanBoard({ userId }: { userId: number }) {
       clearDeletedFeedbackMarker(userId, ticket.id);
     }
     applyChange(ticket.id, { ...result, trashed, ticket: result.ticket ?? changedTicket }, assignment?.assignee,
-      result.beforeId === undefined ? move : { status: result.status, beforeId: result.beforeId });
+      beforeId === undefined || trashed ? move : { status: result.status, beforeId });
     if (replay) {
       history[replay.replay].pop();
       history[replay.replay === 'undo' ? 'redo' : 'undo'].push(replay.entry);
@@ -488,9 +503,11 @@ function KanbanBoard({ userId }: { userId: number }) {
     const kind = change === 'delete' ? 'delete' : null;
     beginMutation();
     quickInFlight.current = Boolean(kind);
-    setQuick(kind ? { ticket, action: kind } : null);
+    const beforeId = nextTicketId(boardRef.current?.tickets ?? [], ticket);
+    const quickTicket = { ...ticket, beforeId };
+    setQuick(kind ? { ticket: quickTicket, action: kind } : null);
     if (change === 'delete') setHidden(ticket.id);
-    else if (replay && ticket.canRestore) setRestoring(ticket);
+    else if (replay && ticket.canRestore) setRestoring(history.trashed.get(ticket.id) ?? ticket);
     try {
       if (!await commitActions()) { setQuick(null); return; }
       const result = await sendChange(ticket, change);
@@ -504,10 +521,10 @@ function KanbanBoard({ userId }: { userId: number }) {
             await sendChange({ ...ticket, updatedAt: result.updatedAt }, { replay: 'undo', entry });
             setQuick(null);
           } catch (failure) {
-            setQuick({ ticket: { ...ticket, updatedAt: result.updatedAt }, action: kind, entry });
+            setQuick({ ticket: { ...quickTicket, updatedAt: result.updatedAt }, action: kind, entry });
             throw failure;
           }
-        } else setQuick({ ticket: { ...ticket, updatedAt: result.updatedAt }, action: kind, entry });
+        } else setQuick({ ticket: { ...quickTicket, updatedAt: result.updatedAt }, action: kind, entry });
       } else setQuick(null);
     } catch (failure) {
       if (!undoRequested.current) setQuick(null);
@@ -613,7 +630,7 @@ function KanbanBoard({ userId }: { userId: number }) {
 
   async function enqueueMove(id: number, move: Move) {
     if (pending.current || actionsRef.current.some(action => action.ticketId === id)) return;
-    const tickets = queue.current.reduce(placeTicket, boardRef.current?.tickets ?? []);
+    const tickets = queue.current.reduce((current, queued) => placeTicket(current, queued, viewer), boardRef.current?.tickets ?? []);
     const ticket = tickets.find(row => row.id === id);
     if (!ticket || !canMoveTicket(ticket, move.status, viewerId)) return;
     const column = tickets.filter(row => row.status === move.status);
@@ -718,9 +735,8 @@ function KanbanBoard({ userId }: { userId: number }) {
   const reverting = queuedUndo === 'quick' ? quick?.ticket : restoring;
   const displayedTickets = projected.filter(ticket => ticket.id !== hidden || reverting?.id === ticket.id)
     .map(ticket => ticket.id === reverting?.id ? reverting : ticket);
-  if (reverting && !displayedTickets.some(ticket => ticket.id === reverting.id)) displayedTickets.push(reverting);
   const ticketsOnBoard = projectTickets(
-    displayedTickets,
+    reverting ? restorePosition(displayedTickets, reverting) : displayedTickets,
     actions.filter(action => action.requestId !== queuedUndo),
   );
   const visibleTrash = trash.filter(ticket => ticket.id !== reverting?.id);
