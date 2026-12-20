@@ -42,6 +42,11 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   const sourceColumn = targetAt(point);
   let placeholder: HTMLElement | null = null;
 
+  function resetColumnScroll() {
+    const vertical = placeholder && scrollParents(placeholder).vertical;
+    if (vertical) vertical.scrollTop = 0;
+  }
+
   function clearPlaceholder() {
     if (placeholder) placeholder.style.display = 'none';
     placeholder = null;
@@ -71,12 +76,17 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
       if (placeholder === next) return;
       clearPlaceholder();
       placeholder = next;
-      if (placeholder) Object.assign(placeholder.style, {
+      if (!placeholder) return;
+      Object.assign(placeholder.style, {
         display: 'block', height: `${rect.height}px`, borderRadius: '10px',
         border: `2px dashed ${tint}`, boxSizing: 'border-box',
       });
+      resetColumnScroll();
     },
-    clearPlaceholder,
+    prepareDrop() {
+      resetColumnScroll();
+      clearPlaceholder();
+    },
     clear: () => {
       preview.remove();
       clearPlaceholder();
@@ -122,7 +132,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     if (gesture.phase === 'tap' && released) onOpen();
     if (gesture.phase !== 'drag') return;
     const target = released ? targetAt({ x: event.clientX, y: event.clientY }) : null;
-    gesture.preview?.clearPlaceholder();
+    gesture.preview?.prepareDrop();
     const drop = target && touchTargets.get(target);
     if (drop) flushSync(() => drop(id));
     gesture.preview?.clear();
@@ -236,7 +246,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           onDragChange(null);
         }
         function finishAfterDrop() {
-          preview.clearPlaceholder();
+          preview.prepareDrop();
           requestAnimationFrame(() => {
             if (cleanup.current === clear) finish();
           });

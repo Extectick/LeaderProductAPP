@@ -22,7 +22,7 @@ export type DropProps = {
 };
 
 type Bounds = MenuAnchor & { width: number; height: number };
-type Target = { measure: (callback: (bounds: Bounds) => void) => void; drop: (id: number) => void; bare: boolean; setPlaceholder: (height: number) => void; scrollAt?: (point: MenuAnchor) => void };
+type Target = { measure: (callback: (bounds: Bounds) => void) => void; drop: (id: number) => void; bare: boolean; setPlaceholder: (height: number) => void; scrollAt?: (point: MenuAnchor) => void; scrollToTop?: () => void };
 const PlaceholderHeight = createContext(0);
 const CurrentColumn = createContext<Target | null>(null);
 
@@ -47,12 +47,16 @@ export function ColumnScroll({ children, scrollEnabled = true, onScroll, ...prop
   const offset = useRef(0);
   useEffect(() => {
     if (!column) return;
+    column.scrollToTop = () => scroll.current?.scrollTo({ y: 0, animated: false });
     column.scrollAt = point => scroll.current?.getNativeScrollRef()?.measure((_x, _y, _width, height, _pageX, y) => {
       const distance = point.y - y;
       const step = distance >= 0 && distance < 32 ? -12 : distance > height - 32 && distance <= height ? 12 : 0;
       if (step) scroll.current?.scrollTo({ y: Math.max(0, offset.current + step), animated: false });
     });
-    return () => { delete column.scrollAt; };
+    return () => {
+      delete column.scrollAt;
+      delete column.scrollToTop;
+    };
   }, [column]);
   const [available, setAvailable] = useState(true);
   return (
@@ -163,7 +167,10 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
       return;
     }
     void targetAt(point).then(target => {
-      if (target && targets.has(target)) target.drop(id);
+      if (target && targets.has(target)) {
+        if (target !== sourceColumn) target.scrollToTop?.();
+        target.drop(id);
+      }
       setPreview(null);
       onDragChange(null);
     });
@@ -217,12 +224,15 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
               void targetAt(gesture.point).then(target => {
                 gesture.measuring = false;
                 if (contact.current !== gesture) return;
-                target?.scrollAt?.(gesture.point);
                 const hovered = target && target !== sourceColumn ? target : undefined;
-                if (hovered === gesture.hovered) return;
+                if (hovered === gesture.hovered) {
+                  target?.scrollAt?.(gesture.point);
+                  return;
+                }
                 gesture.hovered?.setPlaceholder(0);
                 gesture.hovered = hovered;
                 hovered?.setPlaceholder(gesture.bounds?.height ?? 0);
+                hovered?.scrollToTop?.();
               });
             }
             board?.measure(({ x, width }) => {
