@@ -48,7 +48,7 @@ export function KanbanDetailsLayer({ children, covered, onClose }: {
   const [keyboardInset, setKeyboardInset] = useState(0);
   const measure = useHelpKeyboardInset(layer, !covered, setKeyboardInset);
   const content = (
-    <View ref={layer} onLayout={measure} style={styles.details} pointerEvents={covered ? 'none' : 'auto'}
+    <View ref={layer} onLayout={measure} style={[StyleSheet.absoluteFill, styles.details]} pointerEvents={covered ? 'none' : 'auto'}
       accessibilityElementsHidden={covered} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
       <View style={[styles.detailsBounds, {
         paddingTop: top + 12, paddingBottom: Math.max(bottom, keyboardInset) + 12,
@@ -67,6 +67,6 @@ const styles = StyleSheet.create({
   popupLayer: { flex: 1 },
   centered: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12 },
   scrim: { backgroundColor: '#0008' },
-  details: { ...StyleSheet.absoluteFillObject, backgroundColor: '#0008' },
+  details: { backgroundColor: '#0008' },
   detailsBounds: { flex: 1, alignItems: 'center', paddingHorizontal: 12 },
 });

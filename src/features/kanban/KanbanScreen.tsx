@@ -908,7 +908,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
               {(detailTicket.canEditComment || detailTicket.adminComment) ? <>
                 <Text style={{ color: colors.secondaryText }}>Комментарий администратора</Text>
                 {detailTicket.canEditComment ? <TextInput accessibilityLabel="Комментарий администратора" multiline maxLength={20000}
-                  style={[styles.input, styles.messageInput, { color: colors.text, borderColor: colors.inputBorder }]}
+                  style={[styles.input, styles.messageInput, styles.detailInput, { color: colors.text, borderColor: colors.inputBorder }]}
                   value={details.comment} editable={!busy}
                   onChangeText={comment => setDetails(current => current && { ...current, comment })} />
                   : <Text style={{ color: colors.text }}>{detailTicket.adminComment}</Text>}
@@ -1033,6 +1033,7 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
   detailsDialog: { maxHeight: '100%' },
   detailsContent: { gap: 4 },
+  detailInput: { fontSize: 16 },
   detailPerson: { flexDirection: 'row', alignItems: 'center' },
   detailPersonLink: { flex: 1 },
   dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
