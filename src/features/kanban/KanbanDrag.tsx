@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { View, type GestureResponderEvent, ScrollView, type ScrollViewProps } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector, usePinchGesture, type SingleGestureTouchEvent } from 'react-native-gesture-handler';
 import { resizeBoard, startBoardPinch, type BoardPinchOptions } from './boardPinch';
 import { Portal } from 'react-native-paper';
 
@@ -118,41 +118,59 @@ const boardContact: { cancelCard?: () => void; multiTouch: boolean } = { multiTo
 
 export function BoardPinch({ children }: { children: ReactNode }) {
   const [pinching, setPinching] = useState(false);
-  const pointers = useRef(0);
-  const gesture = useMemo(() => {
+  const distance = useRef<number | null>(null);
+  const config = useMemo(() => {
     function release() {
-      pointers.current = 0;
+      distance.current = null;
       boardContact.multiTouch = false;
       setPinching(false);
       board?.setPinching(false);
       board?.endPinch();
     }
-    return Gesture.Pinch()
-      .runOnJS(true)
-      .onTouchesDown(event => {
-        pointers.current = event.numberOfTouches;
-        const [first, second] = event.allTouches;
-        if (!first || !second || boardContact.multiTouch) return;
+
+    function pinchPoints(event: SingleGestureTouchEvent) {
+      const [first, second] = event.allTouches;
+      if (!first || !second || event.numberOfTouches !== 2) return null;
+      return {
+        distance: Math.hypot(first.x - second.x, first.y - second.y),
+        focalX: (first.x + second.x) / 2,
+      };
+    }
+
+    return {
+      runOnJS: true,
+      onTouchesDown(event: SingleGestureTouchEvent) {
+        const points = pinchPoints(event);
+        if (!points) return;
         boardContact.multiTouch = true;
         boardContact.cancelCard?.();
         setPinching(true);
         board?.setPinching(true);
-        board?.beginPinch((first.x + second.x) / 2);
-      })
-      .onUpdate(event => {
-        if (pointers.current === 2) board?.pinch(event.scale, event.focalX);
-      })
-      .onTouchesUp(event => {
-        pointers.current = event.numberOfTouches;
-        if (pointers.current === 0) release();
-      })
-      .onTouchesCancelled(release)
-      .onFinalize(release);
+        distance.current = Math.max(1, points.distance);
+        board?.beginPinch(points.focalX);
+      },
+      onTouchesMove(event: SingleGestureTouchEvent) {
+        // Keep the original span through the native pinch activation threshold.
+        const points = pinchPoints(event);
+        if (points && distance.current !== null) board?.pinch(points.distance / distance.current, points.focalX);
+      },
+      onTouchesUp(event: SingleGestureTouchEvent) {
+        if (event.numberOfTouches === 0) release();
+      },
+      onTouchesCancel: release,
+      onFinalize: release,
+    };
   }, []);
+  const gesture = usePinchGesture(config);
   useEffect(() => () => { boardContact.multiTouch = false; }, []);
   return (
     <BoardPinching.Provider value={pinching}>
-      <GestureDetector gesture={gesture}><View collapsable={false} style={{ flex: 1 }}>{children}</View></GestureDetector>
+      <GestureDetector gesture={gesture}>
+        <View collapsable={false} style={{ flex: 1 }}
+          onStartShouldSetResponderCapture={event => event.nativeEvent.touches.length > 1}>
+          {children}
+        </View>
+      </GestureDetector>
     </BoardPinching.Provider>
   );
 }
