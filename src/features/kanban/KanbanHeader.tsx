@@ -42,7 +42,9 @@ export function KanbanViewSwitch({ listSelected, colors, onChange }: {
                 styles.capsule,
                 { backgroundColor: selected ? selectedColor : 'transparent', opacity: pressed ? 0.65 : 1 },
               ]}>
-                <Text style={[styles.switchLabel, { color: colors.text }]}>{list ? 'Список' : 'Канбан'}</Text>
+                <Text style={[styles.switchLabel, { color: colors.text, fontWeight: selected ? '700' : '400' }]}>
+                  {list ? 'Список' : 'Канбан'}
+                </Text>
               </View>
             )}
           </Pressable>
@@ -73,6 +75,6 @@ const styles = StyleSheet.create({
   track: { position: 'absolute', top: 7, bottom: 7, left: 0, right: 0, borderRadius: 999 },
   segment: { flex: 1, minHeight: 44, paddingVertical: 9, paddingHorizontal: 1 },
   capsule: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4, borderRadius: 999 },
-  switchLabel: { fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  switchLabel: { fontSize: 12, textAlign: 'center' },
   label: { fontSize: 11, fontWeight: '600' },
 });
