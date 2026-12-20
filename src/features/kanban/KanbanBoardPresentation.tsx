@@ -1,8 +1,10 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { UserAvatar } from '@/components/Profile/UserAvatar';
 import { Colors, type ThemeKey } from '@/constants/Colors';
 
-import { categoryLabels, type Ticket } from './board';
+import { categoryLabels, type Status, type Ticket } from './board';
+import { kanbanStatusIcons } from './kanbanStatusIcons';
 
 type Palette = (typeof Colors)[ThemeKey];
 export const columnColors = [
@@ -13,18 +15,22 @@ export const columnColors = [
   '#76c9a2',
 ];
 
-export function ColumnRibbon({ title, count, color, compact }: {
-  title: string; count: number; color: string; compact: boolean;
+export function ColumnRibbon({ status, title, count, color, compact }: {
+  status: Status; title: string; count: number; color: string; compact: boolean;
 }) {
   const halfHeight = compact ? 20 : 17;
   return (
     <View style={[styles.ribbon, { marginHorizontal: compact ? 2 : 8 }]}>
       <View style={[styles.ribbonBody, { backgroundColor: color, height: halfHeight * 2 }, compact && styles.ribbonCompact]}>
+        {!compact && <Ionicons name={kanbanStatusIcons[status]} size={15} color="#122032" accessible={false} />}
         <Text accessibilityRole="header" accessibilityLabel={title}
           style={[styles.ribbonTitle, compact && styles.ribbonTitleCompact]}>
           {compact && title === 'Запланировано' ? 'В планах' : title}
         </Text>
-        <Text style={[styles.ribbonCount, compact && styles.ribbonTitleCompact]}>{count}</Text>
+        <View style={styles.ribbonMeta}>
+          {compact && <Ionicons name={kanbanStatusIcons[status]} size={11} color="#122032" accessible={false} />}
+          <Text style={[styles.ribbonCount, compact && styles.ribbonTitleCompact]}>{count}</Text>
+        </View>
       </View>
       <View style={{ borderTopWidth: halfHeight, borderBottomWidth: halfHeight, borderLeftWidth: compact ? 4 : 9,
         borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: color }} />
@@ -86,6 +92,7 @@ const styles = StyleSheet.create({
   ribbonBody: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 9, borderTopLeftRadius: 6, borderBottomLeftRadius: 6 },
   ribbonCompact: { flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-start', gap: 1, paddingHorizontal: 2 },
   ribbonTitle: { color: '#122032', flexShrink: 1, fontWeight: '700', fontSize: 13 },
+  ribbonMeta: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   ribbonCount: { color: '#122032', fontSize: 12, fontVariant: ['tabular-nums'] },
   ribbonTitleCompact: { fontSize: 8, lineHeight: 9 },
   card: { minWidth: 0, width: '100%', overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderLeftWidth: 2, borderRadius: 7, padding: 9, gap: 5 },

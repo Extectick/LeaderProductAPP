@@ -21,6 +21,7 @@ import { KanbanHeader, KanbanHeaderAction, KanbanViewSwitch } from './KanbanHead
 import { ColumnRibbon, KanbanCard, columnColors } from './KanbanBoardPresentation';
 import { KanbanDetailsLayer, KanbanMenuLayer } from './KanbanLayers';
 import { KanbanChatList } from './KanbanChatList';
+import { KanbanTrashIcon } from './KanbanTrashIcon';
 import { connectKanban } from './kanbanSocket';
 
 import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type TicketMove, type BoardPerson, type DeletedTicket, nextTicketId, restorePosition } from './board';
@@ -112,6 +113,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const [deletion, setDeletion] = useState<Ticket | null>(null);
   const currentDragId = useRef<number | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
+  const [trashHovered, setTrashHovered] = useState(false);
   const [dropTarget, setDropTarget] = useState<PendingAction['action'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -351,6 +353,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     currentDragId.current = id;
     dragging.current = id !== null;
     setDragId(id);
+    setTrashHovered(false);
     if (id === null && dirty.current) void load();
   }
 
@@ -809,7 +812,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                 ]}>
                   <DropColumn enabled={!dragged || canMoveTicket(dragged, column.key, viewerId)}
                     onDropTask={(id, beforeId) => drop(id, column.key, beforeId)}>
-                    <ColumnRibbon title={column.title} count={tickets.length} color={ribbon} compact={compactBoard} />
+                    <ColumnRibbon status={column.key} title={column.title} count={tickets.length} color={ribbon} compact={compactBoard} />
                     <ColumnScroll nestedScrollEnabled contentContainerStyle={[styles.cards, compactBoard && styles.cardsCompact]}>
                       {tickets.map((ticket) => {
                         const movable = !actions.some(row => row.ticketId === ticket.id) &&
@@ -835,10 +838,10 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
           <View style={styles.targetSlot} pointerEvents="box-none">
             {dragged || (queuedUndo !== 'quick' && (dropTarget || quick?.action === 'delete')) || undoable.some(action => action.action === 'delete') ? (
-              <DropColumn bare enabled={canDropDelete} onDropTask={id => drop(id, 'delete')}>
+              <DropColumn bare enabled={canDropDelete} onDropHover={setTrashHovered} onDropTask={id => drop(id, 'delete')}>
                 <View style={styles.target} accessibilityLabel="Удалить">
-                  <Ionicons name="trash-outline" size={50} color={colors.error}
-                    style={{ opacity: dragged && !canDropDelete ? 0.35 : 1 }} />
+                  <KanbanTrashIcon color={colors.error} open={canDropDelete && trashHovered}
+                    disabled={Boolean(dragged && !canDropDelete)} />
                 </View>
               </DropColumn>
             ) : null}

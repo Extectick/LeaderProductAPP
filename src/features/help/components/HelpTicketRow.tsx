@@ -15,13 +15,13 @@ import {HelpAiIcon} from './HelpAiIcon';
 import {HelpAssistantAvatar} from './HelpAssistantAvatar';
 
 /** The ticket list and destination picker use one presentation and hit target. */
-export type HelpTicketRowProps = { badge?: string; hideMessagePreview?: boolean; anchorLongPress?: boolean; leadingUser?: HelpTicket['members'][number]['user']; selected?:boolean; ticket: HelpTicket; dateNow:number; typing?: HelpTypingUser[]; draft?:string; onPress: () => void; onMenu?: (anchor?:HelpTicketMenuAnchor) => void; disabled?: boolean; diagnostics?: boolean };
+export type HelpTicketRowProps = { badge?: string; badgeIcon?: keyof typeof Ionicons.glyphMap; hideMessagePreview?: boolean; anchorLongPress?: boolean; leadingUser?: HelpTicket['members'][number]['user']; selected?:boolean; ticket: HelpTicket; dateNow:number; typing?: HelpTypingUser[]; draft?:string; onPress: () => void; onMenu?: (anchor?:HelpTicketMenuAnchor) => void; disabled?: boolean; diagnostics?: boolean };
 export function HelpTicketRow(props: HelpTicketRowProps) {
   const latest=useRef(props);latest.current=props;
   const actions=useMemo(()=>({onPress:()=>latest.current.onPress(),onMenu:(anchor?:HelpTicketMenuAnchor)=>latest.current.onMenu?.(anchor)}),[]);
   return <MemoTicketRow {...props} onPress={actions.onPress} onMenu={props.onMenu?actions.onMenu:undefined}/>;
 }
-const MemoTicketRow = React.memo(function TicketRowBody({ ticket, dateNow, typing, draft, onPress, onMenu, selected, disabled=false, diagnostics=true, badge, hideMessagePreview, anchorLongPress, leadingUser }: HelpTicketRowProps) {
+const MemoTicketRow = React.memo(function TicketRowBody({ ticket, dateNow, typing, draft, onPress, onMenu, selected, disabled=false, diagnostics=true, badge, badgeIcon, hideMessagePreview, anchorLongPress, leadingUser }: HelpTicketRowProps) {
   const c=useHelpTheme(); const reduced=useHelpReducedMotion(); const members=ticket.members.filter(m=>m.role==='IT'); const preview=ticket.lastMessage; const closed=ticket.status==='CLOSED';
   const previewText=useMemo(()=>helpMessagePreview(preview?.text||''),[preview?.text]);
   const leading = <>
@@ -29,7 +29,7 @@ const MemoTicketRow = React.memo(function TicketRowBody({ ticket, dateNow, typin
       <View style={{position:'absolute',right:-4,top:-7,borderRadius:5,backgroundColor:c.incoming,paddingHorizontal:4,paddingVertical:1,zIndex:5,borderWidth:1,borderColor:c.line}}><Text style={{color:c.text,fontSize:9,lineHeight:13,fontWeight:'600'}}>#{ticket.number}</Text></View>
       {badge ? <View pointerEvents="none" style={{position:'absolute',bottom:-5,left:-6,right:-5,alignItems:'center',zIndex:5}}>
         <View style={{maxWidth:'100%',borderRadius:6,paddingHorizontal:3,paddingVertical:1,backgroundColor:c.incoming,borderWidth:1,borderColor:c.line}}>
-          <Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.85} style={{color:c.text,fontSize:9,lineHeight:11,fontWeight:'600',textAlign:'center'}}>{badge}</Text>
+          {badgeIcon ? <Ionicons name={badgeIcon} size={11} color={c.text} accessible={false}/> : <Text numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.85} style={{color:c.text,fontSize:9,lineHeight:11,fontWeight:'600',textAlign:'center'}}>{badge}</Text>}
         </View>
       </View> : null}
       {members.length>2 ? <View style={{position:'absolute',bottom:-5,right:-5,minWidth:21,backgroundColor:c.panel,borderRadius:9,paddingHorizontal:3,borderWidth:2,borderColor:c.background,zIndex:5}}><Text style={{color:c.text,fontSize:10,lineHeight:15,fontWeight:'600'}}>+{members.length-2}</Text></View> : null}

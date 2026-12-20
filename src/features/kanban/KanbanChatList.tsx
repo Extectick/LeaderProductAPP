@@ -5,6 +5,7 @@ import { FeedbackListRow } from '../feedback/FeedbackListRow';
 import { HelpEmptyConversation } from '../help/components/HelpEmptyConversation';
 import type { MenuAnchor } from './KanbanDrag';
 import type { Ticket } from './board';
+import { kanbanStatusIcons } from './kanbanStatusIcons';
 
 type Props = {
   tickets: Ticket[];
@@ -31,6 +32,7 @@ export function KanbanChatList({ tickets, onOpen, onMenu, canOpenMenu }: Props) 
       renderItem={({ item }) => (
         <FeedbackListRow
           ticket={{ ...item, createdAt: item.createdAt ?? item.updatedAt }}
+          badgeIcon={kanbanStatusIcons[item.status]}
           dateNow={dateNow}
           onOpen={() => onOpen(item)}
           onMenu={canOpenMenu(item) ? (_id, anchor) => onMenu(item, anchor) : undefined}

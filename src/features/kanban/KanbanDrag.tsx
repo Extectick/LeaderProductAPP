@@ -20,6 +20,7 @@ export type DropProps = {
   bare?: boolean;
   enabled?: boolean;
   onDropTask: (id: number, beforeId: number | null) => void;
+  onDropHover?: (hovered: boolean) => void;
   children: ReactNode;
 };
 
@@ -31,6 +32,7 @@ type Target = {
   cards: Map<number, Measure>;
   gap?: Measure;
   drop: DropProps['onDropTask'];
+  setHover: (hovered: boolean) => void;
   bare: boolean;
   setPlaceholder: (placement: Placement | null) => void;
   scrollAt?: (point: MenuAnchor) => void;
@@ -295,6 +297,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   const setVerticalScrollEnabled = useContext(VerticalScroll);
   const [preview, setPreview] = useState<Bounds | null>(null);
   const [isOriginalSlot, setIsOriginalSlot] = useState(false);
+  const [overBareTarget, setOverBareTarget] = useState(false);
   const sourceColor = useThemeColor({}, 'placeholder');
   const dropColor = useThemeColor({}, 'info');
 
@@ -309,6 +312,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
       if (boardContact.cancelCard === contact.current.cancel) boardContact.cancelCard = undefined;
       clearTimeout(contact.current.timer);
       contact.current.hovered?.setPlaceholder(null);
+      contact.current.hovered?.setHover(false);
       contact.current.unlock?.();
       clearInterval(contact.current.scroll);
       contact.current = null;
@@ -335,6 +339,8 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     clearInterval(gesture.scroll);
     if (gesture.phase === 'tap' && point) onOpen();
     if (gesture.phase !== 'drag') return;
+    gesture.hovered?.setHover(false);
+    setOverBareTarget(false);
     async function drop(gesture: Contact) {
       const target = point ? await targetAt(point) : undefined;
       const insertion = target && point
@@ -409,10 +415,16 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
                     : undefined;
                   gesture.measuring = false;
                   if (contact.current !== gesture) return;
+                  if (target && !targets.has(target)) return;
                   target?.scrollAt?.(point);
                   if (target === gesture.hovered && insertion?.beforeId === gesture.insertion?.beforeId &&
                       insertion?.isOriginalSlot === gesture.insertion?.isOriginalSlot) return;
-                  if (target !== gesture.hovered) gesture.hovered?.setPlaceholder(null);
+                  if (target !== gesture.hovered) {
+                    gesture.hovered?.setPlaceholder(null);
+                    gesture.hovered?.setHover(false);
+                    target?.setHover(true);
+                    setOverBareTarget(target?.bare ?? false);
+                  }
                   gesture.hovered = target ?? undefined;
                   gesture.insertion = insertion;
                   setIsOriginalSlot(insertion?.isOriginalSlot ?? false);
@@ -446,7 +458,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         }} /> : null}
         {preview ? <Portal>
           <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-            style={{ position: 'absolute', left: preview.x, top: preview.y, width: preview.width, elevation: 8, borderRadius: 10 }}>
+            style={{ position: 'absolute', left: preview.x, top: preview.y, width: preview.width, elevation: 8, borderRadius: 10, opacity: overBareTarget ? 0.45 : 1 }}>
             {children}
           </View>
         </Portal> : null}
@@ -455,14 +467,17 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   );
 }
 
-export function DropColumn({ children, onDropTask, bare = false, enabled = true }: DropProps) {
+export function DropColumn({ children, onDropTask, onDropHover, bare = false, enabled = true }: DropProps) {
   const column = useRef<View>(null);
   const callback = useRef(onDropTask);
   callback.current = onDropTask;
+  const hoverCallback = useRef(onDropHover);
+  hoverCallback.current = onDropHover;
   const [placement, setPlaceholder] = useState<Placement | null>(null);
   const target = useRef<Target>({
     bare,
     setPlaceholder,
+    setHover: hovered => hoverCallback.current?.(hovered),
     cards: new Map(),
     drop: (id, beforeId) => callback.current(id, beforeId),
     measure: listener => column.current?.measure((_x, _y, width, height, x, y) => listener({ x, y, width, height })),
@@ -471,7 +486,7 @@ export function DropColumn({ children, onDropTask, bare = false, enabled = true 
   useEffect(() => {
     if (!enabled) return;
     targets.add(target);
-    return () => { targets.delete(target); };
+    return () => { targets.delete(target); target.setHover(false); };
   }, [target, enabled]);
   return (
     <View ref={column} collapsable={false} style={{ flex: 1, minHeight: 0 }}>
