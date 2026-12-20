@@ -5,6 +5,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useHelpKeyboardInset } from '../help/useHelpKeyboardInset';
+import { KanbanMenuClickBoundary } from './KanbanMenuClickBoundary';
 
 export function KanbanMenuLayer({ children, mobile, anchored, onClose }: {
   children: ReactNode; mobile: boolean; anchored: boolean; onClose: () => void;
@@ -20,22 +21,25 @@ export function KanbanMenuLayer({ children, mobile, anchored, onClose }: {
     return () => animation.stop();
   }, [mobile, slide]);
 
+  const layer = (
+    <View style={mobile ? styles.sheetLayer : anchored ? styles.popupLayer : styles.centered}>
+      <Pressable
+        style={[StyleSheet.absoluteFill, (mobile || !anchored) && styles.scrim]}
+        onPress={onClose}
+        accessibilityLabel="Закрыть меню"
+      />
+      {mobile ? (
+        <Animated.View style={{ transform: [{ translateY: slide.interpolate({
+          inputRange: [0, 1], outputRange: [0, 260],
+        }) }] }}>
+          {children}
+        </Animated.View>
+      ) : children}
+    </View>
+  );
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose}>
-      <View style={mobile ? styles.sheetLayer : anchored ? styles.popupLayer : styles.centered}>
-        <Pressable
-          style={[StyleSheet.absoluteFill, (mobile || !anchored) && styles.scrim]}
-          onPress={onClose}
-          accessibilityLabel="Закрыть меню"
-        />
-        {mobile ? (
-          <Animated.View style={{ transform: [{ translateY: slide.interpolate({
-            inputRange: [0, 1], outputRange: [0, 260],
-          }) }] }}>
-            {children}
-          </Animated.View>
-        ) : children}
-      </View>
+      {mobile ? <KanbanMenuClickBoundary>{layer}</KanbanMenuClickBoundary> : layer}
     </Modal>
   );
 }
