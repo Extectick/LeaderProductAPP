@@ -13,64 +13,72 @@ export const columnColors = [
   '#76c9a2',
 ];
 
-export function ColumnRibbon({ title, count, color, overview }: {
-  title: string; count: number; color: string; overview: boolean;
+export function ColumnRibbon({ title, count, color, compact }: {
+  title: string; count: number; color: string; compact: boolean;
 }) {
-  const halfHeight = overview ? 20 : 17;
+  const halfHeight = compact ? 20 : 17;
   return (
-    <View style={[styles.ribbon, { marginHorizontal: overview ? 2 : 8 }]}>
-      <View style={[styles.ribbonBody, { backgroundColor: color, height: halfHeight * 2 }, overview && styles.ribbonCompact]}>
+    <View style={[styles.ribbon, { marginHorizontal: compact ? 2 : 8 }]}>
+      <View style={[styles.ribbonBody, { backgroundColor: color, height: halfHeight * 2 }, compact && styles.ribbonCompact]}>
         <Text accessibilityRole="header" accessibilityLabel={title}
-          style={[styles.ribbonTitle, overview && styles.ribbonTitleCompact]}>
-          {overview && title === 'Запланировано' ? 'В планах' : title}
+          style={[styles.ribbonTitle, compact && styles.ribbonTitleCompact]}>
+          {compact && title === 'Запланировано' ? 'В планах' : title}
         </Text>
-        <Text style={[styles.ribbonCount, overview && styles.ribbonTitleCompact]}>{count}</Text>
+        <Text style={[styles.ribbonCount, compact && styles.ribbonTitleCompact]}>{count}</Text>
       </View>
-      <View style={{ borderTopWidth: halfHeight, borderBottomWidth: halfHeight, borderLeftWidth: overview ? 4 : 9,
+      <View style={{ borderTopWidth: halfHeight, borderBottomWidth: halfHeight, borderLeftWidth: compact ? 4 : 9,
         borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: color }} />
     </View>
   );
 }
 
-function CardPerson({ id, name, avatar, label, colors, overview }: {
-  id: number; name: string | null; avatar?: string | null; label: string; colors: Palette; overview: boolean;
+function CardPerson({ id, name, avatar, role, colors, compact }: {
+  id: number; name: string | null; avatar?: string | null; role: string; colors: Palette; compact: boolean;
 }) {
   const initials = name?.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase() || '—';
   return (
-    <View style={[styles.person, overview && styles.personCompact]}>
-      <UserAvatar identityKey={id} uri={avatar} initials={initials} size={overview ? 14 : 20}
-        accessibilityLabel={label} color={colors.tint} backgroundColor={colors.background} />
-      {!overview ? <Text numberOfLines={1} style={[styles.personName, { color: colors.secondaryText }]}>{label}</Text> : null}
+    <View style={[styles.person, compact && styles.personCompact]}>
+      {!compact ? <Text style={[styles.personRole, { color: colors.secondaryText }]}>{role}:</Text> : null}
+      <UserAvatar identityKey={id} uri={avatar} initials={initials} size={compact ? 14 : 20}
+        accessibilityLabel={compact ? `${role}: ${name || '—'}` : undefined} color={colors.tint} backgroundColor={colors.background} />
+      {!compact ? <Text numberOfLines={1} style={[styles.personName, { color: colors.secondaryText }]}>{name || '—'}</Text> : null}
     </View>
   );
 }
 
-export function KanbanCard({ ticket, colors, assignedToViewer, overview, menuEnabled, onOpen }: {
-  ticket: Ticket; colors: Palette; assignedToViewer: boolean; overview: boolean; menuEnabled: boolean; onOpen: () => void;
+export function KanbanCard({ ticket, colors, compact, menuEnabled, onOpen }: {
+  ticket: Ticket; colors: Palette; compact: boolean; menuEnabled: boolean; onOpen: () => void;
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityHint={menuEnabled ? 'Долгое нажатие открывает действия' : undefined}
       onPress={onOpen} style={({ pressed }) => [styles.card, {
-        borderColor: colors.inputBorder, borderLeftColor: assignedToViewer ? '#e78930' : '#38a6e3', backgroundColor: colors.cardBackground, opacity: pressed ? 0.75 : 1,
-      }, overview && styles.cardCompact]}>
-      <Text style={{ color: colors.secondaryText, fontSize: overview ? 9 : 12 }}>
-        {overview ? `#${ticket.id}` : `#${ticket.id} · ${categoryLabels[ticket.category]}`}
+        borderColor: colors.inputBorder, borderLeftColor: assigneeStripe(ticket.assigneeId), backgroundColor: colors.cardBackground, opacity: pressed ? 0.75 : 1,
+      }, compact && styles.cardCompact]}>
+      <Text style={{ color: colors.secondaryText, fontSize: compact ? 9 : 12 }}>
+        {compact ? `#${ticket.id}` : `#${ticket.id} · ${categoryLabels[ticket.category]}`}
       </Text>
-      <Text numberOfLines={overview ? 3 : undefined} style={[styles.subject, { color: colors.text }, overview && styles.subjectCompact]}>{ticket.subject}</Text>
-      <View style={overview ? styles.peopleCompact : styles.people}>
+      <Text numberOfLines={compact ? 3 : undefined} style={[styles.subject, { color: colors.text }, compact && styles.subjectCompact]}>{ticket.subject}</Text>
+      <View style={compact ? styles.peopleCompact : styles.people}>
         <CardPerson id={ticket.ownerId} name={ticket.ownerName} avatar={ticket.ownerAvatarUrl}
-          label={`Автор: ${ticket.ownerName || '—'}`} colors={colors} overview={overview} />
+          role="Автор" colors={colors} compact={compact} />
         {ticket.assigneeId != null ? <CardPerson id={ticket.assigneeId} name={ticket.assigneeName} avatar={ticket.assigneeAvatarUrl}
-          label={`Исполнитель: ${ticket.assigneeName || '—'}`} colors={colors} overview={overview} /> :
-          !overview ? <Text style={[styles.personName, { color: colors.secondaryText }]}>Без исполнителя</Text> : null}
+          role="Исполнитель" colors={colors} compact={compact} /> :
+          !compact ? <Text style={[styles.personName, { color: colors.secondaryText }]}>Без исполнителя</Text> : null}
       </View>
       {ticket.canEditComment && ticket.adminComment ? (
-        <Text numberOfLines={overview ? 2 : undefined} style={{ color: colors.secondaryText, fontSize: overview ? 9 : 12 }}>{ticket.adminComment}</Text>
+        <Text numberOfLines={compact ? 2 : undefined} style={{ color: colors.secondaryText, fontSize: compact ? 9 : 12 }}>{ticket.adminComment}</Text>
       ) : null}
       {ticket.unreadCount > 0 ? <Text accessibilityLabel={`Непрочитано: ${ticket.unreadCount}`}
-        style={{ color: colors.tint, fontSize: overview ? 9 : 12 }}>{overview ? ticket.unreadCount : `Непрочитано: ${ticket.unreadCount}`}</Text> : null}
+        style={{ color: colors.tint, fontSize: compact ? 9 : 12 }}>{compact ? ticket.unreadCount : `Непрочитано: ${ticket.unreadCount}`}</Text> : null}
     </Pressable>
   );
+}
+
+function assigneeStripe(id: number | null) {
+  if (id == null) return '#8b929b';
+  const hash = Math.imul(id, 0x9e3779b1);
+  const hue = (hash >>> 0) % 360;
+  return `hsl(${hue}, 63%, 48%)`;
 }
 
 const styles = StyleSheet.create({
@@ -88,5 +96,6 @@ const styles = StyleSheet.create({
   peopleCompact: { flexDirection: 'row', flexWrap: 'wrap', gap: 2 },
   person: { flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0 },
   personCompact: { gap: 0 },
+  personRole: { fontSize: 12 },
   personName: { flexShrink: 1, fontSize: 12 },
 });
