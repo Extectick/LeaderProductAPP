@@ -9,9 +9,9 @@ import { useTheme } from '@/context/ThemeContext';
 import { httpRequest } from '@/src/shared/api/httpClient';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
+  BackHandler, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
 import { ColumnScroll, Draggable, DropColumn, DropPlaceholder, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
@@ -359,6 +359,19 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const assignmentTicket = board?.tickets.find(ticket => ticket.id === assignmentId);
   const projected = moves.reduce((tickets, move) => placeTicket(tickets, move, viewer), board?.tickets ?? []);
   const detailTicket = board?.tickets.find(ticket => ticket.id === details?.id);
+  const detailsOpen = Boolean(details && detailTicket);
+  const closeDetails = useCallback(() => {
+    if (!busy) setDetails(null);
+  }, [busy]);
+
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS === 'web' || !detailsOpen || entities.isOpen) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeDetails();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [closeDetails, detailsOpen, entities.isOpen]));
   const dragged = projected.find(ticket => ticket.id === dragId);
   const viewerId = board?.userId ?? userId;
   const choices = selected ? allowedStatuses(selected, viewerId) : [];
@@ -785,7 +798,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
           /> : <ScrollView key={overview ? 'overview' : 'board'} horizontal {...dragScroll} scrollEnabled={!overview && dragScroll.scrollEnabled} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
               const tickets = ticketsOnBoard.filter(ticket => ticket.status === column.key);
-              const { ribbon, accent } = columnColors[index];
+              const ribbon = columnColors[index];
               return (
                 <View key={column.key} style={[
                   styles.column, { width: columnWidth },
@@ -795,7 +808,6 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                     onDropTask={(id, beforeId) => drop(id, column.key, beforeId)}>
                     <ColumnRibbon title={column.title} count={tickets.length} color={ribbon} overview={overview} />
                     <ColumnScroll nestedScrollEnabled contentContainerStyle={[styles.cards, overview && styles.cardsCompact]}>
-                      {tickets.length === 0 && !overview ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
                       {tickets.map((ticket) => {
                         const movable = !actions.some(row => row.ticketId === ticket.id) &&
                           (canMoveTicket(ticket, ticket.status, viewerId) || ticket.canDelete);
@@ -803,7 +815,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                           onOpen={() => openTicket(ticket)} menuEnabled={canOpenMenu(ticket)} onDragChange={onDragChange} onMenu={(anchor) => {
                             if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor });
                           }}>
-                          <KanbanCard ticket={ticket} colors={colors} accent={accent} overview={overview}
+                          <KanbanCard ticket={ticket} colors={colors} assignedToViewer={ticket.assigneeId === userId} overview={overview}
                             menuEnabled={canOpenMenu(ticket)} onOpen={() => openTicket(ticket)} />
                         </Draggable>;
                       })}
@@ -875,7 +887,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
           </View>
         </View>
       </Modal> : null}
-      {details && detailTicket ? <Modal transparent visible onRequestClose={() => { if (!busy) setDetails(null); }}>
+      {details && detailTicket ? <DetailsLayer onClose={closeDetails} covered={entities.isOpen}>
         <View style={styles.overlay}>
           <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
             <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{detailTicket.subject}</Text>
@@ -886,9 +898,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
             ].map(person => <View key={person.role}>
               <Text style={{ color: colors.secondaryText }}>{person.role}</Text>
               {person.id ? <Pressable accessibilityRole="link" style={styles.action} onPress={() => {
-                if (entities.openEntity({ v: 1, source: 'app', kind: 'user', id: String(person.id) }, person.name ?? undefined)) {
-                  setDetails(null);
-                }
+                entities.openEntity({ v: 1, source: 'app', kind: 'user', id: String(person.id) }, person.name ?? undefined);
               }}>
                 <UserAvatar identityKey={person.id} uri={person.avatar} size={32} initials={person.name?.slice(0, 1)} />
                 <Text style={{ color: colors.text, flex: 1 }}>{person.name || `Пользователь №${person.id}`}</Text>
@@ -906,13 +916,15 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                 </ScrollView>}
             </> : null}
             {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text> : null}
-            {detailTicket.canEditComment ? <Action label="Сохранить" colors={colors}
-              disabled={busy || details.comment.trim() === (detailTicket.adminComment ?? '')}
-              onPress={() => void mutate({ ...detailTicket, updatedAt: details.updatedAt }, { comment: details.comment.trim() })} /> : null}
-            <Action label="Закрыть" colors={colors} disabled={busy} onPress={() => setDetails(null)} />
+            <View style={styles.dialogActions}>
+              {detailTicket.canEditComment ? <Action label="Сохранить" colors={colors} compact
+                disabled={busy || details.comment.trim() === (detailTicket.adminComment ?? '')}
+                onPress={() => void mutate({ ...detailTicket, updatedAt: details.updatedAt }, { comment: details.comment.trim() })} /> : null}
+              <Action label={detailTicket.canEditComment ? 'Отменить' : 'Закрыть'} colors={colors} compact disabled={busy} onPress={closeDetails} />
+            </View>
           </View>
         </View>
-      </Modal> : null}
+      </DetailsLayer> : null}
       {assignmentTicket ? <Modal transparent visible onRequestClose={() => setAssignmentId(null)}>
         <View style={styles.overlay}>
           <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
@@ -942,9 +954,11 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
               style={[styles.input, { color: colors.text, borderColor: colors.inputBorder }]}
               editable={!busy} maxLength={200} value={rename.subject} onChangeText={subject => setRename({ ...rename, subject })} />
             {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text> : null}
-            <Action label="Сохранить" colors={colors} disabled={busy || !rename.subject.trim() || rename.subject.trim() === rename.ticket.subject}
-              onPress={() => void mutate(rename.ticket, { subject: rename.subject.trim() })} />
-            <Action label="Отмена" colors={colors} disabled={busy} onPress={() => setRename(null)} />
+            <View style={styles.dialogActions}>
+              <Action label="Сохранить" colors={colors} compact disabled={busy || !rename.subject.trim() || rename.subject.trim() === rename.ticket.subject}
+                onPress={() => void mutate(rename.ticket, { subject: rename.subject.trim() })} />
+              <Action label="Отменить" colors={colors} compact disabled={busy} onPress={() => setRename(null)} />
+            </View>
           </View>
         </View>
       </Modal> : null}
@@ -977,6 +991,19 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       </Modal> : null}
     </View>
   );
+}
+
+function DetailsLayer({ children, covered, onClose }: { children: ReactNode; covered: boolean; onClose: () => void }) {
+  if (Platform.OS === 'web') {
+    return <Modal transparent visible onRequestClose={onClose}>{children}</Modal>;
+  }
+  // The native entity viewer is a bottom-sheet portal above the screen.
+  return <View style={StyleSheet.absoluteFill}
+    pointerEvents={covered ? 'none' : 'auto'}
+    accessibilityElementsHidden={covered}
+    importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
+    {children}
+  </View>;
 }
 
 function Action({ label, icon, trailing, colors, destructive, disabled, compact, onPress }: {
@@ -1019,6 +1046,7 @@ const styles = StyleSheet.create({
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
   undoLabel: { fontWeight: '700', fontSize: 15, fontVariant: ['tabular-nums'], padding: 4, borderRadius: 4 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
+  dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
   dialog: { width: '100%', maxWidth: 420, gap: 4, padding: 10, borderRadius: 12, borderWidth: 1 },
   input: { borderWidth: 1, borderRadius: 8, padding: 10 },
   messageInput: { minHeight: 90, textAlignVertical: 'top' },
