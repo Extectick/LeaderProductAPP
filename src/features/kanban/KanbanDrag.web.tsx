@@ -7,7 +7,7 @@ import type { DragProps, DropProps, MenuAnchor } from './KanbanDrag';
 
 const dragType = 'application/x-lp-kanban-task';
 
-const touchTargets = new WeakMap<HTMLElement, (id: number) => void>();
+const touchTargets = new WeakMap<HTMLElement, DropProps['onDropTask']>();
 
 function targetAt({ x, y }: MenuAnchor) {
   for (let element = document.elementFromPoint(x, y); element; element = element.parentElement) {
@@ -17,7 +17,7 @@ function targetAt({ x, y }: MenuAnchor) {
 }
 
 export function DropPlaceholder() {
-  return <div data-kanban-drop-placeholder="" aria-hidden="true" style={{ display: 'none', flexShrink: 0 }} />;
+  return <div data-kanban-drop-end="" aria-hidden="true" style={{ display: 'none', flexShrink: 0 }} />;
 }
 
 export function useBoardDragScroll() {
@@ -35,22 +35,20 @@ function scrollParents(element: HTMLElement) {
   return { horizontal, vertical };
 }
 
+let desktopDrag: { preview: ReturnType<typeof makePreview>; finish: () => void } | null = null;
+
 function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   const rect = source.getBoundingClientRect();
   const preview = source.cloneNode(true) as HTMLDivElement;
   const contents = source.firstElementChild as HTMLElement;
-  const sourceColumn = targetAt(point);
-  let placeholder: HTMLElement | null = null;
-
-  function resetColumnScroll() {
-    const vertical = placeholder && scrollParents(placeholder).vertical;
-    if (vertical) vertical.scrollTop = 0;
-  }
-
-  function clearPlaceholder() {
-    if (placeholder) placeholder.style.display = 'none';
-    placeholder = null;
-  }
+  const placeholder = document.createElement('div');
+  placeholder.dataset.kanbanDropPlaceholder = '';
+  placeholder.setAttribute('aria-hidden', 'true');
+  Object.assign(placeholder.style, {
+    height: `${rect.height}px`, borderRadius: '10px', flexShrink: '0',
+    border: `2px dashed ${tint}`, boxSizing: 'border-box', pointerEvents: 'none',
+  });
+  let placement: { target: HTMLElement; beforeId: number | null } | null = null;
   preview.setAttribute('aria-hidden', 'true');
   preview.inert = true;
   Object.assign(preview.style, {
@@ -66,30 +64,37 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   source.style.outlineOffset = '-2px';
   source.style.borderRadius = '10px';
   contents.style.visibility = 'hidden';
+
+  function hover(point: MenuAnchor) {
+    const target = targetAt(point);
+    if (target && placement?.target === target) {
+      const gap = placeholder.getBoundingClientRect();
+      if (point.y >= gap.top && point.y <= gap.bottom) return placement;
+    }
+    const end = target?.querySelector<HTMLElement>('[data-kanban-drop-end]');
+    if (!target || !end) {
+      placeholder.remove();
+      placement = target ? { target, beforeId: null } : null;
+      return placement;
+    }
+    const next = Array.from(end.parentElement!.children).find(card => (
+      card instanceof HTMLElement && card !== source && card.dataset.kanbanCard != null &&
+      point.y < card.getBoundingClientRect().top + card.getBoundingClientRect().height / 2
+    )) as HTMLElement | undefined;
+    const beforeId = next ? Number(next.dataset.kanbanCard) : null;
+    if (target !== placement?.target || beforeId !== placement.beforeId) {
+      (next ?? end).before(placeholder);
+      placement = { target, beforeId };
+    }
+    return placement;
+  }
+
   return {
     move,
-    hover(point: MenuAnchor) {
-      const target = targetAt(point);
-      const next = target && target !== sourceColumn
-        ? target.querySelector<HTMLElement>('[data-kanban-drop-placeholder]')
-        : null;
-      if (placeholder === next) return;
-      clearPlaceholder();
-      placeholder = next;
-      if (!placeholder) return;
-      Object.assign(placeholder.style, {
-        display: 'block', height: `${rect.height}px`, borderRadius: '10px',
-        border: `2px dashed ${tint}`, boxSizing: 'border-box',
-      });
-      resetColumnScroll();
-    },
-    prepareDrop() {
-      resetColumnScroll();
-      clearPlaceholder();
-    },
+    hover,
     clear: () => {
       preview.remove();
-      clearPlaceholder();
+      placeholder.remove();
       source.style.removeProperty('outline');
       source.style.outlineOffset = '';
       source.style.borderRadius = '';
@@ -131,16 +136,16 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     clearInterval(gesture.autoScroll);
     if (gesture.phase === 'tap' && released) onOpen();
     if (gesture.phase !== 'drag') return;
-    const target = released ? targetAt({ x: event.clientX, y: event.clientY }) : null;
-    gesture.preview?.prepareDrop();
-    const drop = target && touchTargets.get(target);
-    if (drop) flushSync(() => drop(id));
+    const placement = released ? gesture.preview?.hover({ x: event.clientX, y: event.clientY }) : null;
     gesture.preview?.clear();
-    onDragChange(null);
+    flushSync(() => {
+      if (placement) touchTargets.get(placement.target)?.(id, placement.beforeId);
+      onDragChange(null);
+    });
   }
 
   return (
-    <div draggable={enabled} style={{ touchAction: enabled ? 'none' : menuEnabled ? 'pan-y' : undefined }}
+    <div data-kanban-card={id} draggable={enabled} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', touchAction: enabled ? 'none' : menuEnabled ? 'pan-y' : undefined }}
       onClickCapture={event => {
         if (!suppressClick.current || event.detail === 0) return;
         suppressClick.current = false;
@@ -246,7 +251,6 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           onDragChange(null);
         }
         function finishAfterDrop() {
-          preview.prepareDrop();
           requestAnimationFrame(() => {
             if (cleanup.current === clear) finish();
           });
@@ -258,8 +262,10 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           document.removeEventListener('drop', finishAfterDrop, true);
           document.removeEventListener('dragend', finish, true);
           window.removeEventListener('blur', finish);
+          if (desktopDrag?.preview === preview) desktopDrag = null;
           cleanup.current = null;
         }
+        desktopDrag = { preview, finish };
         cleanup.current = clear;
         document.addEventListener('dragover', movePreview, true);
         document.addEventListener('drop', finishAfterDrop, true);
@@ -279,13 +285,13 @@ export function DropColumn({ children, onDropTask, enabled = true }: DropProps) 
   useEffect(() => {
     if (!enabled || !column.current) return;
     const element = column.current;
-    touchTargets.set(element, id => callback.current(id));
+    touchTargets.set(element, (id, beforeId) => callback.current(id, beforeId));
     return () => { touchTargets.delete(element); };
   }, [enabled]);
   return (
     <div
       ref={column}
-      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}
       onDragOver={(event) => {
         if (!enabled || !event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
@@ -295,7 +301,13 @@ export function DropColumn({ children, onDropTask, enabled = true }: DropProps) 
         if (!enabled || !event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
         const id = Number(event.dataTransfer.getData(dragType));
-        if (Number.isSafeInteger(id) && id > 0) flushSync(() => onDropTask(id));
+        event.stopPropagation();
+        const placement = desktopDrag?.preview.hover({ x: event.clientX, y: event.clientY });
+        const finish = desktopDrag?.finish;
+        flushSync(() => {
+          if (Number.isSafeInteger(id) && id > 0) onDropTask(id, placement?.beforeId ?? null);
+          finish?.();
+        });
       }}
     >
       {children}

@@ -16,7 +16,7 @@ type Props = {
 export function KanbanChatList({ tickets, onOpen, onMenu, canOpenMenu }: Props) {
   const dateNow = Date.now();
   const sorted = [...tickets].sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt) || b.id - a.id);
+    (b.chatUpdatedAt ?? b.updatedAt).localeCompare(a.chatUpdatedAt ?? a.updatedAt) || b.id - a.id);
   return (
     <FlatList
       style={{ flex: 1 }}
