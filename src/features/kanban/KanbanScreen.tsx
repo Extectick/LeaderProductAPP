@@ -809,7 +809,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                 ]}>
                   <DropColumn enabled={!dragged || canMoveTicket(dragged, column.key, viewerId)}
                     onDropTask={(id, beforeId) => drop(id, column.key, beforeId)}>
-                    <ColumnRibbon title={column.title} count={tickets.length} color={ribbon} compact={compactBoard} />
+                    <ColumnRibbon status={column.key} title={column.title} count={tickets.length} color={ribbon} compact={compactBoard} />
                     <ColumnScroll nestedScrollEnabled contentContainerStyle={[styles.cards, compactBoard && styles.cardsCompact]}>
                       {tickets.map((ticket) => {
                         const movable = !actions.some(row => row.ticketId === ticket.id) &&
