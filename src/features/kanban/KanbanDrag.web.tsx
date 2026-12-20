@@ -10,7 +10,13 @@ export { ScrollView as ColumnScroll } from 'react-native';
 
 const dragType = 'application/x-lp-kanban-task';
 
-const touchTargets = new WeakMap<HTMLElement, DropProps['onDropTask']>();
+type DropTarget = {
+  drop: DropProps['onDropTask'];
+  setHover?: (hovered: boolean) => void;
+  bare: boolean;
+};
+
+const touchTargets = new WeakMap<HTMLElement, DropTarget>();
 
 function targetAt({ x, y }: MenuAnchor) {
   for (let element = document.elementFromPoint(x, y); element; element = element.parentElement) {
@@ -200,9 +206,11 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, sourceColor: str
   let placement: { target: HTMLElement; beforeId: number | null; isOriginalSlot: boolean } | null = null;
   preview.setAttribute('aria-hidden', 'true');
   preview.inert = true;
+  preview.dataset.kanbanDragPreview = '';
   Object.assign(preview.style, {
     position: 'fixed', top: '0', left: '0', width: `${rect.width}px`, zIndex: '2147483647',
     borderRadius: '10px', boxShadow: '0 10px 28px rgba(15,23,42,.28)', pointerEvents: 'none',
+    transition: 'opacity 120ms ease-out',
   });
   const move = ({ x, y }: MenuAnchor) => {
     preview.style.transform = `translate3d(${x - point.x + rect.left}px, ${y - point.y + rect.top}px, 0)`;
@@ -215,8 +223,19 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, sourceColor: str
   source.style.borderRadius = '10px';
   contents.style.visibility = 'hidden';
 
+  let hovered: DropTarget | undefined;
+
+  function updateHover(target?: DropTarget) {
+    if (hovered === target) return;
+    hovered?.setHover?.(false);
+    hovered = target;
+    hovered?.setHover?.(true);
+    preview.style.opacity = hovered?.bare ? '0.45' : '';
+  }
+
   function hover(point: MenuAnchor) {
     const target = targetAt(point);
+    updateHover(target ? touchTargets.get(target) : undefined);
     if (target && placement?.target === target && placeholder.isConnected) {
       const gap = placeholder.getBoundingClientRect();
       if (point.y >= gap.top && point.y <= gap.bottom) return placement;
@@ -252,6 +271,7 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, sourceColor: str
     move,
     hover,
     clear: () => {
+      updateHover();
       preview.remove();
       placeholder.remove();
       source.style.removeProperty('outline');
@@ -313,7 +333,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     gesture.preview?.clear();
     if (!point) { onDragChange(null); return; }
     flushSync(() => {
-      if (placement && !placement.isOriginalSlot) touchTargets.get(placement.target)?.(id, placement.beforeId);
+      if (placement && !placement.isOriginalSlot) touchTargets.get(placement.target)?.drop(id, placement.beforeId);
       onDragChange(null);
     });
   }
@@ -412,6 +432,11 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           preview.move(point);
           preview.hover(point);
         };
+        const leaveViewport = (position: DragEvent) => {
+          if (position.relatedTarget || (position.clientX > 0 && position.clientY > 0 &&
+              position.clientX < window.innerWidth && position.clientY < window.innerHeight)) return;
+          preview.hover({ x: -1, y: -1 });
+        };
 
         // Render a live preview in the page instead of the browser's translucent drag image.
         const blank = document.createElement('canvas');
@@ -434,6 +459,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           preview.clear();
           blank.remove();
           document.removeEventListener('dragover', movePreview, true);
+          document.removeEventListener('dragleave', leaveViewport, true);
           document.removeEventListener('drop', finishAfterDrop, true);
           document.removeEventListener('dragend', finish, true);
           window.removeEventListener('blur', finish);
@@ -443,6 +469,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         desktopDrag = { preview, finish };
         cleanup.current = clear;
         document.addEventListener('dragover', movePreview, true);
+        document.addEventListener('dragleave', leaveViewport, true);
         document.addEventListener('drop', finishAfterDrop, true);
         document.addEventListener('dragend', finish, true);
         window.addEventListener('blur', finish);
@@ -453,16 +480,25 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   );
 }
 
-export function DropColumn({ children, onDropTask, enabled = true }: DropProps) {
+export function DropColumn({ children, onDropTask, onDropHover, bare = false, enabled = true }: DropProps) {
   const column = useRef<HTMLDivElement>(null);
   const callback = useRef(onDropTask);
   callback.current = onDropTask;
+  const hoverCallback = useRef(onDropHover);
+  hoverCallback.current = onDropHover;
   useEffect(() => {
     if (!enabled || !column.current) return;
     const element = column.current;
-    touchTargets.set(element, (id, beforeId) => callback.current(id, beforeId));
-    return () => { touchTargets.delete(element); };
-  }, [enabled]);
+    touchTargets.set(element, {
+      drop: (id, beforeId) => callback.current(id, beforeId),
+      setHover: hovered => hoverCallback.current?.(hovered),
+      bare,
+    });
+    return () => {
+      touchTargets.delete(element);
+      hoverCallback.current?.(false);
+    };
+  }, [bare, enabled]);
   return (
     <div
       ref={column}
