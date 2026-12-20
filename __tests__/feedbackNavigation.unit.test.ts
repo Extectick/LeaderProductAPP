@@ -19,7 +19,7 @@ jest.mock('../src/features/feedback/feedbackHistoryCache', () => ({
 }));
 
 jest.mock('../context/AuthContext', () => ({ AuthContext: require('react').createContext(null) }));
-const mockRoute = { params: {}, canGoBack: jest.fn(() => true), back: jest.fn(), replace: jest.fn(), dismissTo: jest.fn() };
+const mockRoute = { params: {}, canGoBack: jest.fn(() => true), back: jest.fn(), replace: jest.fn(), dismissTo: jest.fn(), setParams: jest.fn() };
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockRoute.params,
   useRouter: () => mockRoute,
@@ -114,6 +114,7 @@ beforeEach(() => {
   mockRoute.back.mockClear();
   mockRoute.replace.mockClear();
   mockRoute.dismissTo.mockClear();
+  mockRoute.setParams.mockClear();
   jest.mocked(feedbackRequest).mockReset();
 });
 afterEach(async () => {
@@ -405,6 +406,9 @@ test('a new Kanban chat saves an isolated suggestion, retries the same submissio
   expect(uploadHelpFiles).toHaveBeenCalledTimes(1);
   await act(async () => create.resolve(suggestion));
 
+  expect(mockRoute.setParams).toHaveBeenCalledWith({ feedbackId: '43' });
+  mockRoute.params = { feedbackId: '43', from: 'kanban' };
+  await act(async () => view.update(screen()));
   expect(host('ChatHeader').props.number).toBe(43);
   expect(host('Timeline').props.entrySettled).toBe(true);
   expect(host('Composer').props.value).toBe('');

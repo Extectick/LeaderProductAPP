@@ -813,6 +813,11 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
     return () => subscription.remove();
   }, [back, focused]);
 
+  const openCreatedKanbanChat = (id: number) => {
+    setActive(id);
+    router.setParams({ feedbackId: String(id) });
+  };
+
   const markRead = useCallback((id: number) => {
     for (const [key, current] of session.lists) {
       if (!current.tickets.some(ticket => ticket.id === id && (ticket.unreadCount ?? Number(Boolean(ticket.unread))))) continue;
@@ -869,7 +874,7 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
         <HelpKeyboardFrame enabled={focused && settledId !== null} style={{ flex: 1, paddingTop: insets.top }} bottomInset={insets.bottom}>
           <FeedbackChat key={active} visible entrySettled={settledId !== null} summary={tickets.find(ticket => ticket.id === active)}
             onBack={back} id={active} kanbanSuggestion={active === 'new'} userId={userId} canManage={canManage}
-            onCreated={setActive} onRead={markRead} />
+            onCreated={openCreatedKanbanChat} onRead={markRead} />
         </HelpKeyboardFrame>
       </HelpPhotoPortalProvider>
     </HelpChatEntry>;
