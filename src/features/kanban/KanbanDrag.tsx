@@ -1,5 +1,7 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { View, type GestureResponderEvent, ScrollView, type ScrollViewProps } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { resizeBoard, startBoardPinch, type BoardPinchOptions } from './boardPinch';
 import { Portal } from 'react-native-paper';
 
 import { useThemeColor } from '@/hooks/useThemeColor';
@@ -107,7 +109,54 @@ let board: {
   measure: (callback: (bounds: Bounds) => void) => void;
   setScrollEnabled: (enabled: boolean) => void;
   offset: number;
+  beginPinch: (focalX: number) => void;
+  pinch: (scale: number, focalX: number) => void;
+  setPinching: (active: boolean) => void;
+  endPinch: () => void;
 } | undefined;
+const boardContact: { cancelCard?: () => void; multiTouch: boolean } = { multiTouch: false };
+
+export function BoardPinch({ children }: { children: ReactNode }) {
+  const [pinching, setPinching] = useState(false);
+  const pointers = useRef(0);
+  const gesture = useMemo(() => {
+    function release() {
+      pointers.current = 0;
+      boardContact.multiTouch = false;
+      setPinching(false);
+      board?.setPinching(false);
+      board?.endPinch();
+    }
+    return Gesture.Pinch()
+      .runOnJS(true)
+      .onTouchesDown(event => {
+        pointers.current = event.numberOfTouches;
+        const [first, second] = event.allTouches;
+        if (!first || !second || boardContact.multiTouch) return;
+        boardContact.multiTouch = true;
+        boardContact.cancelCard?.();
+        setPinching(true);
+        board?.setPinching(true);
+        board?.beginPinch((first.x + second.x) / 2);
+      })
+      .onUpdate(event => {
+        if (pointers.current === 2) board?.pinch(event.scale, event.focalX);
+      })
+      .onTouchesUp(event => {
+        pointers.current = event.numberOfTouches;
+        if (pointers.current === 0) release();
+      })
+      .onTouchesCancelled(release)
+      .onFinalize(release);
+  }, []);
+  useEffect(() => () => { boardContact.multiTouch = false; }, []);
+  return (
+    <BoardPinching.Provider value={pinching}>
+      <GestureDetector gesture={gesture}><View collapsable={false} style={{ flex: 1 }}>{children}</View></GestureDetector>
+    </BoardPinching.Provider>
+  );
+}
+const BoardPinching = createContext(false);
 const VerticalScroll = createContext<((enabled: boolean) => void) | null>(null);
 
 export function ColumnScroll({ children, scrollEnabled = true, onScroll, ...props }: ScrollViewProps) {
@@ -126,11 +175,12 @@ export function ColumnScroll({ children, scrollEnabled = true, onScroll, ...prop
     };
   }, [column]);
   const [available, setAvailable] = useState(true);
+  const pinching = useContext(BoardPinching);
   return (
     <ScrollView
       {...props}
       ref={scroll}
-      scrollEnabled={scrollEnabled && available}
+      scrollEnabled={scrollEnabled && available && !pinching}
       scrollEventThrottle={16}
       onScroll={event => {
         offset.current = event.nativeEvent.contentOffset.y;
@@ -142,22 +192,46 @@ export function ColumnScroll({ children, scrollEnabled = true, onScroll, ...prop
   );
 }
 
-export function useBoardDragScroll() {
+export function useBoardDragScroll(options: BoardPinchOptions) {
+  const latest = useRef(options);
+  useLayoutEffect(() => { latest.current = options; }, [options]);
+  const start = useRef<ReturnType<typeof startBoardPinch> | null>(null);
+  const pending = useRef<number | null>(null);
+  const [pinching, setPinching] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const controller = useRef({
     offset: 0,
     setScrollEnabled,
+    setPinching,
+    beginPinch: (focalX: number) => {
+      start.current = startBoardPinch(latest.current.columnWidth, controller.current.offset, focalX);
+    },
+    pinch: (scale: number, focalX: number) => {
+      const options = latest.current;
+      start.current ??= startBoardPinch(options.columnWidth, controller.current.offset, focalX);
+      const { width, offset } = resizeBoard(start.current, scale, focalX, options);
+      pending.current = offset;
+      if (width === options.columnWidth) controller.current.scroll(offset);
+      else options.onColumnWidthChange(width);
+    },
+    endPinch: () => { start.current = null; },
     scroll: (x: number) => scroll.current?.scrollTo({ x, animated: false }),
     measure: (callback: (bounds: Bounds) => void) => scroll.current?.getNativeScrollRef()?.measure((_x, _y, width, height, x, y) => callback({ x, y, width, height })),
   });
   useEffect(() => {
-    board = controller.current;
-    return () => { if (board === controller.current) board = undefined; };
+    const current = controller.current;
+    board = current;
+    return () => { if (board === current) board = undefined; };
   }, []);
   return {
     ref: scroll,
-    scrollEnabled,
+    scrollEnabled: scrollEnabled && !pinching,
+    onContentSizeChange: () => {
+      if (pending.current === null) return;
+      controller.current.scroll(pending.current);
+      pending.current = null;
+    },
     scrollEventThrottle: 16,
     onScroll: (event: { nativeEvent: { contentOffset: { x: number } } }) => {
       controller.current.offset = event.nativeEvent.contentOffset.x;
@@ -172,6 +246,7 @@ type Contact = {
   unlock?: () => void;
   scroll?: ReturnType<typeof setInterval>;
   phase: 'tap' | 'swipe' | 'menu' | 'drag';
+  cancel: () => void;
   bounds?: Bounds;
   hovered?: Target;
   insertion?: Insertion;
@@ -211,6 +286,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
 
   useEffect(() => () => {
     if (contact.current) {
+      if (boardContact.cancelCard === contact.current.cancel) boardContact.cancelCard = undefined;
       clearTimeout(contact.current.timer);
       contact.current.hovered?.setPlaceholder(null);
       contact.current.unlock?.();
@@ -225,10 +301,15 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     setPreview({ ...bounds, x: bounds.x + gesture.point.x - gesture.start.x, y: bounds.y + gesture.point.y - gesture.start.y });
   }
 
+  function cancel() {
+    finish();
+  }
+
   function finish(point?: MenuAnchor) {
     const gesture = contact.current;
     if (!gesture) return;
     contact.current = null;
+    if (boardContact.cancelCard === gesture.cancel) boardContact.cancelCard = undefined;
     clearTimeout(gesture.timer);
     gesture.unlock?.();
     clearInterval(gesture.scroll);
@@ -251,13 +332,14 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     <View>
       <InsertionGap beforeId={id} />
       <View ref={card} collapsable={false}
-        onStartShouldSetResponderCapture={() => enabled || menuEnabled}
+        onStartShouldSetResponderCapture={event => !boardContact.multiTouch && event.nativeEvent.touches.length === 1 && (enabled || menuEnabled)}
         onResponderGrant={event => {
+          if (boardContact.multiTouch || event.nativeEvent.touches.length > 1) return;
           const start = pointOf(event);
           const gesture: Contact = {
-            start, point: start, phase: 'tap',
+            start, point: start, phase: 'tap', cancel,
             timer: setTimeout(() => {
-              if (!menuEnabled) return;
+              if (!menuEnabled || boardContact.multiTouch) return;
               gesture.phase = 'menu';
               gesture.unlock?.();
               gesture.unlock = undefined;
@@ -265,6 +347,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
             }, 550),
           };
           contact.current = gesture;
+          boardContact.cancelCard = cancel;
           if (enabled) {
             const horizontal = board;
             horizontal?.setScrollEnabled(false);
@@ -279,9 +362,13 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
             if (gesture.phase === 'drag') updatePreview(gesture);
           });
         }}
+        onResponderStart={event => {
+          if (event.nativeEvent.touches.length > 1) cancel();
+        }}
         onResponderMove={event => {
           const gesture = contact.current;
           if (!gesture) return;
+          if (boardContact.multiTouch || event.nativeEvent.touches.length > 1) { cancel(); return; }
           gesture.point = pointOf(event);
           if (gesture.phase === 'tap' && Math.hypot(gesture.point.x - gesture.start.x, gesture.point.y - gesture.start.y) >= 8) {
             clearTimeout(gesture.timer);
@@ -328,7 +415,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         }}
         onResponderTerminationRequest={() => contact.current?.phase !== 'drag' && !(enabled && contact.current?.phase === 'tap')}
         onResponderTerminate={() => finish()}
-        onResponderRelease={event => finish(pointOf(event))}
+        onResponderRelease={event => finish(boardContact.multiTouch ? undefined : pointOf(event))}
       >
         <View style={preview ? { opacity: 0 } : undefined}>{children}</View>
         {preview ? <View pointerEvents="none" style={{
