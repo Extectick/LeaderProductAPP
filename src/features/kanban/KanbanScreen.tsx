@@ -15,7 +15,8 @@ import {
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
 import { ColumnScroll, Draggable, DropColumn, DropPlaceholder, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
-import { KanbanHeader } from './KanbanHeader';
+import { KanbanHeader, KanbanHeaderAction } from './KanbanHeader';
+import { ColumnRibbon, KanbanCard, columnColors } from './KanbanBoardPresentation';
 import { KanbanChatList } from './KanbanChatList';
 import { connectKanban } from './kanbanSocket';
 
@@ -64,9 +65,12 @@ function KanbanBoard({ userId }: { userId: number }) {
   const [trashLoading, setTrashLoading] = useState(false);
   const dragScroll = useBoardDragScroll();
   const [boardWidth, setBoardWidth] = useState(width);
+  const [zoomedOut, setZoomedOut] = useState(false);
+  const narrowBoard = width < 900;
+  const overview = narrowBoard && zoomedOut;
   const menuWidth = Math.min(288, width - 24);
-  const columnWidth = boardWidth >= 900
-    ? Math.max(180, Math.floor(boardWidth / columns.length))
+  const columnWidth = overview || !narrowBoard
+    ? Math.floor(boardWidth / columns.length)
     : Math.max(180, Math.min(boardWidth - 36, 345));
   const [board, renderBoard] = useState<Board | null>(null);
   const boardRef = useRef<Board | null>(null);
@@ -652,8 +656,6 @@ function KanbanBoard({ userId }: { userId: number }) {
       setDropTarget('delete');
       void mutate(ticket, action).finally(() => setDropTarget(null));
     }
-    // The dragged element can move to another column before the browser fires dragend.
-    onDragChange(null);
   }
 
   function selectView(mode: typeof viewMode) {
@@ -734,18 +736,13 @@ function KanbanBoard({ userId }: { userId: number }) {
           if (router.canGoBack()) router.back();
           else router.replace('/services');
         })}
-        trailing={<View style={styles.headerActions}>
-          {width < 420 ? <HeaderAction
-            icon={viewMode === 'board' ? 'chatbubbles-outline' : 'albums-outline'}
-            label={viewMode === 'board' ? 'Список чатов' : 'Доска'}
-            colors={colors} onPress={() => selectView(viewMode === 'board' ? 'list' : 'board')}
-          /> : <>
-            <HeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => selectView('board')} />
-            <HeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
-          </>}
-          <HeaderAction icon="trash-outline" label="Корзина" colors={colors} selected={viewMode === 'trash'} onPress={() => selectView('trash')} />
-          <HeaderAction icon="add" label="Новая задача" colors={colors} onPress={() => void openNewTask()} />
-        </View>}
+        actions={<>
+          <KanbanHeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => selectView('board')} />
+          <KanbanHeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
+          <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={() => void openNewTask()} />
+          {narrowBoard && viewMode === 'board' ? <KanbanHeaderAction icon={overview ? 'expand-outline' : 'contract-outline'}
+            label={overview ? 'Крупнее' : 'Обзор'} colors={colors} selected={overview} onPress={() => setZoomedOut(!overview)} /> : null}
+        </>}
       />
       {!board ? (
         <View style={styles.center}>
@@ -769,46 +766,32 @@ function KanbanBoard({ userId }: { userId: number }) {
           </ScrollView> : viewMode === 'list' ? <KanbanChatList
             tickets={ticketsOnBoard} onOpen={openTicket} canOpenMenu={canOpenMenu}
             onMenu={(ticket, anchor) => { if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor }); }}
-          /> : <ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
+          /> : <ScrollView key={overview ? 'overview' : 'board'} horizontal {...dragScroll} scrollEnabled={!overview && dragScroll.scrollEnabled} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
               const tickets = ticketsOnBoard.filter(ticket => ticket.status === column.key);
-              const statusColor = [colors.secondaryText, colors.tint, colors.tint, colors.tint, colors.success][index];
+              const { ribbon, accent } = columnColors[index];
               return (
                 <View key={column.key} style={[
                   styles.column, { width: columnWidth },
-                  index > 0 && { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.inputBorder },
+                  index > 0 && { borderLeftWidth: 1, borderStyle: 'dashed', borderLeftColor: colors.inputBorder },
                 ]}>
                   <DropColumn enabled={!dragged || canMoveTicket(dragged, column.key, viewerId)}
                     onDropTask={(id, beforeId) => drop(id, column.key, beforeId)}>
-                    <View style={styles.columnHeader}>
-                      <View style={[styles.dot, { backgroundColor: statusColor }]} />
-                      <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 14, flexShrink: 1 }}>{column.title}</Text>
-                      <Text style={[styles.count, { color: colors.secondaryText }]}>{tickets.length}</Text>
-                    </View>
-                    <ColumnScroll nestedScrollEnabled contentContainerStyle={styles.cards}>
-                      <DropPlaceholder />
-                      {tickets.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
+                    <ColumnRibbon title={column.title} count={tickets.length} color={ribbon} overview={overview} />
+                    <ColumnScroll nestedScrollEnabled contentContainerStyle={[styles.cards, overview && styles.cardsCompact]}>
+                      {tickets.length === 0 && !overview ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
                       {tickets.map((ticket) => {
                         const movable = !actions.some(row => row.ticketId === ticket.id) &&
                           (canMoveTicket(ticket, ticket.status, viewerId) || ticket.canDelete);
-                        const card = (
-                          <View style={[styles.task, { borderColor: colors.inputBorder, backgroundColor: colors.cardBackground }]}>
-                            <Pressable accessibilityRole="button"
-                              accessibilityHint={canOpenMenu(ticket) ? 'Долгое нажатие открывает действия' : undefined}
-                              onPress={() => openTicket(ticket)} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, gap: 5 })}>
-                              <Text style={{ color: colors.secondaryText }}>#{ticket.id} · {categoryLabels[ticket.category]}</Text>
-                              <Text style={[styles.taskTitle, { color: colors.text }]}>{ticket.subject}</Text>
-                              <Text style={{ color: colors.secondaryText }}>Автор: {ticket.ownerName || '—'}</Text>
-                              <Text style={{ color: colors.secondaryText }}>{ticket.assigneeName ? `Исполнитель: ${ticket.assigneeName}` : 'Без исполнителя'}</Text>
-                              {ticket.unreadCount > 0 ? <Text style={{ color: colors.tint }}>Непрочитано: {ticket.unreadCount}</Text> : null}
-                            </Pressable>
-                          </View>
-                        );
                         return <Draggable key={ticket.id} id={ticket.id} enabled={Boolean(movable && !busy)}
                           onOpen={() => openTicket(ticket)} menuEnabled={canOpenMenu(ticket)} onDragChange={onDragChange} onMenu={(anchor) => {
                             if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor });
-                          }}>{card}</Draggable>;
+                          }}>
+                          <KanbanCard ticket={ticket} colors={colors} accent={accent} overview={overview}
+                            menuEnabled={canOpenMenu(ticket)} onOpen={() => openTicket(ticket)} />
+                        </Draggable>;
                       })}
+                      <DropPlaceholder />
                     </ColumnScroll>
                   </DropColumn>
                 </View>
@@ -980,19 +963,6 @@ function KanbanBoard({ userId }: { userId: number }) {
   );
 }
 
-function HeaderAction({ label, icon, colors, selected, onPress }: {
-  label: string; icon: keyof typeof Ionicons.glyphMap; colors: Palette;
-  selected?: boolean; onPress: () => void;
-}) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={selected === undefined ? undefined : { selected }} onPress={onPress}
-    style={({ pressed }) => [styles.headerAction, {
-      backgroundColor: selected || pressed ? colors.inputBorder : 'transparent',
-    }]}>
-    <Ionicons name={icon} size={19} color={selected ? colors.tint : colors.text} />
-  </Pressable>;
-}
-
 function Action({ label, icon, trailing, colors, destructive, disabled, compact, onPress }: {
   label: string; icon?: keyof typeof Ionicons.glyphMap; colors: Palette;
   trailing?: keyof typeof Ionicons.glyphMap; destructive?: boolean; disabled?: boolean; compact?: boolean; onPress: () => void;
@@ -1013,8 +983,6 @@ function Action({ label, icon, trailing, colors, destructive, disabled, compact,
 const styles = StyleSheet.create({
   page: { flex: 1 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, gap: 12 },
-  headerActions: { flexDirection: 'row', gap: 2 },
-  headerAction: { width: 34, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
   chatList: { paddingHorizontal: 16, paddingBottom: 16 },
   chatRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   chatTitle: { flex: 1, gap: 4 },
@@ -1022,11 +990,8 @@ const styles = StyleSheet.create({
   board: { flex: 1 },
   columns: { flexGrow: 1, alignItems: 'stretch' },
   column: { minHeight: 0 },
-  columnHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, minHeight: 38 },
-  count: { marginRight: 'auto', fontVariant: ['tabular-nums'] },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  cards: { gap: 8, paddingHorizontal: 10, paddingBottom: 12 },
-  task: { borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
+  cards: { gap: 8, paddingHorizontal: 8, paddingBottom: 12 },
+  cardsCompact: { gap: 4, paddingHorizontal: 2 },
   taskTitle: { fontSize: 15, fontWeight: '700' },
   action: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 8, borderRadius: 6 },
   popupLayer: { flex: 1 },
