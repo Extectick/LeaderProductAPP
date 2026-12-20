@@ -1,5 +1,7 @@
 import { resolveProfileAvatar, UserAvatar } from '@/components/Profile/UserAvatar';
 import { useEntityCards } from '@/src/features/entityCards/EntityCardContext';
+import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
+import { HelpSheetAction, HelpSheetHandle } from '../help/components/HelpPrimitives';
 import { clearDeletedFeedbackMarker } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
@@ -36,13 +38,6 @@ function getHistory(userId: number) {
   return history;
 }
 
-function createRequestId() {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
-    const random = Math.floor(Math.random() * 16);
-    return (char === 'x' ? random : (random & 3) | 8).toString(16);
-  });
-}
-
 type Palette = (typeof Colors)[ThemeKey];
 
 export default function KanbanScreen() {
@@ -61,8 +56,9 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const userId = viewer.id;
   const { theme } = useTheme();
   const colors = Colors[theme as ThemeKey] ?? Colors.light;
+  const surface = useAppSurfaceTheme();
   const { width, height } = useWindowDimensions();
-  const { bottom } = useSafeAreaInsets();
+  const { top, bottom } = useSafeAreaInsets();
   const router = useRouter();
   const entities = useEntityCards();
   const lastService = useOptionalLastServiceRoute();
@@ -110,7 +106,6 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const [details, setDetails] = useState<{ id: number; comment: string; updatedAt: string } | null>(null);
   const [rename, setRename] = useState<{ ticket: Ticket; subject: string } | null>(null);
   const mobileMenu = Platform.OS !== 'web' || width < 600;
-  const [draft, setDraft] = useState<{ subject: string; text: string; requestId: string } | null>(null);
   const commitFlight = useRef<Promise<boolean> | null>(null);
   const actionsRef = useRef<PendingAction[]>([]);
   const [menu, setMenu] = useState<{ id: number; anchor?: MenuAnchor; page?: 'move' } | null>(null);
@@ -149,7 +144,6 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     trashRead.current = null;
     setTrash([]);
     setTrashLoading(false);
-    setDraft(null);
     assigneesRead.current?.abort();
     assigneesRead.current = null;
     assigneesCache.current = null;
@@ -611,7 +605,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     function onKeyDown(event: KeyboardEvent) {
-      if (!active.current || menu || details || deletion || draft || rename || assignmentId !== null || dragging.current || event.defaultPrevented ||
+      if (!active.current || menu || details || deletion || rename || assignmentId !== null || dragging.current || event.defaultPrevented ||
           event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)) return;
       const target = event.target;
       if (target instanceof HTMLElement && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role=textbox]')) return;
@@ -722,28 +716,10 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     void loadAssignees(true);
   }
 
-  async function openNewTask() {
-    await continueBoard(() => { setError(''); setDraft({ subject: '', text: '', requestId: createRequestId() }); });
-  }
-
-  async function createTask() {
-    if (!draft || !draft.subject.trim() || pending.current || moving.current) return;
-    beginMutation();
-    try {
-      const response = await httpRequest<object, { ok: boolean; ticketId: number }>('/api/kanban/tickets', {
-        method: 'POST', expectedUserId: userId,
-        body: { ...draft, subject: draft.subject.trim(), text: draft.text.trim() || draft.subject.trim() },
-      });
-      if (response.status === 401) { deny(); return; }
-      if (!response.ok || !response.data?.ok) throw new Error(response.message || 'Не удалось создать задачу.');
-      history.redo.length = 0;
-      setDraft(null);
-      router.push({ pathname: '/services/feedback', params: { feedbackId: String(response.data.ticketId), from: 'kanban' } });
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Не удалось создать задачу.');
-    } finally {
-      finishMutation();
-    }
+  function openNewTask() {
+    void continueBoard(() => router.push({
+      pathname: '/services/feedback', params: { feedbackId: 'new', from: 'kanban' },
+    }));
   }
 
   function canOpenMenu(ticket: Ticket) {
@@ -761,6 +737,30 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const undoable = actions.filter(action => action.action === 'delete' && action.requestId !== queuedUndo).filter(action => action.mode === "untilNextAction" || (action.remainingMs ?? 0) > 0);
   const canDropDelete = Boolean(dragged?.canDelete);
 
+  const MenuAction = mobileMenu ? HelpSheetAction : Action;
+  const menuActions = selected && menu ? <>
+      {menu.page === 'move' ? <>
+        <MenuAction label="Назад" icon="chevron-back" colors={colors} onPress={() => setMenu({ ...menu, page: undefined })} />
+        {columns.filter(column => choices.includes(column.key)).map(column =>
+          <MenuAction key={column.key} label={column.title} colors={colors} onPress={() => void enqueueMove(selected.id, { status: column.key, beforeId: null })} />)}
+      </> : <>
+        <MenuAction label="Подробнее" icon="information-circle-outline" colors={colors}
+          onPress={() => {
+            setMenu(null);
+            setError('');
+            setDetails({ id: selected.id, updatedAt: selected.updatedAt, comment: selected.adminComment ?? '' });
+          }} />
+        {choices.length > 0 ? <MenuAction label="Переместить" icon="swap-horizontal" trailing="chevron-forward" colors={colors}
+          onPress={() => setMenu({ ...menu, page: 'move' })} /> : null}
+        {canAssign(selected) ? <MenuAction label="Назначить исполнителя" icon="person-add-outline" trailing="chevron-forward" colors={colors}
+          onPress={() => void openAssignees(selected)} /> : null}
+        {selected.canRename ? <MenuAction label="Переименовать таску" icon="pencil-outline" colors={colors}
+          onPress={() => { setMenu(null); setError(''); setRename({ ticket: selected, subject: selected.subject }); }} /> : null}
+        {selected.canDelete ? <MenuAction label="Удалить" icon="trash-outline" colors={colors} destructive
+          onPress={() => { setMenu(null); setDeletion(selected); }} /> : null}
+      </>}
+  </> : null;
+
   return (
     <View style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
       <KanbanHeader
@@ -771,7 +771,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
           else router.replace('/services');
         })}
         actions={<>
-          <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={() => void openNewTask()} />
+          <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={openNewTask} />
           <KanbanViewSwitch colors={colors} listSelected={viewMode === 'list'}
             onChange={list => selectView(list ? 'list' : 'board')} />
         </>}
@@ -855,41 +855,30 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         </View>
       ) : null}
       {selected && menu ? <KanbanMenuLayer mobile={mobileMenu} anchored={Boolean(menu.anchor)} onClose={() => setMenu(null)}>
+        {mobileMenu ? (
+          <ScrollView style={{ flexGrow: 0, maxHeight: Math.max(60, height - top - Math.max(24, bottom + 16) - 104) }}
+            contentContainerStyle={styles.menuActions}>{menuActions}</ScrollView>
+        ) : (
           <View accessibilityViewIsModal style={[
-            styles.dialog, styles.contextMenu, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder },
-            mobileMenu ? [styles.sheet, { paddingBottom: Math.max(12, bottom) }] : { width: menuWidth },
-            !mobileMenu && menu.anchor && {
+            styles.dialog, styles.contextMenu, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder, width: menuWidth },
+            menu.anchor && {
               position: 'absolute',
               left: Math.max(8, Math.min(menu.anchor.x, width - menuWidth - 8)),
               top: Math.max(8, Math.min(menu.anchor.y, height - 250)),
             },
           ]}>
-            <Text accessibilityRole="header" style={[styles.heading, mobileMenu && styles.sheetHeading, { color: colors.text }]} numberOfLines={1}>{selected.subject}</Text>
-            {menu.page === 'move' ? <>
-              <Action label="Назад" icon="chevron-back" colors={colors} menuAction={mobileMenu} onPress={() => setMenu({ ...menu, page: undefined })} />
-              {columns.filter(column => choices.includes(column.key)).map(column =>
-                <Action key={column.key} label={column.title} colors={colors} menuAction={mobileMenu} onPress={() => void enqueueMove(selected.id, { status: column.key, beforeId: null })} />)}
-            </> : <>
-              <Action label="Подробнее" icon="information-circle-outline" colors={colors} menuAction={mobileMenu}
-                onPress={() => {
-                  setMenu(null);
-                  setError('');
-                  setDetails({ id: selected.id, updatedAt: selected.updatedAt, comment: selected.adminComment ?? '' });
-                }} />
-              {choices.length > 0 ? <Action label="Переместить" icon="swap-horizontal" trailing="chevron-forward" colors={colors} menuAction={mobileMenu}
-                onPress={() => setMenu({ ...menu, page: 'move' })} /> : null}
-              {canAssign(selected) ? <Action label="Назначить исполнителя" icon="person-add-outline" trailing="chevron-forward" colors={colors} menuAction={mobileMenu}
-                onPress={() => void openAssignees(selected)} /> : null}
-              {selected.canRename ? <Action label="Переименовать таску" icon="pencil-outline" colors={colors} menuAction={mobileMenu}
-                onPress={() => { setMenu(null); setError(''); setRename({ ticket: selected, subject: selected.subject }); }} /> : null}
-              {selected.canDelete ? <Action label="Удалить" icon="trash-outline" colors={colors} menuAction={mobileMenu} destructive
-                onPress={() => { setMenu(null); setDeletion(selected); }} /> : null}
-            </>}
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]} numberOfLines={1}>{selected.subject}</Text>
+            {menuActions}
           </View>
+        )}
       </KanbanMenuLayer> : null}
       {details && detailTicket ? <KanbanDetailsLayer mobile={mobileMenu} onClose={closeDetails} covered={entities.isOpen}>
-          <View accessibilityViewIsModal style={[styles.dialog, styles.detailsDialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.detailsContent}>
+          <View accessibilityViewIsModal testID={mobileMenu ? 'kanban-details-sheet' : undefined}
+            style={mobileMenu
+              ? [styles.detailsDialog, styles.detailsSheet, { backgroundColor: surface.panel, paddingBottom: Math.max(12, bottom) }]
+              : [styles.dialog, styles.detailsDialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
+            {mobileMenu ? <HelpSheetHandle /> : null}
+            <ScrollView keyboardShouldPersistTaps="handled" style={mobileMenu ? styles.detailsScroll : undefined} contentContainerStyle={styles.detailsContent}>
               <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{detailTicket.subject}</Text>
               <Text style={{ color: colors.secondaryText }}>№{detailTicket.id} · {categoryLabels[detailTicket.category]}</Text>
               {[
@@ -960,22 +949,6 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
           </View>
         </View>
       </Modal> : null}
-      {draft ? <Modal transparent visible onRequestClose={() => { if (!busy) setDraft(null); }}>
-        <View style={styles.overlay}>
-          <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Новая задача</Text>
-            <TextInput accessibilityLabel="Название" placeholder="Название" placeholderTextColor={colors.secondaryText}
-              style={[styles.input, { color: colors.text, borderColor: colors.inputBorder }]}
-              editable={!busy} maxLength={200} value={draft.subject} onChangeText={subject => setDraft({ ...draft, subject })} />
-            <TextInput accessibilityLabel="Первое сообщение" placeholder="Первое сообщение" placeholderTextColor={colors.secondaryText}
-              style={[styles.input, styles.messageInput, { color: colors.text, borderColor: colors.inputBorder }]}
-              editable={!busy} multiline maxLength={20000} value={draft.text} onChangeText={text => setDraft({ ...draft, text })} />
-            {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text> : null}
-            <Action label="Создать задачу" icon="add" colors={colors} disabled={busy || !draft.subject.trim()} onPress={() => void createTask()} />
-            <Action label="Отмена" colors={colors} disabled={busy} onPress={() => setDraft(null)} />
-          </View>
-        </View>
-      </Modal> : null}
       {deletion ? <Modal transparent visible onRequestClose={() => setDeletion(null)}>
         <View style={styles.overlay}>
           <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
@@ -991,15 +964,15 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   );
 }
 
-function Action({ label, icon, trailing, colors, destructive, disabled, compact, menuAction, onPress }: {
+function Action({ label, icon, trailing, colors, destructive, disabled, compact, onPress }: {
   label: string; icon?: keyof typeof Ionicons.glyphMap; colors: Palette;
-  trailing?: keyof typeof Ionicons.glyphMap; destructive?: boolean; disabled?: boolean; compact?: boolean; menuAction?: boolean; onPress: () => void;
+  trailing?: keyof typeof Ionicons.glyphMap; destructive?: boolean; disabled?: boolean; compact?: boolean; onPress: () => void;
 }) {
   const foreground = destructive ? colors.error : colors.text;
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.action, menuAction && styles.sheetAction, {
-        backgroundColor: menuAction ? (pressed ? '#80808040' : '#80808024') : pressed ? colors.inputBorder : 'transparent', opacity: disabled ? 0.5 : 1,
+      style={({ pressed }) => [styles.action, {
+        backgroundColor: pressed ? colors.inputBorder : 'transparent', opacity: disabled ? 0.5 : 1,
       }]}>
       {icon ? <Ionicons name={icon} size={17} color={foreground} /> : null}
       <Text style={{ color: foreground, fontWeight: '600', fontSize: 14, flex: compact ? undefined : 1 }}>{label}</Text>
@@ -1023,15 +996,15 @@ const styles = StyleSheet.create({
   taskTitle: { fontSize: 15, fontWeight: '700' },
   action: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 8, borderRadius: 6 },
   targets: { position: 'absolute', alignSelf: 'center', width: 240, maxWidth: '96%', alignItems: 'center' },
-  sheet: { alignSelf: 'center', maxWidth: '100%', borderBottomLeftRadius: 0, borderBottomRightRadius: 0, paddingTop: 12, paddingHorizontal: 0 },
-  sheetHeading: { paddingHorizontal: 12, paddingBottom: 4 },
-  sheetAction: { borderRadius: 0, paddingHorizontal: 12 },
+  menuActions: { gap: 10 },
   target: { minWidth: 78, minHeight: 64, alignItems: 'center', justifyContent: 'center' },
   targetSlot: { width: 108, minHeight: 108, alignItems: 'center' },
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
   undoLabel: { fontWeight: '700', fontSize: 15, fontVariant: ['tabular-nums'], padding: 4, borderRadius: 4 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
   detailsDialog: { maxHeight: '100%' },
+  detailsSheet: { width: '100%', paddingHorizontal: 18, borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden' },
+  detailsScroll: { flexGrow: 0, flexShrink: 1 },
   detailsContent: { gap: 4 },
   detailInput: { fontSize: 16 },
   detailPerson: { flexDirection: 'row', alignItems: 'center' },

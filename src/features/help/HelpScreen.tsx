@@ -2,7 +2,6 @@ import {HelpSelectionDock} from './components/HelpSelectionDock';
 import {HelpMessageSelectionRow} from './components/HelpMessageSelectionRow';
 import {AppListPanel,AppListPanelActionButton,type AppListPanelListProps} from '@/components/ui/AppListPanel';
 import {createHelpHtmlCache,HelpHtmlCacheContext} from './helpHtmlCache';
-import {appWebControlProps,appWebControlContentProps} from '@/components/ui/appWebInteraction';
 import {helpHeaderFrameHeight,helpListHeaderHeight} from './helpHeaderGeometry';
 import {helpWebSelectionUrl,readHelpWebLocation,type HelpWebSelection} from './helpWebNavigation';
 import {helpTicketMenuFrame,type HelpTicketMenuAnchor} from './helpTicketMenu';
@@ -25,9 +24,9 @@ import {isHelpConnectionIssue} from './helpConnectionState';
 import {matchingPendingCreate} from './helpPendingCreate';
 import type { HelpAttachment, HelpMessage, HelpTicket } from './helpApi';
 import {API_BASE_URL} from '@/utils/config';
-import { useHelpTheme, useHelpReducedMotion } from './helpTheme';
+import { useHelpTheme } from './helpTheme';
 import { canEditHelpMessage, canReopenHelpTicket, helpCreated, sortHelpTicketsByActivity } from './helpUiUtils';
-import { HelpDock, HelpIcon, HelpNotice, HelpPrimaryButton, HelpSheet, HelpTyping } from './components/HelpPrimitives';
+import { HelpDock, HelpIcon, HelpNotice, HelpPrimaryButton, HelpSheet, HelpSheetAction, HelpTyping } from './components/HelpPrimitives';
 import {HelpItBriefPanel} from './components/HelpItBriefPanel';
 import { HelpComposer, type HelpComposeMode, type HelpLocalFile, type HelpComposerHandle } from './components/HelpComposer';
 import { HelpQuestionPanel, type HelpQuestionPanelHandle, type HelpQuestionInputMode, type HelpQuestionChange } from './components/HelpQuestionPanel';
@@ -964,11 +963,7 @@ export default function HelpScreen({schedules}: {schedules?: HelpSchedules} = {}
     {overlay && overlay.kind !== 'menu' && overlay.kind !== 'forward' && !webRowMenu ? <HelpSheet resizable={false} maxHeight={overlay.kind==='it'?420:undefined} scrollOffset={overlay.kind==='it-brief' ? sheetOffset : 0} title={overlay.kind === 'it' ? 'Вызвать IT-специалиста?' : overlay.kind==='it-brief'?'Контекст для IT':'Действия с обращением'} onClose={() => { setOverlay(null); setSheetOffset(0); }}>
       {overlay.kind==='it-brief'&&ticket&&service.canManage&&!isOwner?<HelpItBriefPanel key={`${service.userId}:${ticket.id}`} ticketId={ticket.id} userId={service.userId} onScroll={setSheetOffset} onMessage={id=>{setOverlay(null);setSheetOffset(0);jump(id);}}/>:null}
       {overlay.kind === 'it' && ticket ? <><Text style={{color:c.muted,fontSize:14,lineHeight:21,marginBottom:18}}>После подтверждения обращение будет передано IT-специалистам вместе со всей перепиской и вложениями.</Text><HelpPrimaryButton variant="sheet" text={requestingIt ? 'Передаём обращение…' : 'Подтвердить вызов'} icon="headset-outline" disabled={busy || !canRequestIt} onPress={() => void confirmRequestIt()} /><Pressable accessibilityRole="button" accessibilityLabel="Отмена" disabled={requestingIt} onPress={() => setOverlay(null)} style={{minHeight:44,alignItems:'center',justifyContent:'center',marginTop:8}}><Text style={{color:c.muted,fontSize:14}}>Отмена</Text></Pressable></> : null}
-      {overlay.kind === 'row' ? <View style={{ gap: 10 }}><SheetAction label="Открыть переписку" icon="chatbubble-outline" onPress={() => void open(overlay.ticket.id)} />{overlay.ticket.status === 'OPEN' && overlay.ticket.ownerId === service.userId ? <SheetAction label="Закрыть обращение" icon="checkmark-circle-outline" onPress={() => void run(async () => { await open(overlay.ticket.id); startMode('close'); })} /> : null}</View> : null}
+      {overlay.kind === 'row' ? <View style={{ gap: 10 }}><HelpSheetAction label="Открыть переписку" icon="chatbubble-outline" onPress={() => void open(overlay.ticket.id)} />{overlay.ticket.status === 'OPEN' && overlay.ticket.ownerId === service.userId ? <HelpSheetAction label="Закрыть обращение" icon="checkmark-circle-outline" onPress={() => void run(async () => { await open(overlay.ticket.id); startMode('close'); })} /> : null}</View> : null}
     </HelpSheet> : null}
   </KeyboardAvoidingView></HelpPhotoPortalProvider></HelpPlaybackScope></HelpMessageLayoutCacheContext.Provider></HelpImageCacheContext.Provider></HelpHtmlCacheContext.Provider></HelpVisualEffectsContext.Provider>;
-}
-
-function SheetAction({ label, icon, onPress, disabled = false }: { label: string; icon: keyof typeof Ionicons.glyphMap; onPress: () => void; disabled?: boolean }) {
-  const c = useHelpTheme(); const reduced=useHelpReducedMotion(); return <Pressable {...appWebControlProps('row')} accessibilityRole="button" accessibilityLabel={label} disabled={disabled} accessibilityState={{disabled}} onPress={onPress} style={({ pressed }) => ({minHeight:51,paddingVertical:8,borderBottomWidth:1,borderBottomColor:c.line,flexDirection:'row',alignItems:'center',gap:7,opacity:disabled ? .38 : pressed ? .6 : 1,transform:[{scale:pressed&&!disabled&&!reduced ? .96 : 1}]})}><Ionicons {...appWebControlContentProps()} name={icon} color={c.accentText} size={22}/><Text {...appWebControlContentProps()} style={{color:c.text,flex:1,fontSize:14}}>{label}</Text></Pressable>;
 }

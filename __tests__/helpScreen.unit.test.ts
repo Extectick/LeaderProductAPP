@@ -84,6 +84,7 @@ jest.mock('../src/features/help/components/HelpPrimitives', () => {
     HelpTyping: ({text}:any) => React.createElement(Text,null,text),
     HelpNotice: ({text}:any) => React.createElement(Text,null,text),
     HelpSheet: ({title,children}:any) => React.createElement(View,{accessibilityLabel:title},children),
+    HelpSheetAction: ({label,onPress,disabled}:any) => React.createElement(Pressable,{accessibilityLabel:label,onPress,disabled}),
   };
 });
 const mockService: any = {};
