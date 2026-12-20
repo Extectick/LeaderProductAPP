@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,15 +23,30 @@ export function KanbanHeader({ onBack, actions, title = 'Канбан' }: {
 export function KanbanViewSwitch({ listSelected, colors, onChange }: {
   listSelected: boolean; colors: Palette; onChange: (listSelected: boolean) => void;
 }) {
+  const { fontScale } = useWindowDimensions();
+  const isDark = colors === Colors.dark;
+  const trackColor = isDark ? colors.disabledBackground : '#E8E9E7';
+  const selectedColor = isDark ? colors.buttonDisabled : colors.cardBackground;
+
   return (
-    <View style={[styles.switchRow, { backgroundColor: colors.cardBackground }]}>
+    <View style={[styles.switchRow, { width: 136 * Math.max(1, fontScale) }]}>
+      <View pointerEvents="none" style={[styles.track, { backgroundColor: trackColor }]} />
       {[false, true].map(list => {
         const selected = listSelected === list;
         return (
           <Pressable key={String(list)} accessibilityRole="button" accessibilityState={{ selected }}
             onPress={() => onChange(list)}
-            style={({ pressed }) => [styles.segment, { borderColor: selected ? colors.tint : 'transparent', opacity: pressed ? 0.65 : 1 }]}>
-            <Text style={[styles.label, { color: selected ? colors.text : colors.secondaryText }]}>{list ? 'Список' : 'Канбан'}</Text>
+            style={styles.segment}>
+            {({ pressed }) => (
+              <View style={[
+                styles.capsule,
+                { backgroundColor: selected ? selectedColor : 'transparent', opacity: pressed ? 0.65 : 1 },
+              ]}>
+                <Text style={[styles.switchLabel, { color: colors.text, fontWeight: selected ? '700' : '400' }]}>
+                  {list ? 'Список' : 'Канбан'}
+                </Text>
+              </View>
+            )}
           </Pressable>
         );
       })}
@@ -56,7 +71,10 @@ export function KanbanHeaderAction({ label, icon, colors, onPress }: {
 const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingBottom: 5 },
   action: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 5, minHeight: 34, borderRadius: 7 },
-  switchRow: { flexDirection: 'row', padding: 2, borderRadius: 9 },
-  segment: { minHeight: 34, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10, borderRadius: 7, borderWidth: 1 },
+  switchRow: { flexDirection: 'row', maxWidth: '100%', paddingHorizontal: 1 },
+  track: { position: 'absolute', top: 7, bottom: 7, left: 0, right: 0, borderRadius: 999 },
+  segment: { flex: 1, minHeight: 44, paddingVertical: 9, paddingHorizontal: 1 },
+  capsule: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4, borderRadius: 999 },
+  switchLabel: { fontSize: 12, textAlign: 'center' },
   label: { fontSize: 11, fontWeight: '600' },
 });
