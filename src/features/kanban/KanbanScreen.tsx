@@ -887,7 +887,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
             </>}
           </View>
       </KanbanMenuLayer> : null}
-      {details && detailTicket ? <KanbanDetailsLayer onClose={closeDetails} covered={entities.isOpen}>
+      {details && detailTicket ? <KanbanDetailsLayer mobile={mobileMenu} onClose={closeDetails} covered={entities.isOpen}>
           <View accessibilityViewIsModal style={[styles.dialog, styles.detailsDialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.detailsContent}>
               <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{detailTicket.subject}</Text>

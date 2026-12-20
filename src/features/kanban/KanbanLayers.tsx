@@ -40,8 +40,8 @@ export function KanbanMenuLayer({ children, mobile, anchored, onClose }: {
   );
 }
 
-export function KanbanDetailsLayer({ children, covered, onClose }: {
-  children: ReactNode; covered: boolean; onClose: () => void;
+export function KanbanDetailsLayer({ children, covered, mobile, onClose }: {
+  children: ReactNode; covered: boolean; mobile: boolean; onClose: () => void;
 }) {
   const { top, bottom } = useSafeAreaInsets();
   const layer = useRef<View>(null);
@@ -50,7 +50,7 @@ export function KanbanDetailsLayer({ children, covered, onClose }: {
   const content = (
     <View ref={layer} onLayout={measure} style={[StyleSheet.absoluteFill, styles.details]} pointerEvents={covered ? 'none' : 'auto'}
       accessibilityElementsHidden={covered} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
-      <View style={[styles.detailsBounds, {
+      <View style={[styles.detailsBounds, !mobile && styles.centeredDetails, {
         paddingTop: top + 12, paddingBottom: Math.max(bottom, keyboardInset) + 12,
       }]}>
         {children}
@@ -68,5 +68,6 @@ const styles = StyleSheet.create({
   centered: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12 },
   scrim: { backgroundColor: '#0008' },
   details: { backgroundColor: '#0008' },
+  centeredDetails: { justifyContent: 'center' },
   detailsBounds: { flex: 1, alignItems: 'center', paddingHorizontal: 12 },
 });
