@@ -1,4 +1,3 @@
-import { AppHeader } from '@/components/AppHeader';
 import { clearDeletedFeedbackMarker } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
@@ -13,15 +12,17 @@ import {
   Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
-import { ColumnScroll, Draggable, DropColumn, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
+import { ColumnScroll, Draggable, DropColumn, DropPlaceholder, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
+import { KanbanHeader } from './KanbanHeader';
+import { KanbanChatList } from './KanbanChatList';
 import { connectKanban } from './kanbanSocket';
 
 import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets } from './board';
 
 type HistoryEntry = { ticketId: number; historyId: string };
-type TicketChange = { ok: boolean; updatedAt: string; status: Status; assigneeId: number | null; assigneeName?: string | null; historyId?: string; trashed?: boolean; ticket?: Ticket };
+type TicketChange = { ok: boolean; updatedAt: string; status: Status; assigneeId: number | null; assigneeName?: string | null; historyId?: string; subject?: string; trashed?: boolean; ticket?: Ticket };
 type Assignee = { id: number; name: string };
-type Change = Status | 'delete' | 'restore' | { assignee: Assignee | null } | { replay: 'undo' | 'redo'; entry: HistoryEntry };
+type Change = Status | 'delete' | 'restore' | { assignee: Assignee | null } | { subject: string } | { replay: 'undo' | 'redo'; entry: HistoryEntry };
 const HISTORY_LIMIT = 100;
 const historyByProfile = new Map<number, { undo: HistoryEntry[]; redo: HistoryEntry[]; versions: Map<number, string>; trashed: Map<number, Ticket> }>();
 
@@ -68,6 +69,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   const [actions, setActions] = useState<PendingAction[]>([]);
   const history = getHistory(userId);
   const [optimistic, setOptimistic] = useState<Ticket | null>(null);
+  const [restoring, setRestoring] = useState<Ticket | null>(null);
   const [hidden, setHidden] = useState<number | null>(null);
   const [quick, setQuick] = useState<{ ticket: Ticket; action: PendingAction['action']; entry?: HistoryEntry } | null>(null);
   const quickInFlight = useRef(false);
@@ -75,10 +77,14 @@ function KanbanBoard({ userId }: { userId: number }) {
   const undoRequested = useRef<string | null>(null);
   const [assignees, setAssignees] = useState<Assignee[] | null>(null);
   const [assignLoading, setAssignLoading] = useState(false);
+  const [assignmentId, setAssignmentId] = useState<number | null>(null);
+  const [assigneeSearch, setAssigneeSearch] = useState('');
+  const [rename, setRename] = useState<{ ticket: Ticket; subject: string } | null>(null);
+  const mobileMenu = Platform.OS !== 'web' || width < 600;
   const [draft, setDraft] = useState<{ subject: string; text: string; requestId: string } | null>(null);
   const commitFlight = useRef<Promise<boolean> | null>(null);
   const actionsRef = useRef<PendingAction[]>([]);
-  const [menu, setMenu] = useState<{ id: number; anchor?: MenuAnchor; page?: 'move' | 'assign' } | null>(null);
+  const [menu, setMenu] = useState<{ id: number; anchor?: MenuAnchor; page?: 'move' } | null>(null);
   const [deletion, setDeletion] = useState<Ticket | null>(null);
   const currentDragId = useRef<number | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
@@ -106,6 +112,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     retry.current = null;
     setBoard(null);
     setOptimistic(null);
+    setRestoring(null);
     setHidden(null);
     setQuick(null);
     trashRead.current?.abort();
@@ -120,6 +127,8 @@ function KanbanBoard({ userId }: { userId: number }) {
     setDragId(null);
     setDropTarget(null);
     setMenu(null);
+    setAssignmentId(null);
+    setRename(null);
     setLoadError('Доступ к канбану выдаёт администратор.');
   }, [updateActions]);
 
@@ -200,6 +209,8 @@ function KanbanBoard({ userId }: { userId: number }) {
       setDragId(null);
       setDropTarget(null);
       setMenu(null);
+      setAssignmentId(null);
+      setRename(null);
       setDeletion(null);
       connection.disconnect();
       trashRead.current?.abort();
@@ -280,6 +291,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   }
 
   const selected = board?.tickets.find((ticket) => ticket.id === menu?.id);
+  const assignmentTicket = board?.tickets.find(ticket => ticket.id === assignmentId);
   const dragged = board?.tickets.find((ticket) => ticket.id === dragId);
   const viewerId = board?.userId ?? userId;
   const choices = selected ? allowedStatuses(selected, viewerId) : [];
@@ -288,7 +300,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     const assigneeName = change.assigneeName ?? (assignee?.id === change.assigneeId ? assignee.name : undefined)
       ?? assignees?.find(user => user.id === change.assigneeId)?.name;
     const update = (ticket: Ticket): Ticket => ({
-      ...ticket, status: change.status ?? ticket.status, updatedAt: change.updatedAt,
+      ...ticket, subject: change.subject ?? change.ticket?.subject ?? ticket.subject, status: change.status ?? ticket.status, updatedAt: change.updatedAt,
       assigneeId: change.assigneeId === undefined ? ticket.assigneeId : change.assigneeId,
       assigneeName: change.assigneeId === undefined ? ticket.assigneeName : change.assigneeId === null ? null
         : assigneeName ?? (ticket.assigneeId === change.assigneeId ? ticket.assigneeName : null),
@@ -331,6 +343,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     setBusy(true);
     setError('');
     setMenu(null);
+    setAssignmentId(null);
     setDeletion(null);
   }
 
@@ -354,11 +367,12 @@ function KanbanBoard({ userId }: { userId: number }) {
   async function sendChange(ticket: Ticket, change: Change) {
     const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
     const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
+    const renameChange = typeof change === 'object' && 'subject' in change ? change : undefined;
     const base = `/api/kanban/tickets/${ticket.id}`;
     const path = replay ? `/api/kanban/history/${replay.entry.historyId}/${replay.replay}`
-      : assignment ? `${base}/assignee` : change === 'delete' ? `${base}/trash` : change === 'restore' ? `${base}/restore` : base;
+      : renameChange ? `${base}/subject` : assignment ? `${base}/assignee` : change === 'delete' ? `${base}/trash` : change === 'restore' ? `${base}/restore` : base;
     const payload = replay || change === 'delete' || change === 'restore' ? {}
-      : assignment ? { assigneeId: assignment.assignee?.id ?? null } : { status: change };
+      : renameChange ?? (assignment ? { assigneeId: assignment.assignee?.id ?? null } : { status: change });
     const response = await httpRequest<object, TicketChange>(path, {
       method: replay || change === 'delete' || change === 'restore' ? 'POST' : 'PATCH',
       expectedUserId: userId, body: { ...payload, updatedAt: ticket.updatedAt },
@@ -374,7 +388,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (!response.ok || !response.data?.ok) throw new Error(response.message || 'Не удалось изменить задачу.');
     const result = response.data;
     const trashed = result.trashed ?? (change === 'delete' ? true : change === 'restore' ? false : undefined);
-    const changedTicket = { ...ticket, status: result.status ?? ticket.status, updatedAt: result.updatedAt,
+    const changedTicket = { ...ticket, subject: result.subject ?? ticket.subject, status: result.status ?? ticket.status, updatedAt: result.updatedAt,
       canRestore: trashed ? ticket.canDelete : false,
       assigneeId: result.assigneeId === undefined ? ticket.assigneeId : result.assigneeId,
       assigneeName: result.assigneeName === undefined ? ticket.assigneeName : result.assigneeName };
@@ -399,7 +413,8 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (pending.current || change === ticket.status) return;
     const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
     const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
-    if (!replay && (change === 'delete' ? !ticket.canDelete : change === 'restore' ? !ticket.canRestore : assignment ? !canAssign(ticket) :
+    const renameChange = typeof change === 'object' && 'subject' in change ? change : undefined;
+    if (!replay && (change === 'delete' ? !ticket.canDelete : change === 'restore' ? !ticket.canRestore : assignment ? !canAssign(ticket) : renameChange ? !ticket.canRename :
       typeof change === 'string' && !allowedStatuses(ticket, viewerId).includes(change))) {
       setError('У вас нет прав на это действие с обращением.');
       return;
@@ -409,6 +424,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     quickInFlight.current = Boolean(kind);
     setQuick(kind ? { ticket, action: kind } : null);
     if (change === 'delete') setHidden(ticket.id);
+    else if (replay && ticket.canRestore) setRestoring(ticket);
     else if (typeof change === 'string' && change !== 'restore') {
       setOptimistic({ ...ticket, status: change, ...(change === 'OPEN' ? { assigneeId: null, assigneeName: null } : {}) });
     }
@@ -416,6 +432,7 @@ function KanbanBoard({ userId }: { userId: number }) {
       if (!await commitActions()) { setQuick(null); return; }
       const result = await sendChange(ticket, change);
       if (!result) { setQuick(null); return; }
+      if (renameChange) setRename(null);
       const entry = result.historyId ? { ticketId: ticket.id, historyId: result.historyId } : undefined;
       if (kind && entry) {
         if (undoRequested.current) {
@@ -436,19 +453,20 @@ function KanbanBoard({ userId }: { userId: number }) {
       quickInFlight.current = false;
       setQueuedUndo(null);
       setOptimistic(null);
+      setRestoring(null);
       setHidden(null);
       finishMutation();
     }
   }
 
-  function undoQuick() {
-    if (!quick) return;
+  async function undoQuick() {
+    if (!quick || undoRequested.current) return;
     if (quickInFlight.current) {
       undoRequested.current = String(quick.ticket.id);
       setQueuedUndo('quick');
       return;
     }
-    if (quick.entry) {
+    if (quick.entry && !pending.current && !commitFlight.current) {
       const latest = board?.tickets.find(ticket => ticket.id === quick.ticket.id)
         ?? trash.find(ticket => ticket.id === quick.ticket.id) ?? history.trashed.get(quick.ticket.id);
       if (!latest || latest.updatedAt !== quick.ticket.updatedAt) {
@@ -457,7 +475,17 @@ function KanbanBoard({ userId }: { userId: number }) {
         setError('Обращение изменилось. Это действие больше недоступно.');
         return;
       }
-      void mutate(latest, { replay: 'undo', entry: quick.entry });
+      beginMutation();
+      setQueuedUndo('quick');
+      try {
+        await sendChange(latest, { replay: 'undo', entry: quick.entry });
+        setQuick(null);
+      } catch (failure) {
+        if (active.current) setError(failure instanceof Error ? failure.message : 'Не удалось отменить действие.');
+      } finally {
+        setQueuedUndo(null);
+        finishMutation();
+      }
     }
   }
 
@@ -485,7 +513,7 @@ function KanbanBoard({ userId }: { userId: number }) {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     function onKeyDown(event: KeyboardEvent) {
-      if (!active.current || menu || deletion || draft || dragging.current || event.defaultPrevented ||
+      if (!active.current || menu || deletion || draft || rename || assignmentId !== null || dragging.current || event.defaultPrevented ||
           event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)) return;
       const target = event.target;
       if (target instanceof HTMLElement && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role=textbox]')) return;
@@ -494,7 +522,7 @@ function KanbanBoard({ userId }: { userId: number }) {
       if (!direction) return;
       if (direction === 'undo' && quick) {
         event.preventDefault();
-        undoQuick();
+        void undoQuick();
         return;
       }
       const last = actions.at(-1);
@@ -524,7 +552,7 @@ function KanbanBoard({ userId }: { userId: number }) {
     if (!dragging.current || id !== currentDragId.current) return;
     const ticket = board?.tickets.find(item => item.id === id);
     if (ticket && !pending.current && !actions.some(row => row.ticketId === id)) {
-      const target = action === 'delete' ? 'delete' : action === 'CLOSED' ? 'complete' : null;
+      const target = action === 'delete' ? 'delete' : null;
       if (target) setDropTarget(target);
       void mutate(ticket, action).finally(() => {
         if (target) setDropTarget(null);
@@ -556,8 +584,10 @@ function KanbanBoard({ userId }: { userId: number }) {
   }
 
   async function openAssignees(ticket: Ticket) {
-    if (!menu || !canAssign(ticket)) return;
-    setMenu({ ...menu, page: 'assign' });
+    if (!canAssign(ticket)) return;
+    if (assignmentId !== ticket.id) setAssigneeSearch('');
+    setMenu(null);
+    setAssignmentId(ticket.id);
     setAssignLoading(true);
     setAssignees(null);
     try {
@@ -597,10 +627,10 @@ function KanbanBoard({ userId }: { userId: number }) {
 
   function canOpenMenu(ticket: Ticket) {
     return !busy && !actions.some(row => row.ticketId === ticket.id)
-      && (allowedStatuses(ticket, viewerId).length > 0 || Boolean(ticket.canDelete) || canAssign(ticket));
+      && (allowedStatuses(ticket, viewerId).length > 0 || Boolean(ticket.canDelete) || canAssign(ticket) || ticket.canRename);
   }
 
-  const reverting = queuedUndo === 'quick' ? quick?.ticket : undefined;
+  const reverting = queuedUndo === 'quick' ? quick?.ticket : restoring;
   const displayedTickets = (board?.tickets ?? []).filter(ticket => ticket.id !== hidden || reverting?.id === ticket.id)
     .map(ticket => ticket.id === reverting?.id ? reverting : ticket.id === optimistic?.id ? optimistic : ticket);
   if (reverting && !displayedTickets.some(ticket => ticket.id === reverting.id)) displayedTickets.push(reverting);
@@ -608,20 +638,20 @@ function KanbanBoard({ userId }: { userId: number }) {
     displayedTickets,
     actions.filter(action => action.requestId !== queuedUndo),
   );
+  const visibleTrash = trash.filter(ticket => ticket.id !== reverting?.id);
   const undoable = actions.filter(action => action.mode === "untilNextAction" || (action.remainingMs ?? 0) > 0);
   const canDropDelete = Boolean(dragged?.canDelete);
-  const canDropComplete = Boolean(dragged && allowedStatuses(dragged, viewerId).includes('CLOSED'));
 
   return (
     <View style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
-      <AppHeader compact tight={width < 420} showServerStatus={width >= 520}
-        entranceMotion="none" title="Канбан" icon="albums-outline"
+      <KanbanHeader
+        title={viewMode === 'board' ? 'Канбан' : viewMode === 'list' ? 'Входящие' : 'Корзина'}
         onBack={() => void continueBoard(() => {
           lastService?.clearLastServiceRoute();
           if (router.canGoBack()) router.back();
           else router.replace('/services');
         })}
-        rightSlot={<View style={styles.headerActions}>
+        trailing={<View style={styles.headerActions}>
           {width < 420 ? <HeaderAction
             icon={viewMode === 'board' ? 'chatbubbles-outline' : 'albums-outline'}
             label={viewMode === 'board' ? 'Список чатов' : 'Доска'}
@@ -646,48 +676,38 @@ function KanbanBoard({ userId }: { userId: number }) {
           ) : null}
           {viewMode === 'trash' ? <ScrollView contentContainerStyle={styles.chatList}>
             {trashLoading ? <ActivityIndicator color={colors.tint} /> : null}
-            {!trashLoading && trash.length === 0 ? <Text style={{ color: colors.secondaryText }}>Корзина пуста</Text> : null}
-            {trash.map(ticket => <View key={ticket.id} style={[styles.chatRow, { borderColor: colors.inputBorder }]}>
+            {!trashLoading && visibleTrash.length === 0 ? <Text style={{ color: colors.secondaryText }}>Корзина пуста</Text> : null}
+            {visibleTrash.map(ticket => <View key={ticket.id} style={[styles.chatRow, { borderColor: colors.inputBorder }]}>
               <Ionicons name="trash-outline" size={20} color={colors.secondaryText} />
               <Text numberOfLines={1} style={[styles.taskTitle, styles.chatTitle, { color: colors.text }]}>{ticket.subject}</Text>
               {ticket.canRestore ? <Action label="Восстановить" icon="arrow-undo-outline" colors={colors} compact disabled={busy}
                 onPress={() => void mutate(ticket, 'restore')} /> : null}
             </View>)}
-          </ScrollView> : viewMode === 'list' ? <ScrollView contentContainerStyle={styles.chatList}>
-            {ticketsOnBoard.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет чатов</Text> : null}
-            {[...ticketsOnBoard].sort((a, b) => (b.lastMessageAt ?? b.updatedAt).localeCompare(a.lastMessageAt ?? a.updatedAt)).map(ticket =>
-              <Draggable key={ticket.id} id={ticket.id} enabled={false} menuEnabled={canOpenMenu(ticket)} onOpen={() => openTicket(ticket)} onDragChange={onDragChange}
-                onMenu={(anchor) => { if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor }); }}>
-                <Pressable accessibilityRole="button" onPress={() => openTicket(ticket)}
-                  style={({ pressed }) => [styles.chatRow, { borderColor: colors.inputBorder, opacity: pressed ? 0.7 : 1 }]}>
-                  <Ionicons name="chatbubble-outline" size={20} color={colors.tint} />
-                  <View style={styles.chatTitle}>
-                    <Text numberOfLines={1} style={[styles.taskTitle, { color: colors.text }]}>{ticket.subject}</Text>
-                    <Text numberOfLines={1} style={{ color: colors.secondaryText }}>
-                      #{ticket.id} · {columns.find(column => column.key === ticket.status)?.title} · {ticket.assigneeName || 'Без исполнителя'}
-                    </Text>
-                    {ticket.lastMessageText ? <Text numberOfLines={1} style={{ color: colors.secondaryText }}>{ticket.lastMessageText}</Text> : null}
-                  </View>
-                  {ticket.unreadCount > 0 ? <Text style={{ color: colors.tint }}>{ticket.unreadCount}</Text> : null}
-                  <Ionicons name="chevron-forward" size={16} color={colors.secondaryText} />
-                </Pressable>
-              </Draggable>)}
-          </ScrollView> : <ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
+          </ScrollView> : viewMode === 'list' ? <KanbanChatList
+            tickets={ticketsOnBoard} onOpen={openTicket} canOpenMenu={canOpenMenu}
+            onMenu={(ticket, anchor) => { if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor }); }}
+          /> : <ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
-              const tickets = ticketsOnBoard.filter((ticket) => ticket.status === column.key);
+              const tickets = ticketsOnBoard.filter(ticket => ticket.status === column.key).sort((a, b) => {
+                if (a.id === optimistic?.id && b.id !== optimistic.id) return -1;
+                if (b.id === optimistic?.id && a.id !== optimistic.id) return 1;
+                return b.updatedAt.localeCompare(a.updatedAt);
+              });
               const statusColor = [colors.secondaryText, colors.tint, colors.tint, colors.tint, colors.success][index];
               return (
                 <View key={column.key} style={[
                   styles.column, { width: columnWidth },
                   index > 0 && { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.inputBorder },
                 ]}>
-                  <DropColumn onDropTask={(id) => drop(id, column.key)}>
+                  <DropColumn enabled={!dragged || allowedStatuses(dragged, viewerId).includes(column.key)}
+                    onDropTask={(id) => drop(id, column.key)}>
                     <View style={styles.columnHeader}>
                       <View style={[styles.dot, { backgroundColor: statusColor }]} />
                       <Text accessibilityRole="header" style={{ color: colors.text, fontWeight: '700', fontSize: 14, flexShrink: 1 }}>{column.title}</Text>
                       <Text style={[styles.count, { color: colors.secondaryText }]}>{tickets.length}</Text>
                     </View>
                     <ColumnScroll nestedScrollEnabled contentContainerStyle={styles.cards}>
+                      <DropPlaceholder />
                       {tickets.length === 0 ? <Text style={{ color: colors.secondaryText }}>Пока нет обращений</Text> : null}
                       {tickets.map((ticket) => {
                         const movable = !actions.some(row => row.ticketId === ticket.id) &&
@@ -720,72 +740,89 @@ function KanbanBoard({ userId }: { userId: number }) {
       )}
       {dragged || dropTarget || quick || undoable.length > 0 ? (
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
-          <View style={styles.targetRow} pointerEvents="box-none">
-            {(['delete', 'complete'] as const).map(kind => {
-              const isDelete = kind === 'delete';
-              const permitted = isDelete ? canDropDelete : canDropComplete;
-              const showQuick = quick?.action === kind;
-              const entries = undoable.filter(action => action.action === kind);
-              return <View key={kind} style={styles.targetSlot} pointerEvents="box-none">
-                {dragged || dropTarget === kind || showQuick || entries.length ? <DropColumn bare enabled={permitted} onDropTask={id => {
-                  if (permitted) drop(id, isDelete ? 'delete' : 'CLOSED');
-                }}>
-                  <View style={styles.target} accessibilityLabel={isDelete ? 'Удалить' : 'Завершить'}>
-                    <Ionicons name={isDelete ? 'trash-outline' : 'checkmark-circle-outline'} size={50}
-                      color={isDelete ? colors.error : colors.success} style={{ opacity: dragged && !permitted ? 0.35 : 1 }} />
-                  </View>
-                </DropColumn> : null}
-                {showQuick ? <Pressable accessibilityRole="button" disabled={queuedUndo === 'quick'}
-                  accessibilityLabel="Отменить" style={styles.undo} onPress={undoQuick}>
-                  <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
-                </Pressable> : null}
-                {entries.map(action => <Pressable key={action.requestId} accessibilityRole="button" disabled={busy}
-                  accessibilityLabel={`Отменить ${isDelete ? 'удаление' : 'завершение'} обращения №${action.ticketId}`}
-                  style={styles.undo} onPress={() => void undo(action)}>
-                  <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
-                </Pressable>)}
-              </View>;
-            })}
+          <View style={styles.targetSlot} pointerEvents="box-none">
+            {dragged || dropTarget || quick?.action === 'delete' || undoable.some(action => action.action === 'delete') ? (
+              <DropColumn bare enabled={canDropDelete} onDropTask={id => drop(id, 'delete')}>
+                <View style={styles.target} accessibilityLabel="Удалить">
+                  <Ionicons name="trash-outline" size={50} color={colors.error}
+                    style={{ opacity: dragged && !canDropDelete ? 0.35 : 1 }} />
+                </View>
+              </DropColumn>
+            ) : null}
+            {quick ? <Pressable accessibilityRole="button" disabled={queuedUndo === 'quick'}
+              accessibilityLabel="Отменить" style={styles.undo} onPress={() => void undoQuick()}>
+              <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
+            </Pressable> : null}
+            {undoable.map(action => <Pressable key={action.requestId} accessibilityRole="button" disabled={busy}
+              accessibilityLabel={`Отменить действие для обращения №${action.ticketId}`}
+              style={styles.undo} onPress={() => void undo(action)}>
+              <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
+            </Pressable>)}
           </View>
         </View>
       ) : null}
-      {selected && menu ? <Modal transparent visible onRequestClose={() => setMenu(null)}>
-        <View style={menu.anchor ? styles.popupLayer : styles.overlay}>
+      {selected && menu ? <Modal transparent visible animationType={mobileMenu ? 'slide' : 'none'} onRequestClose={() => setMenu(null)}>
+        <View style={mobileMenu ? styles.sheetLayer : menu.anchor ? styles.popupLayer : styles.overlay}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(null)} accessibilityLabel="Закрыть меню" />
           <View accessibilityViewIsModal style={[
-            styles.dialog, styles.contextMenu, { width: menuWidth, backgroundColor: colors.cardBackground, borderColor: colors.inputBorder },
-            menu.anchor && {
+            styles.dialog, styles.contextMenu, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder },
+            mobileMenu ? [styles.sheet, { paddingBottom: Math.max(12, bottom) }] : { width: menuWidth },
+            !mobileMenu && menu.anchor && {
               position: 'absolute',
               left: Math.max(8, Math.min(menu.anchor.x, width - menuWidth - 8)),
-              top: Math.max(8, Math.min(menu.anchor.y, height - (menu.page === 'assign' ? Math.min(240, height / 3) + 86 : 250))),
+              top: Math.max(8, Math.min(menu.anchor.y, height - 250)),
             },
           ]}>
             <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]} numberOfLines={1}>{selected.subject}</Text>
-            {menu.page === 'assign' ? <>
+            {menu.page === 'move' ? <>
               <Action label="Назад" icon="chevron-back" colors={colors} onPress={() => setMenu({ ...menu, page: undefined })} />
-              {assignLoading ? <ActivityIndicator color={colors.tint} /> : null}
-              {!assignLoading && !assignees ? <Action label="Повторить загрузку" colors={colors} onPress={() => void openAssignees(selected)} /> : null}
-              <ScrollView style={{ maxHeight: Math.min(240, height / 3) }}>
-                {selected.assigneeId !== null ? <Action label="Снять исполнителя" colors={colors}
-                  onPress={() => void mutate(selected, { assignee: null })} /> : null}
-                {assignees?.filter(user => user.id !== selected.assigneeId).map(user =>
-                  <Action key={user.id} label={user.name} icon="person-outline" colors={colors}
-                    onPress={() => void mutate(selected, { assignee: user })} />)}
-              </ScrollView>
-            </> : menu.page === 'move' ? <>
-              <Action label="Назад" icon="chevron-back" colors={colors} onPress={() => setMenu({ ...menu, page: undefined })} />
-              {columns.filter(column => column.key !== 'CLOSED' && choices.includes(column.key)).map(column =>
+              {columns.filter(column => choices.includes(column.key)).map(column =>
                 <Action key={column.key} label={column.title} colors={colors} onPress={() => void mutate(selected, column.key)} />)}
             </> : <>
-              {choices.some(status => status !== 'CLOSED') ? <Action label="Переместить" icon="swap-horizontal" trailing="chevron-forward" colors={colors}
+              {choices.length > 0 ? <Action label="Переместить" icon="swap-horizontal" trailing="chevron-forward" colors={colors}
                 onPress={() => setMenu({ ...menu, page: 'move' })} /> : null}
               {canAssign(selected) ? <Action label="Назначить исполнителя" icon="person-add-outline" trailing="chevron-forward" colors={colors}
                 onPress={() => void openAssignees(selected)} /> : null}
-              {choices.includes('CLOSED') ? <Action label="Завершить" icon="checkmark-circle-outline" colors={colors}
-                onPress={() => void mutate(selected, 'CLOSED')} /> : null}
+              {selected.canRename ? <Action label="Переименовать таску" icon="pencil-outline" colors={colors}
+                onPress={() => { setMenu(null); setError(''); setRename({ ticket: selected, subject: selected.subject }); }} /> : null}
               {selected.canDelete ? <Action label="Удалить" icon="trash-outline" colors={colors} destructive
                 onPress={() => { setMenu(null); setDeletion(selected); }} /> : null}
             </>}
+          </View>
+        </View>
+      </Modal> : null}
+      {assignmentTicket ? <Modal transparent visible onRequestClose={() => setAssignmentId(null)}>
+        <View style={styles.overlay}>
+          <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Назначить исполнителя</Text>
+            <TextInput accessibilityLabel="Поиск исполнителя" placeholder="Поиск исполнителя" placeholderTextColor={colors.secondaryText}
+              style={[styles.input, { color: colors.text, borderColor: colors.inputBorder }]}
+              value={assigneeSearch} onChangeText={setAssigneeSearch} />
+            {assignLoading ? <ActivityIndicator color={colors.tint} /> : null}
+            {!assignLoading && !assignees ? <Action label="Повторить загрузку" colors={colors} onPress={() => void openAssignees(assignmentTicket)} /> : null}
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: Math.min(360, height / 3) }}>
+              {assignmentTicket.assigneeId !== null ? <Action label="Снять исполнителя" colors={colors}
+                onPress={() => void mutate(assignmentTicket, { assignee: null })} /> : null}
+              {assignees?.filter(user => user.id !== assignmentTicket.assigneeId
+                && user.name.toLocaleLowerCase().includes(assigneeSearch.trim().toLocaleLowerCase())).map(user =>
+                <Action key={user.id} label={user.name} icon="person-outline" colors={colors}
+                  onPress={() => void mutate(assignmentTicket, { assignee: user })} />)}
+            </ScrollView>
+            <Action label="Отмена" colors={colors} onPress={() => setAssignmentId(null)} />
+          </View>
+        </View>
+      </Modal> : null}
+      {rename ? <Modal transparent visible onRequestClose={() => { if (!busy) setRename(null); }}>
+        <View style={styles.overlay}>
+          <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder }]}>
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Переименовать таску</Text>
+            <TextInput accessibilityLabel="Название" placeholder="Название" placeholderTextColor={colors.secondaryText}
+              style={[styles.input, { color: colors.text, borderColor: colors.inputBorder }]}
+              editable={!busy} maxLength={200} value={rename.subject} onChangeText={subject => setRename({ ...rename, subject })} />
+            {error ? <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text> : null}
+            <Action label="Сохранить" colors={colors} disabled={busy || !rename.subject.trim() || rename.subject.trim() === rename.ticket.subject}
+              onPress={() => void mutate(rename.ticket, { subject: rename.subject.trim() })} />
+            <Action label="Отмена" colors={colors} disabled={busy} onPress={() => setRename(null)} />
           </View>
         </View>
       </Modal> : null}
@@ -871,7 +908,8 @@ const styles = StyleSheet.create({
   action: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 8, borderRadius: 6 },
   popupLayer: { flex: 1 },
   targets: { position: 'absolute', alignSelf: 'center', width: 240, maxWidth: '96%', alignItems: 'center' },
-  targetRow: { flexDirection: 'row', gap: 24 },
+  sheetLayer: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#0008' },
+  sheet: { maxWidth: '100%', borderBottomLeftRadius: 0, borderBottomRightRadius: 0, padding: 12 },
   target: { minWidth: 78, minHeight: 64, alignItems: 'center', justifyContent: 'center' },
   targetSlot: { width: 108, minHeight: 108, alignItems: 'center' },
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
