@@ -70,25 +70,35 @@ function measureBounds(measure: Measure) {
   });
 }
 
-async function insertionAt(target: Target, point: MenuAnchor, sourceId: number, previous?: number | null) {
-  if (target.bare) return null;
-  if (previous !== undefined && target.gap) {
+type Insertion = { beforeId: number | null; isOriginalSlot: boolean };
+
+async function insertionAt(target: Target, point: MenuAnchor, sourceId: number, previous?: Insertion): Promise<Insertion> {
+  if (target.bare) return { beforeId: null, isOriginalSlot: false };
+  if (previous && !previous.isOriginalSlot && target.gap) {
     const gap = await measureBounds(target.gap);
     if (gap && point.y >= gap.y && point.y <= gap.y + gap.height) return previous;
   }
-  const positions = await Promise.all([...target.cards].filter(([id]) => id !== sourceId)
+  const positions = await Promise.all([...target.cards]
     .map(async ([id, measure]) => ({ id, bounds: await measureBounds(measure) })));
+  const source = positions.find(({ id }) => id === sourceId)?.bounds;
+  const sourceCenter = source ? source.y + source.height / 2 : Infinity;
   let beforeId: number | null = null;
   let closest = Infinity;
+  let originalBeforeId: number | null = null;
+  let closestAfterSource = Infinity;
   for (const { id, bounds } of positions) {
-    if (!bounds) continue;
+    if (!bounds || id === sourceId) continue;
     const center = bounds.y + bounds.height / 2;
     if (center > point.y && center < closest) {
       beforeId = id;
       closest = center;
     }
+    if (center > sourceCenter && center < closestAfterSource) {
+      originalBeforeId = id;
+      closestAfterSource = center;
+    }
   }
-  return beforeId;
+  return { beforeId, isOriginalSlot: Boolean(source) && beforeId === originalBeforeId };
 }
 
 const targets = new Set<Target>();
@@ -164,7 +174,7 @@ type Contact = {
   phase: 'tap' | 'swipe' | 'menu' | 'drag';
   bounds?: Bounds;
   hovered?: Target;
-  beforeId?: number | null;
+  insertion?: Insertion;
   measuring?: boolean;
 };
 
@@ -226,12 +236,12 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     if (gesture.phase !== 'drag') return;
     async function drop() {
       const target = point ? await targetAt(point) : undefined;
-      const beforeId = target && point
-        ? await insertionAt(target, point, id, target === gesture?.hovered ? gesture.beforeId : undefined)
+      const insertion = target && point
+        ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.insertion : undefined)
         : null;
       gesture?.hovered?.setPlaceholder(null);
       setPreview(null);
-      if (target && targets.has(target)) target.drop(id, beforeId);
+      if (target && insertion && !insertion.isOriginalSlot && targets.has(target)) target.drop(id, insertion.beforeId);
       onDragChange(null);
     }
     void drop();
@@ -286,17 +296,23 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
                 gesture.measuring = true;
                 const point = gesture.point;
                 void targetAt(point).then(async target => {
-                  const beforeId = target
-                    ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.beforeId : undefined)
-                    : null;
+                  const insertion = target
+                    ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.insertion : undefined)
+                    : undefined;
                   gesture.measuring = false;
                   if (contact.current !== gesture) return;
                   target?.scrollAt?.(point);
-                  if (target === gesture.hovered && beforeId === gesture.beforeId) return;
+                  if (target === gesture.hovered && insertion?.beforeId === gesture.insertion?.beforeId &&
+                      insertion?.isOriginalSlot === gesture.insertion?.isOriginalSlot) return;
                   if (target !== gesture.hovered) gesture.hovered?.setPlaceholder(null);
                   gesture.hovered = target ?? undefined;
-                  gesture.beforeId = beforeId;
-                  if (target && !target.bare) target.setPlaceholder({ beforeId, height: gesture.bounds?.height ?? 0 });
+                  gesture.insertion = insertion;
+                  if (target && insertion && !target.bare) {
+                    target.setPlaceholder(insertion.isOriginalSlot ? null : {
+                      beforeId: insertion.beforeId,
+                      height: gesture.bounds?.height ?? 0,
+                    });
+                  }
                 });
               }
               board?.measure(({ x, width }) => {

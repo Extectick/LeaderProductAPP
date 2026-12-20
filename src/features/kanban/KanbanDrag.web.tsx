@@ -48,7 +48,7 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
     height: `${rect.height}px`, borderRadius: '10px', flexShrink: '0',
     border: `2px dashed ${tint}`, boxSizing: 'border-box', pointerEvents: 'none',
   });
-  let placement: { target: HTMLElement; beforeId: number | null } | null = null;
+  let placement: { target: HTMLElement; beforeId: number | null; isOriginalSlot: boolean } | null = null;
   preview.setAttribute('aria-hidden', 'true');
   preview.inert = true;
   Object.assign(preview.style, {
@@ -67,25 +67,32 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
 
   function hover(point: MenuAnchor) {
     const target = targetAt(point);
-    if (target && placement?.target === target) {
+    if (target && placement?.target === target && placeholder.isConnected) {
       const gap = placeholder.getBoundingClientRect();
       if (point.y >= gap.top && point.y <= gap.bottom) return placement;
     }
     const end = target?.querySelector<HTMLElement>('[data-kanban-drop-end]');
     if (!target || !end) {
       placeholder.remove();
-      placement = target ? { target, beforeId: null } : null;
+      placement = target ? { target, beforeId: null, isOriginalSlot: false } : null;
       return placement;
     }
-    const next = Array.from(end.parentElement!.children).find(card => (
-      card instanceof HTMLElement && card !== source && card.dataset.kanbanCard != null &&
-      point.y < card.getBoundingClientRect().top + card.getBoundingClientRect().height / 2
-    )) as HTMLElement | undefined;
+    const cards = Array.from(end.parentElement!.children).filter(
+      (card): card is HTMLElement => card instanceof HTMLElement && card.dataset.kanbanCard != null,
+    );
+    const next = cards.find(card => {
+      if (card === source) return false;
+      const bounds = card.getBoundingClientRect();
+      return point.y < bounds.top + bounds.height / 2;
+    });
     const beforeId = next ? Number(next.dataset.kanbanCard) : null;
-    if (target !== placement?.target || beforeId !== placement.beforeId) {
+    const sourceIndex = cards.indexOf(source);
+    const isOriginalSlot = sourceIndex >= 0 && next === cards[sourceIndex + 1];
+    if (isOriginalSlot) placeholder.remove();
+    else if (target !== placement?.target || beforeId !== placement.beforeId || placement.isOriginalSlot) {
       (next ?? end).before(placeholder);
-      placement = { target, beforeId };
     }
+    placement = { target, beforeId, isOriginalSlot };
     return placement;
   }
 
@@ -139,7 +146,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     const placement = released ? gesture.preview?.hover({ x: event.clientX, y: event.clientY }) : null;
     gesture.preview?.clear();
     flushSync(() => {
-      if (placement) touchTargets.get(placement.target)?.(id, placement.beforeId);
+      if (placement && !placement.isOriginalSlot) touchTargets.get(placement.target)?.(id, placement.beforeId);
       onDragChange(null);
     });
   }
@@ -305,7 +312,7 @@ export function DropColumn({ children, onDropTask, enabled = true }: DropProps) 
         const placement = desktopDrag?.preview.hover({ x: event.clientX, y: event.clientY });
         const finish = desktopDrag?.finish;
         flushSync(() => {
-          if (Number.isSafeInteger(id) && id > 0) onDropTask(id, placement?.beforeId ?? null);
+          if (Number.isSafeInteger(id) && id > 0 && !placement?.isOriginalSlot) onDropTask(id, placement?.beforeId ?? null);
           finish?.();
         });
       }}
