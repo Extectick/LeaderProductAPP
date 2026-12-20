@@ -799,8 +799,7 @@ function FeedbackWorkspace({ userId, target, fromKanban }: { userId: number; tar
           leavingKanbanChat.current = false;
           return;
         }
-        if (router.canGoBack()) router.back();
-        else router.replace('/services/kanban');
+        router.dismissTo('/services/kanban');
       });
       return true;
     }

@@ -9,6 +9,17 @@ const dragType = 'application/x-lp-kanban-task';
 
 const touchTargets = new WeakMap<HTMLElement, (id: number) => void>();
 
+function targetAt({ x, y }: MenuAnchor) {
+  for (let element = document.elementFromPoint(x, y); element; element = element.parentElement) {
+    if (element instanceof HTMLElement && touchTargets.has(element)) return element;
+  }
+  return null;
+}
+
+export function DropPlaceholder() {
+  return <div data-kanban-drop-placeholder="" aria-hidden="true" style={{ display: 'none', flexShrink: 0 }} />;
+}
+
 export function useBoardDragScroll() {
   return {};
 }
@@ -28,6 +39,13 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   const rect = source.getBoundingClientRect();
   const preview = source.cloneNode(true) as HTMLDivElement;
   const contents = source.firstElementChild as HTMLElement;
+  const sourceColumn = targetAt(point);
+  let placeholder: HTMLElement | null = null;
+
+  function clearPlaceholder() {
+    if (placeholder) placeholder.style.display = 'none';
+    placeholder = null;
+  }
   preview.setAttribute('aria-hidden', 'true');
   preview.inert = true;
   Object.assign(preview.style, {
@@ -45,8 +63,23 @@ function makePreview(source: HTMLDivElement, point: MenuAnchor, tint: string) {
   contents.style.visibility = 'hidden';
   return {
     move,
+    hover(point: MenuAnchor) {
+      const target = targetAt(point);
+      const next = target && target !== sourceColumn
+        ? target.querySelector<HTMLElement>('[data-kanban-drop-placeholder]')
+        : null;
+      if (placeholder === next) return;
+      clearPlaceholder();
+      placeholder = next;
+      if (placeholder) Object.assign(placeholder.style, {
+        display: 'block', height: `${rect.height}px`, borderRadius: '10px',
+        border: `2px dashed ${tint}`, boxSizing: 'border-box',
+      });
+    },
+    clearPlaceholder,
     clear: () => {
       preview.remove();
+      clearPlaceholder();
       source.style.removeProperty('outline');
       source.style.outlineOffset = '';
       source.style.borderRadius = '';
@@ -59,7 +92,6 @@ type TouchContact = {
   id: number;
   start: MenuAnchor;
   point: MenuAnchor;
-  started: number;
   timer: ReturnType<typeof setTimeout>;
   autoScroll?: ReturnType<typeof setInterval>;
   phase: 'tap' | 'scrollX' | 'scrollY' | 'menu' | 'drag';
@@ -89,15 +121,10 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     clearInterval(gesture.autoScroll);
     if (gesture.phase === 'tap' && released) onOpen();
     if (gesture.phase !== 'drag') return;
-    let element = released ? document.elementFromPoint(event.clientX, event.clientY) : null;
-    while (element instanceof HTMLElement || element instanceof SVGElement) {
-      const drop = element instanceof HTMLElement ? touchTargets.get(element) : undefined;
-      if (drop) {
-        flushSync(() => drop(id));
-        break;
-      }
-      element = element.parentElement;
-    }
+    const target = released ? targetAt({ x: event.clientX, y: event.clientY }) : null;
+    gesture.preview?.clearPlaceholder();
+    const drop = target && touchTargets.get(target);
+    if (drop) flushSync(() => drop(id));
     gesture.preview?.clear();
     onDragChange(null);
   }
@@ -115,7 +142,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         if ((!enabled && !menuEnabled) || !event.isPrimary || contact.current) return;
         const start = { x: event.clientX, y: event.clientY };
         const gesture: TouchContact = {
-          id: event.pointerId, start, point: start, started: Date.now(), phase: 'tap',
+          id: event.pointerId, start, point: start, phase: 'tap',
           scroll: scrollParents(event.currentTarget),
           timer: setTimeout(() => {
             if (!menuEnabled) return;
@@ -136,7 +163,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         const dy = gesture.point.y - gesture.start.y;
         if (gesture.phase === 'tap' && Math.hypot(dx, dy) >= 8) {
           clearTimeout(gesture.timer);
-          if (!enabled || Date.now() - gesture.started < 160) {
+          if (!enabled) {
             gesture.phase = Math.abs(dx) > Math.abs(dy) && gesture.scroll.horizontal ? 'scrollX' : 'scrollY';
             previous = gesture.start;
           } else {
@@ -145,6 +172,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
             onDragChange(id);
             const horizontal = gesture.scroll.horizontal;
             gesture.autoScroll = setInterval(() => {
+              gesture.preview?.hover(gesture.point);
               if (horizontal) {
                 const rect = horizontal.getBoundingClientRect();
                 if (gesture.point.x < rect.left + 38) horizontal.scrollLeft -= 12;
@@ -164,6 +192,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         if (gesture.phase === 'scrollX' && gesture.scroll.horizontal) gesture.scroll.horizontal.scrollLeft += previous.x - gesture.point.x;
         if (gesture.phase === 'scrollY' && gesture.scroll.vertical) gesture.scroll.vertical.scrollTop += previous.y - gesture.point.y;
         gesture.preview?.move(gesture.point);
+        gesture.preview?.hover(gesture.point);
       }}
       onPointerUp={event => finishTouch(event, true)}
       onPointerCancel={event => finishTouch(event, false)}
@@ -188,7 +217,11 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
         dataTransfer.setData(dragType, String(id));
         dataTransfer.effectAllowed = 'move';
         const preview = makePreview(currentTarget, { x: event.clientX, y: event.clientY }, tint);
-        const movePreview = (position: DragEvent) => preview.move({ x: position.clientX, y: position.clientY });
+        const movePreview = (position: DragEvent) => {
+          const point = { x: position.clientX, y: position.clientY };
+          preview.move(point);
+          preview.hover(point);
+        };
 
         // Render a live preview in the page instead of the browser's translucent drag image.
         const blank = document.createElement('canvas');
@@ -203,6 +236,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           onDragChange(null);
         }
         function finishAfterDrop() {
+          preview.clearPlaceholder();
           requestAnimationFrame(() => {
             if (cleanup.current === clear) finish();
           });
@@ -228,9 +262,8 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   );
 }
 
-export function DropColumn({ children, onDropTask, bare, enabled = true }: DropProps) {
+export function DropColumn({ children, onDropTask, enabled = true }: DropProps) {
   const column = useRef<HTMLDivElement>(null);
-  const depth = useRef(0);
   const callback = useRef(onDropTask);
   callback.current = onDropTask;
   useEffect(() => {
@@ -239,42 +272,14 @@ export function DropColumn({ children, onDropTask, bare, enabled = true }: DropP
     touchTargets.set(element, id => callback.current(id));
     return () => { touchTargets.delete(element); };
   }, [enabled]);
-  const tint = useThemeColor({}, 'tint');
-  useEffect(() => {
-    function reset() {
-      depth.current = 0;
-      if (column.current) { column.current.style.boxShadow = ''; column.current.style.filter = ''; }
-    }
-    document.addEventListener('dragend', reset);
-    document.addEventListener('drop', reset);
-    return () => {
-      document.removeEventListener('dragend', reset);
-      document.removeEventListener('drop', reset);
-    };
-  }, []);
-
   return (
     <div
       ref={column}
       style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
-      onDragEnter={(event) => {
-        if (!enabled || !event.dataTransfer.types.includes(dragType)) return;
-        event.preventDefault();
-        if (depth.current++ === 0) {
-          if (bare) event.currentTarget.style.filter = 'drop-shadow(0 2px 6px currentColor)';
-          else event.currentTarget.style.boxShadow = `inset 0 0 0 2px ${tint}`;
-        }
-      }}
       onDragOver={(event) => {
         if (!enabled || !event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
-      }}
-      onDragLeave={() => {
-        if (depth.current > 0 && --depth.current === 0 && column.current) {
-          column.current.style.boxShadow = '';
-          column.current.style.filter = '';
-        }
       }}
       onDrop={(event) => {
         if (!enabled || !event.dataTransfer.types.includes(dragType)) return;
