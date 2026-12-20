@@ -627,7 +627,7 @@ function KanbanBoard({ userId }: { userId: number }) {
 
   function canOpenMenu(ticket: Ticket) {
     return !busy && !actions.some(row => row.ticketId === ticket.id)
-      && (allowedStatuses(ticket, viewerId).length > 0 || Boolean(ticket.canDelete) || canAssign(ticket) || ticket.canRename);
+      && (allowedStatuses(ticket, viewerId).length > 0 || Boolean(ticket.canDelete) || canAssign(ticket) || Boolean(ticket.canRename));
   }
 
   const reverting = queuedUndo === 'quick' ? quick?.ticket : restoring;
