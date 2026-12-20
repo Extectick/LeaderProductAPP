@@ -234,17 +234,17 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     clearInterval(gesture.scroll);
     if (gesture.phase === 'tap' && point) onOpen();
     if (gesture.phase !== 'drag') return;
-    async function drop() {
+    async function drop(gesture: Contact) {
       const target = point ? await targetAt(point) : undefined;
       const insertion = target && point
         ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.insertion : undefined)
         : null;
-      gesture?.hovered?.setPlaceholder(null);
+      gesture.hovered?.setPlaceholder(null);
       setPreview(null);
       if (target && insertion && !insertion.isOriginalSlot && targets.has(target)) target.drop(id, insertion.beforeId);
       onDragChange(null);
     }
-    void drop();
+    void drop(gesture);
   }
 
   return (
