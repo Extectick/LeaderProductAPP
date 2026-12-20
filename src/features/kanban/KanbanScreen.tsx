@@ -754,8 +754,8 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         })}
         actions={<>
           <KanbanHeaderAction icon="albums-outline" label="Доска" colors={colors} selected={viewMode === 'board'} onPress={() => selectView('board')} />
-          <KanbanHeaderAction icon="chatbubbles-outline" label="Список чатов" colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
-          <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={() => void openNewTask()} />
+          <KanbanHeaderAction icon="chatbubbles-outline" label="Список чатов" shortLabel={width < 520 ? 'Чаты' : undefined} colors={colors} selected={viewMode === 'list'} onPress={() => selectView('list')} />
+          <KanbanHeaderAction icon="add" label="Новая задача" shortLabel={width < 520 ? 'Создать' : undefined} colors={colors} onPress={() => void openNewTask()} />
           {narrowBoard && viewMode === 'board' ? <KanbanHeaderAction icon={overview ? 'expand-outline' : 'contract-outline'}
             label={overview ? 'Крупнее' : 'Обзор'} colors={colors} selected={overview} onPress={() => setZoomedOut(!overview)} /> : null}
         </>}
@@ -1005,8 +1005,8 @@ const styles = StyleSheet.create({
   feedback: { paddingHorizontal: 12, paddingBottom: 8 },
   board: { flex: 1 },
   columns: { flexGrow: 1, alignItems: 'stretch' },
-  column: { minHeight: 0 },
-  cards: { gap: 8, paddingHorizontal: 8, paddingBottom: 12 },
+  column: { minHeight: 0, minWidth: 0, flexShrink: 0 },
+  cards: { width: '100%', minWidth: 0, gap: 8, paddingHorizontal: 8, paddingBottom: 12 },
   cardsCompact: { gap: 4, paddingHorizontal: 2 },
   taskTitle: { fontSize: 15, fontWeight: '700' },
   action: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 8, borderRadius: 6 },

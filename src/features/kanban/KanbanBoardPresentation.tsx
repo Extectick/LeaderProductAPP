@@ -20,7 +20,10 @@ export function ColumnRibbon({ title, count, color, overview }: {
   return (
     <View style={[styles.ribbon, { marginHorizontal: overview ? 2 : 8 }]}>
       <View style={[styles.ribbonBody, { backgroundColor: color, height: halfHeight * 2 }, overview && styles.ribbonCompact]}>
-        <Text accessibilityRole="header" style={[styles.ribbonTitle, overview && styles.ribbonTitleCompact]}>{title}</Text>
+        <Text accessibilityRole="header" accessibilityLabel={title}
+          style={[styles.ribbonTitle, overview && styles.ribbonTitleCompact]}>
+          {overview && title === 'Запланировано' ? 'В планах' : title}
+        </Text>
         <Text style={[styles.ribbonCount, overview && styles.ribbonTitleCompact]}>{count}</Text>
       </View>
       <View style={{ borderTopWidth: halfHeight, borderBottomWidth: halfHeight, borderLeftWidth: overview ? 4 : 9,
@@ -77,7 +80,7 @@ const styles = StyleSheet.create({
   ribbonTitle: { color: '#122032', flexShrink: 1, fontWeight: '700', fontSize: 13 },
   ribbonCount: { color: '#122032', fontSize: 12, fontVariant: ['tabular-nums'] },
   ribbonTitleCompact: { fontSize: 8, lineHeight: 9 },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderLeftWidth: 2, borderRadius: 7, padding: 9, gap: 5 },
+  card: { minWidth: 0, width: '100%', overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderLeftWidth: 2, borderRadius: 7, padding: 9, gap: 5 },
   cardCompact: { padding: 3, gap: 3, borderRadius: 4 },
   subject: { fontSize: 14, fontWeight: '700' },
   subjectCompact: { fontSize: 9, lineHeight: 12 },

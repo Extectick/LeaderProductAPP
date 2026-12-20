@@ -145,7 +145,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   }
 
   return (
-    <div data-kanban-card={id} draggable={enabled} style={{ touchAction: enabled ? 'none' : menuEnabled ? 'pan-y' : undefined }}
+    <div data-kanban-card={id} draggable={enabled} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', touchAction: enabled ? 'none' : menuEnabled ? 'pan-y' : undefined }}
       onClickCapture={event => {
         if (!suppressClick.current || event.detail === 0) return;
         suppressClick.current = false;
@@ -291,7 +291,7 @@ export function DropColumn({ children, onDropTask, enabled = true }: DropProps) 
   return (
     <div
       ref={column}
-      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}
       onDragOver={(event) => {
         if (!enabled || !event.dataTransfer.types.includes(dragType)) return;
         event.preventDefault();

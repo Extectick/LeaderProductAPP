@@ -20,8 +20,8 @@ export function KanbanHeader({ onBack, actions, title = 'Канбан' }: {
   );
 }
 
-export function KanbanHeaderAction({ label, icon, colors, selected, onPress }: {
-  label: string; icon: keyof typeof Ionicons.glyphMap; colors: Palette; selected?: boolean; onPress: () => void;
+export function KanbanHeaderAction({ label, shortLabel, icon, colors, selected, onPress }: {
+  label: string; shortLabel?: string; icon: keyof typeof Ionicons.glyphMap; colors: Palette; selected?: boolean; onPress: () => void;
 }) {
   const foreground = selected ? colors.tint : colors.text;
   return (
@@ -29,7 +29,7 @@ export function KanbanHeaderAction({ label, icon, colors, selected, onPress }: {
       accessibilityState={selected === undefined ? undefined : { selected }} onPress={onPress}
       style={({ pressed }) => [styles.action, { backgroundColor: selected || pressed ? colors.inputBorder : 'transparent' }]}>
       <Ionicons name={icon} size={15} color={foreground} />
-      <Text style={[styles.label, { color: foreground }]}>{label}</Text>
+      <Text style={[styles.label, { color: foreground }]}>{shortLabel ?? label}</Text>
     </Pressable>
   );
 }
