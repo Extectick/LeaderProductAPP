@@ -17,19 +17,78 @@ export type DragProps = {
 export type DropProps = {
   bare?: boolean;
   enabled?: boolean;
-  onDropTask: (id: number) => void;
+  onDropTask: (id: number, beforeId: number | null) => void;
   children: ReactNode;
 };
 
 type Bounds = MenuAnchor & { width: number; height: number };
-type Target = { measure: (callback: (bounds: Bounds) => void) => void; drop: (id: number) => void; bare: boolean; setPlaceholder: (height: number) => void; scrollAt?: (point: MenuAnchor) => void; scrollToTop?: () => void };
-const PlaceholderHeight = createContext(0);
+type Measure = (callback: (bounds: Bounds) => void) => void;
+type Placement = { height: number; beforeId: number | null };
+type Target = {
+  measure: Measure;
+  cards: Map<number, Measure>;
+  gap?: Measure;
+  drop: DropProps['onDropTask'];
+  bare: boolean;
+  setPlaceholder: (placement: Placement | null) => void;
+  scrollAt?: (point: MenuAnchor) => void;
+};
+const Placeholder = createContext<Placement | null>(null);
 const CurrentColumn = createContext<Target | null>(null);
 
-export function DropPlaceholder() {
-  const height = useContext(PlaceholderHeight);
+function measureView(view: View | null, callback: (bounds: Bounds) => void) {
+  view?.measure((_x, _y, width, height, x, y) => callback({ x, y, width, height }));
+}
+
+function InsertionGap({ beforeId }: { beforeId: number | null }) {
+  const target = useContext(CurrentColumn);
+  const placement = useContext(Placeholder);
+  const gap = useRef<View>(null);
   const tint = useThemeColor({}, 'tint');
-  return height > 0 ? <View pointerEvents="none" style={{ height, borderColor: tint, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10 }} /> : null;
+  const height = placement?.beforeId === beforeId ? placement.height : 0;
+  useEffect(() => {
+    if (!target || !height) return;
+    const measure: Measure = callback => measureView(gap.current, callback);
+    target.gap = measure;
+    return () => { if (target.gap === measure) delete target.gap; };
+  }, [target, height]);
+  return height > 0 ? <View ref={gap} collapsable={false} pointerEvents="none"
+    style={{ height, borderColor: tint, borderWidth: 2, borderStyle: 'dashed', borderRadius: 10 }} /> : null;
+}
+
+export function DropPlaceholder() {
+  return <InsertionGap beforeId={null} />;
+}
+
+function measureBounds(measure: Measure) {
+  return new Promise<Bounds | null>(resolve => {
+    const deadline = setTimeout(() => resolve(null), 100);
+    measure(bounds => {
+      clearTimeout(deadline);
+      resolve(bounds);
+    });
+  });
+}
+
+async function insertionAt(target: Target, point: MenuAnchor, sourceId: number, previous?: number | null) {
+  if (target.bare) return null;
+  if (previous !== undefined && target.gap) {
+    const gap = await measureBounds(target.gap);
+    if (gap && point.y >= gap.y && point.y <= gap.y + gap.height) return previous;
+  }
+  const positions = await Promise.all([...target.cards].filter(([id]) => id !== sourceId)
+    .map(async ([id, measure]) => ({ id, bounds: await measureBounds(measure) })));
+  let beforeId: number | null = null;
+  let closest = Infinity;
+  for (const { id, bounds } of positions) {
+    if (!bounds) continue;
+    const center = bounds.y + bounds.height / 2;
+    if (center > point.y && center < closest) {
+      beforeId = id;
+      closest = center;
+    }
+  }
+  return beforeId;
 }
 
 const targets = new Set<Target>();
@@ -47,7 +106,6 @@ export function ColumnScroll({ children, scrollEnabled = true, onScroll, ...prop
   const offset = useRef(0);
   useEffect(() => {
     if (!column) return;
-    column.scrollToTop = () => scroll.current?.scrollTo({ y: 0, animated: false });
     column.scrollAt = point => scroll.current?.getNativeScrollRef()?.measure((_x, _y, _width, height, _pageX, y) => {
       const distance = point.y - y;
       const step = distance >= 0 && distance < 32 ? -12 : distance > height - 32 && distance <= height ? 12 : 0;
@@ -55,7 +113,6 @@ export function ColumnScroll({ children, scrollEnabled = true, onScroll, ...prop
     });
     return () => {
       delete column.scrollAt;
-      delete column.scrollToTop;
     };
   }, [column]);
   const [available, setAvailable] = useState(true);
@@ -107,6 +164,7 @@ type Contact = {
   phase: 'tap' | 'swipe' | 'menu' | 'drag';
   bounds?: Bounds;
   hovered?: Target;
+  beforeId?: number | null;
   measuring?: boolean;
 };
 
@@ -135,10 +193,16 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
   const [preview, setPreview] = useState<Bounds | null>(null);
   const tint = useThemeColor({}, 'tint');
 
+  useEffect(() => {
+    if (!sourceColumn) return;
+    sourceColumn.cards.set(id, callback => measureView(card.current, callback));
+    return () => { sourceColumn.cards.delete(id); };
+  }, [id, sourceColumn]);
+
   useEffect(() => () => {
     if (contact.current) {
       clearTimeout(contact.current.timer);
-      contact.current.hovered?.setPlaceholder(0);
+      contact.current.hovered?.setPlaceholder(null);
       contact.current.unlock?.();
       clearInterval(contact.current.scroll);
       contact.current = null;
@@ -156,28 +220,27 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
     if (!gesture) return;
     contact.current = null;
     clearTimeout(gesture.timer);
-    gesture.hovered?.setPlaceholder(0);
     gesture.unlock?.();
     clearInterval(gesture.scroll);
     if (gesture.phase === 'tap' && point) onOpen();
     if (gesture.phase !== 'drag') return;
-    if (!point) {
+    async function drop() {
+      const target = point ? await targetAt(point) : undefined;
+      const beforeId = target && point
+        ? await insertionAt(target, point, id, target === gesture?.hovered ? gesture.beforeId : undefined)
+        : null;
+      gesture?.hovered?.setPlaceholder(null);
       setPreview(null);
       onDragChange(null);
-      return;
+      if (target && targets.has(target)) target.drop(id, beforeId);
     }
-    void targetAt(point).then(target => {
-      if (target && targets.has(target)) {
-        if (target !== sourceColumn) target.scrollToTop?.();
-        target.drop(id);
-      }
-      setPreview(null);
-      onDragChange(null);
-    });
+    void drop();
   }
 
   return (
-    <View ref={card} collapsable={false}
+    <View>
+      <InsertionGap beforeId={id} />
+      <View ref={card} collapsable={false}
       onStartShouldSetResponderCapture={() => enabled || menuEnabled}
       onResponderGrant={event => {
         const start = pointOf(event);
@@ -221,18 +284,19 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           gesture.scroll = setInterval(() => {
             if (!gesture.measuring && gesture.bounds) {
               gesture.measuring = true;
-              void targetAt(gesture.point).then(target => {
+              const point = gesture.point;
+              void targetAt(point).then(async target => {
+                const beforeId = target
+                  ? await insertionAt(target, point, id, target === gesture.hovered ? gesture.beforeId : undefined)
+                  : null;
                 gesture.measuring = false;
                 if (contact.current !== gesture) return;
-                const hovered = target && target !== sourceColumn ? target : undefined;
-                if (hovered === gesture.hovered) {
-                  target?.scrollAt?.(gesture.point);
-                  return;
-                }
-                gesture.hovered?.setPlaceholder(0);
-                gesture.hovered = hovered;
-                hovered?.setPlaceholder(gesture.bounds?.height ?? 0);
-                hovered?.scrollToTop?.();
+                target?.scrollAt?.(point);
+                if (target === gesture.hovered && beforeId === gesture.beforeId) return;
+                if (target !== gesture.hovered) gesture.hovered?.setPlaceholder(null);
+                gesture.hovered = target ?? undefined;
+                gesture.beforeId = beforeId;
+                if (target && !target.bare) target.setPlaceholder({ beforeId, height: gesture.bounds?.height ?? 0 });
               });
             }
             board?.measure(({ x, width }) => {
@@ -261,6 +325,7 @@ export function Draggable({ id, children, enabled, menuEnabled = enabled, onDrag
           {children}
         </View>
       </Portal> : null}
+      </View>
     </View>
   );
 }
@@ -269,11 +334,12 @@ export function DropColumn({ children, onDropTask, bare = false, enabled = true 
   const column = useRef<View>(null);
   const callback = useRef(onDropTask);
   callback.current = onDropTask;
-  const [height, setPlaceholder] = useState(0);
+  const [placement, setPlaceholder] = useState<Placement | null>(null);
   const target = useRef<Target>({
     bare,
     setPlaceholder,
-    drop: id => callback.current(id),
+    cards: new Map(),
+    drop: (id, beforeId) => callback.current(id, beforeId),
     measure: listener => column.current?.measure((_x, _y, width, height, x, y) => listener({ x, y, width, height })),
   }).current;
   target.bare = bare;
@@ -285,7 +351,7 @@ export function DropColumn({ children, onDropTask, bare = false, enabled = true 
   return (
     <View ref={column} collapsable={false} style={{ flex: 1, minHeight: 0 }}>
       <CurrentColumn.Provider value={target}>
-        <PlaceholderHeight.Provider value={height}>{children}</PlaceholderHeight.Provider>
+        <Placeholder.Provider value={placement}>{children}</Placeholder.Provider>
       </CurrentColumn.Provider>
     </View>
   );
