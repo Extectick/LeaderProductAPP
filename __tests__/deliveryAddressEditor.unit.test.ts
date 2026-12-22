@@ -4,6 +4,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { useDeliveryAddressOperation } from '../src/features/clientOrders/hooks/useDeliveryAddressOperation';
 import {
   addressPoint,
+  commentChange, commentDraftId,
   deliveryAddressFormPoint,
   deliveryLocationChanged,
   formatDeliveryAddressComment,
@@ -208,4 +209,27 @@ it('persists the same operation through a lost response and applies it only on a
   expect(operation.errorMessage).toBe('');
   expect(await readPendingDeliveryAddress('42', 'customer')).toBeNull();
   await act(async () => { screen.unmount(); });
+});
+
+it('comments retain the exact hours and address and cannot move the map point', async () => {
+  const item = {...oldAddress, addressId:'stable', version:7, canManage:true, deliveryComment:'с 9:00 до 17:00\nСтарый'};
+  const change = commentChange(item, 'Новый');
+  expect(change).toEqual({action:'update',addressId:'stable',expectedVersion:7,commentOnly:true,
+    address:{fullAddress:oldAddress.fullAddress, comment:'с 9:00 до 17:00\nНовый'}});
+  expect(commentChange({...item,canManage:false}, 'Новый')).toBeNull();
+  expect(commentChange({...item,version:null}, 'Новый')).toBeNull();
+  expect(commentChange({...item,deliveryComment:'09:00-17:00'}, 'Вход')?.address.comment).toBe('09:00-17:00\nВход');
+  api.mockResolvedValueOnce({ok:false,status:403});
+  await requestDeliveryAddressReceipt({...command,...change}, '42','POST');
+  expect(api.mock.calls[0][1]?.body).toEqual({...command,addressId:'stable',expectedVersion:7,
+    address:{fullAddress:oldAddress.fullAddress, comment:'с 9:00 до 17:00\nНовый'}});
+});
+
+it('keeps unsent edits separate from a comment draft',async()=>{
+  const existing=initialDeliveryAddressForm(oldAddress);
+  const note=initialDeliveryAddressForm({...oldAddress,comment:'Другой вход'});
+  await saveDeliveryAddressForm('42','customer','legacy',existing);
+  await saveDeliveryAddressForm('42','customer',commentDraftId('legacy'),note);
+  expect((await readDeliveryAddressForm('42','customer','legacy'))?.address.comment).toBe('У входа');
+  expect((await readDeliveryAddressForm('42','customer',commentDraftId('legacy')))?.address.comment).toBe('Другой вход');
 });

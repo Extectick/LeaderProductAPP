@@ -1,3 +1,6 @@
+import { DeliveryAddressCommentSheet } from './screen/mobile/DeliveryAddressCommentSheet';
+import { useDeliveryAddressOperation } from './hooks/useDeliveryAddressOperation';
+import { deliveryAddressIdentity, sameDeliveryAddress } from './lib/deliveryAddressEditor';
 import type { ClientOrdersReadOptions } from '@/utils/clientOrdersService';
 import { WebProductPickerMetrics } from './screen/desktop/WebProductPickerMetrics';
 import { loadWebProductPickerPage, productPickerPageProgress } from './screen/desktop/webProductPickerSearch';
@@ -678,6 +681,7 @@ const compactInputSx = {
 } as const;
 
 function PickerListItem(props: {
+  onContextMenu?: React.MouseEventHandler;
   item: any;
   kind: PickerKind | null;
   onSelect: (item: any) => void;
@@ -711,6 +715,7 @@ function PickerListItem(props: {
       component="button"
       type="button"
       disabled={disabled}
+      onContextMenu={props.onContextMenu}
       onClick={() => {
         if (!disabled) props.onSelect(props.item);
       }}
@@ -861,6 +866,10 @@ function ProductPickerListItem(props: {
 type QuickLookupLoadResult<T> = { items: T[]; meta?: { total?: number; pending?: boolean; refreshPaused?: boolean; accessDenied?: boolean } };
 
 type QuickLookupFieldProps<T extends { guid?: string | null }> = {
+  onRowMenu?: (event: React.MouseEvent, item: T) => void;
+  filterRow?: (item: T) => boolean;
+  rowCaption?: (item: T) => string;
+  listHeader?: React.ReactNode;
   kind: PickerKind;
   label: string;
   value: T | null;
@@ -954,10 +963,10 @@ function QuickLookupField<T extends { guid?: string | null }>(props: QuickLookup
   }, [disabled, loadPage, open, query, useDefaultListing]);
 
   const visibleItems = React.useMemo(() => {
-    if (!value?.guid || !useDefaultListing) return items;
-    const rest = items.filter((item) => item.guid !== value.guid);
-    return [value, ...rest];
-  }, [items, useDefaultListing, value]);
+    const current = props.filterRow ? items.find(row => row.guid === value?.guid) || value : value;
+    const ordered = current?.guid && useDefaultListing ? [current, ...items.filter(row => row.guid !== current.guid)] : items;
+    return props.filterRow ? ordered.filter(props.filterRow) : ordered;
+  }, [items, props.filterRow, useDefaultListing, value]);
 
   const close = React.useCallback(() => {
     requestIdRef.current += 1;
@@ -1107,13 +1116,14 @@ function QuickLookupField<T extends { guid?: string | null }>(props: QuickLookup
           sx={{ zIndex: 1500, width: Math.max(anchorRef.current?.clientWidth || 260, popperMinWidth || 0) }}
         >
           <Paper variant="outlined" sx={{ mt: 0.35, maxHeight: 280, overflowY: 'auto', borderRadius: '6px', boxShadow: '0 12px 32px rgba(15, 23, 42, 0.16)' }} onScroll={handleScroll}>
+            {props.listHeader}
             {!loading && !visibleItems.length ? (
               priceStatus === 'retry'
                 ? <Button size="small" onMouseDown={event => event.preventDefault()} onClick={() => void loadPage(useDefaultListing ? '' : query)}>Не удалось проверить виды цен. Повторить</Button>
                 : <Typography sx={{ px: 1, py: 0.8, fontSize: 12, color: 'var(--co-muted)' }}>{priceStatus === 'pending' ? 'Проверяем виды цен в 1С…' : 'Ничего не найдено'}</Typography>
             ) : null}
             {visibleItems.map((item, index) => {
-              const title = getPickerItemTitle(item);
+              const title = (props.rowCaption?.(item) || '') + getPickerItemTitle(item);
               const meta = getPickerItemMeta(kind, item);
               const taxMeta = getPickerItemTaxMeta(kind, item);
               const active = index === activeIndex;
@@ -1123,6 +1133,7 @@ function QuickLookupField<T extends { guid?: string | null }>(props: QuickLookup
                   key={`${kind}-${item.guid || index}`}
                   component="button"
                   type="button"
+                  onContextMenu={props.onRowMenu ? event => { props.onRowMenu?.(event, item); close(); } : undefined}
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => void selectItem(item)}
                   sx={{
@@ -1352,11 +1363,44 @@ export default function ClientOrdersWebScreen() {
   const editingLocked = workspace.readOnly || workspace.mutationLocked || workspace.loadingDefaults || workspace.loadingDetail;
   const canLoadMorePickerItems = !!pickerKind && pickerHasMore && !pickerLoading;
   const selectedProductCount = selectedProducts.size;
+  const { flags: addressFlags, isHidden, setHidden } = workspace.addressPreferences;
+  const addressCustomer = workspace.draft.counterpartyGuid;
+  const addressScope = JSON.stringify([workspace.offlineUserId, addressCustomer]);
+  const [showHidden, setShowHidden] = React.useState(false);
+  const [addressMenu, setAddressMenu] = React.useState<{scope:string; top:number; left:number; item:ClientOrderDeliveryAddressOption} | null>(null);
+  const [comment, setComment] = React.useState<{scope:string; item:ClientOrderDeliveryAddressOption} | null>(null);
+  const menuItem = addressMenu?.scope === addressScope ? addressMenu.item : null;
+  const commentItem = comment?.scope === addressScope ? comment.item : null;
+  React.useEffect(() => { setShowHidden(false); setAddressMenu(null); setComment(null); }, [addressScope]);
+  const addressOperation = useDeliveryAddressOperation({
+    userId: workspace.offlineUserId, counterpartyGuid: addressCustomer, online: workspace.online,
+    visible: !!menuItem || !!commentItem || pickerKind === 'deliveryAddress',
+    onApplied: (command, receipt) => {
+      const updated = receipt.address;
+      if (command.action === 'update' && updated && command.counterpartyGuid === addressCustomer) {
+        if (sameDeliveryAddress(workspace.selections.deliveryAddress, updated)) workspace.refreshSelectedDeliveryAddress(updated);
+        if (pickerKind === 'deliveryAddress') setPickerItems(previous => previous.map(item => sameDeliveryAddress(item, updated) ? updated : item));
+      }
+      setComment(null);
+    },
+  });
+  const openAddressMenu = (event: React.MouseEvent, item: ClientOrderDeliveryAddressOption) => {
+    if (!deliveryAddressIdentity(item) || editingLocked || !addressCustomer) return;
+    if (!addressFlags.allowAddressHide && !addressFlags.allowAddressComment) return;
+    event.preventDefault();
+    setAddressMenu({scope:addressScope, top:event.clientY, left:event.clientX, item});
+  };
+  const addressVisible = React.useCallback((item: ClientOrderDeliveryAddressOption) =>
+    !addressFlags.allowAddressHide || showHidden || !isHidden(addressCustomer, item),
+    [addressFlags.allowAddressHide, addressCustomer, isHidden, showHidden]);
+  const hiddenToggle = addressFlags.allowAddressHide ? <Button size="small" aria-pressed={showHidden}
+    onMouseDown={e=>e.preventDefault()} onClick={()=>setShowHidden(v=>!v)} sx={{textTransform:'none'}}>
+    {showHidden ? 'Только видимые адреса' : 'Показать скрытые адреса'}</Button> : null;
   const pickerDisplayItems = React.useMemo(() => (
     pickerKind === 'warehouse'
       ? buildWarehousePickerRows(pickerItems as ClientOrderWarehouseOption[])
-      : pickerKind === 'product' ? pickerItems.map(item => ({ ...item, lastPurchasedDate: purchaseHistory.dates.get(String(item.guid).toLowerCase()) || null })) : pickerItems
-  ), [pickerItems, pickerKind, purchaseHistory.dates]);
+      : pickerKind === 'deliveryAddress' ? pickerItems.filter(addressVisible) : pickerKind === 'product' ? pickerItems.map(item => ({ ...item, lastPurchasedDate: purchaseHistory.dates.get(String(item.guid).toLowerCase()) || null })) : pickerItems
+  ), [addressVisible, pickerItems, pickerKind, purchaseHistory.dates]);
   const showOrdersPane = isSinglePane && responsivePane === 'orders';
   React.useEffect(()=>{if(!isSinglePane&&responsivePane==='orders')setResponsivePane('customers');},[isSinglePane,responsivePane]);
   const showEditorPane = responsivePane === 'editor';
@@ -2979,6 +3023,8 @@ export default function ClientOrdersWebScreen() {
                     <Box sx={{ gridColumn: !isSinglePane && useWideEditorGrid ? 'span 2' : 'auto', minWidth: 0 }}>
                       <QuickLookupField
                         kind="deliveryAddress"
+                          filterRow={addressVisible} onRowMenu={openAddressMenu} listHeader={hiddenToggle}
+                          rowCaption={item=>isHidden(addressCustomer, item)?'Скрыт · ':''}
                         label="Адрес доставки"
                         value={workspace.selections.deliveryAddress}
                         loadOptions={loadDeliveryAddressLookup}
@@ -3366,6 +3412,7 @@ export default function ClientOrdersWebScreen() {
           <Box sx={{ borderBottom: '1px solid var(--co-line)', backgroundColor: 'var(--co-header)', backdropFilter: 'blur(18px)' }}>
             <AppWorkspaceHeader colors={colors} title={pickerTitle} trailing={<IconButton sx={{ width: 48, height: 48, bgcolor: colors.panel }} onClick={requestClosePicker} aria-label="Закрыть подбор"><Ionicons name="close" size={22} color={colors.text} /></IconButton>} />
             <Stack spacing={1.25} sx={{ px: 2, pb: 2 }}>
+              {pickerKind === 'deliveryAddress' ? hiddenToggle : null}
               {pickerKind === 'product' ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
                 <Chip clickable label="Есть в наличии" aria-pressed={productInStockOnly} onClick={() => setProductInStockOnly(prev => !prev)} icon={<MaterialCommunityIcons name="warehouse" size={18} color={productInStockOnly ? colors.accentText : colors.muted} />} sx={{ height: 36, bgcolor: productInStockOnly ? colors.soft : colors.panel, color: productInStockOnly ? colors.accentText : colors.muted }} />
                 <Chip clickable label="Клиент уже покупал" aria-pressed={purchasedOnly} disabled={!hasOrderContext || (!purchaseHistory.ready && !purchasedOnly)} onClick={() => setPurchasedOnly(prev => !prev)} icon={<Ionicons name="time-outline" size={18} color={purchasedOnly ? colors.accentText : colors.muted} />} sx={{ height: 36, bgcolor: purchasedOnly ? colors.soft : colors.panel, color: purchasedOnly ? colors.accentText : colors.muted }} />
@@ -3443,7 +3490,7 @@ export default function ClientOrdersWebScreen() {
             {pickerNeedsOrderContext(pickerKind) && !hasOrderContext ? (
               <Typography sx={{ px: 2, py: 1.5, color: 'var(--co-muted)', borderBottom: '1px solid var(--co-line)' }}>Сначала выберите организацию и контрагента.</Typography>
             ) : null}
-            {!pickerLoading && !pickerLoadError && !(pickerKind === 'product' && purchasedOnly && !purchaseHistory.ready) && pickerItems.length === 0 && !(pickerNeedsOrderContext(pickerKind) && !hasOrderContext) ? (
+            {!pickerLoading && !pickerLoadError && !(pickerKind === 'product' && purchasedOnly && !purchaseHistory.ready) && pickerDisplayItems.length === 0 && !(pickerNeedsOrderContext(pickerKind) && !hasOrderContext) ? (
               <Typography sx={{ px: 2, py: 1.5, color: 'var(--co-muted)', borderBottom: '1px solid var(--co-line)' }}>{pickerKind === 'priceType'
                 ? (pickerReferencePending ? 'Проверяем виды цен в 1С…' : 'Доступных видов цен по запросу не найдено.')
                 : (pickerReferencePending ? 'Справочник ещё проверяется в 1С. Повторите обновление позже.' : 'Ничего не найдено.')}</Typography>
@@ -3479,7 +3526,8 @@ export default function ClientOrdersWebScreen() {
                   kind={pickerKind}
                   isFirst={index === 0}
                   disabled={alreadyInOrder}
-                  note={alreadyInOrder ? 'Уже в заказе' : undefined}
+                  note={alreadyInOrder ? 'Уже в заказе' : pickerKind === 'deliveryAddress' && isHidden(addressCustomer,item) ? 'Скрыт' : undefined}
+                  onContextMenu={pickerKind === 'deliveryAddress' ? event=>openAddressMenu(event,item) : undefined}
                   selected={selected}
                   onSelect={(nextItem) => void handlePickerSelect(nextItem)}
                   onOpenImages={openProductGallery}
@@ -3535,6 +3583,27 @@ export default function ClientOrdersWebScreen() {
           <Button onClick={() => void saveDeliverySettings()} variant="contained" disabled={workspace.savingSettings} sx={{ textTransform: 'none' }}>{workspace.savingSettings ? 'Сохраняю...' : 'Сохранить'}</Button>
         </DialogActions>
       </Dialog>
+
+      {menuItem && addressMenu ? <Menu open onClose={()=>setAddressMenu(null)} anchorReference="anchorPosition"
+        anchorPosition={{top:addressMenu.top,left:addressMenu.left}} sx={{zIndex:1600}}>
+        {addressFlags.allowAddressComment && (!workspace.online || (menuItem.canManage && menuItem.version != null)) ?
+          <MenuItem disabled={!addressOperation.loaded || addressOperation.working || !!addressOperation.pending}
+            onClick={()=>{addressOperation.clearMessage();setComment({scope:addressScope,item:menuItem});setAddressMenu(null);}}>
+            {menuItem.deliveryComment || menuItem.comment ? 'Изменить комментарий' : 'Добавить комментарий'}
+          </MenuItem> : null}
+        {addressOperation.pending ? <MenuItem disabled={addressOperation.working || !workspace.online}
+          onClick={addressOperation.canRetry ? addressOperation.retry : addressOperation.check}>Проверить отправку</MenuItem> : null}
+        {addressFlags.allowAddressHide ? <MenuItem onClick={()=>{
+          setAddressMenu(null);
+          void setHidden(addressCustomer,menuItem,!isHidden(addressCustomer,menuItem)).catch(()=>window.alert('Не удалось изменить видимость адреса'));
+        }}>{isHidden(addressCustomer,menuItem)?'Показать адрес':'Скрыть адрес'}</MenuItem> : null}
+      </Menu> : null}
+      {commentItem && addressFlags.allowAddressComment ? <Dialog open fullWidth maxWidth="xs" onClose={()=>{if(!addressOperation.working)setComment(null);}}>
+        <DialogTitle>Комментарий к адресу</DialogTitle>
+        <DeliveryAddressCommentSheet inline address={commentItem} online={workspace.online} operation={addressOperation}
+          userId={workspace.offlineUserId} customer={addressCustomer} onClose={()=>setComment(null)} />
+        <DialogActions><Button disabled={addressOperation.working} onClick={()=>setComment(null)}>Закрыть</Button></DialogActions>
+      </Dialog> : null}
 
       <Menu
         open={!!orderContextMenu}

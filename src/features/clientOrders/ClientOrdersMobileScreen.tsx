@@ -25,6 +25,7 @@ import { useOrderShareActions } from './hooks/useOrderShareActions';
 import { useOrderDocumentNavigation } from './hooks/useOrderDocumentNavigation';
 import { useOrderAction } from './hooks/useOrderAction';
 import { useDeliveryAddressOperation } from './hooks/useDeliveryAddressOperation';
+import { DeliveryAddressCommentSheet } from './screen/mobile/DeliveryAddressCommentSheet';
 import { DeliveryAddressEditor } from './screen/mobile/DeliveryAddressEditor';
 import { syncOfflineDeliveryAddresses } from './offline/offlineOrdersSync';
 import {
@@ -505,7 +506,10 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   const addressScope = JSON.stringify([workspace.offlineUserId, workspace.draft.counterpartyGuid]);
   const activeAddressScope = React.useRef(addressScope);
   const [addressList, setAddressList] = React.useState<{ scope: string; canAdd: boolean } | null>(null);
-  const [addressEditor, setAddressEditor] = React.useState<{ scope: string; address: ClientOrderDeliveryAddressOption | null } | null>(null);
+  const { flags: addressFlags, isHidden, setHidden } = workspace.addressPreferences;
+  const [showHidden, setShowHidden] = React.useState(false);
+  const addressCustomer = workspace.draft.counterpartyGuid;
+  const [addressEditor, setAddressEditor] = React.useState<{ scope: string; commentOnly?: boolean; address: ClientOrderDeliveryAddressOption | null } | null>(null);
   const [addressSelectionNotice, setAddressSelectionNotice] = React.useState<{ scope: string; message: string } | null>(null);
   const currentAddressDraft = React.useRef(workspace);
   React.useLayoutEffect(() => {
@@ -862,7 +866,11 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   const previewItems = screenFocused && !routeLeaving && pickerKind === 'product' && preview?.context === productPickerContextSignature
     && preview.search === pickerSearch && pickerLoading && !pickerAppendLoading ? preview.items : null;
   const visiblePickerItems = React.useMemo(() => {
-    if (pickerKind === 'deliveryAddress' && addressList?.scope !== addressScope) return [];
+    if (pickerKind === 'deliveryAddress') {
+      if (addressList?.scope !== addressScope) return [];
+      const rows = showHidden || !addressFlags.allowAddressHide ? pickerItems : pickerItems.filter(item => !isHidden(addressCustomer, item));
+      return orderReferenceRows(rows, sidePicker ? null : selectedPickerGuid);
+    }
     if (pickerKind === 'product') {
       if (!productPickerSnapshotRef.current.matches(productPickerContextSignature)) return [];
       return pickerItems;
@@ -871,7 +879,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       return buildWarehousePickerRows(pickerItems as ClientOrderWarehouseOption[]);
     }
     return orderReferenceRows(pickerItems, sidePicker ? null : selectedPickerGuid);
-  }, [addressList?.scope, addressScope, pickerItems, pickerKind, selectedPickerGuid, sidePicker, productPickerContextSignature]);
+  }, [addressCustomer, addressFlags.allowAddressHide, isHidden, showHidden, addressList?.scope, addressScope, pickerItems, pickerKind, selectedPickerGuid, sidePicker, productPickerContextSignature]);
   React.useEffect(() => {
     if (!storedSelection.size) return;
     const draft = workspace.draft;
@@ -1646,12 +1654,12 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     });
   }, [addressScope, loadPickerPage, pickerSearch, workspace.draft.counterpartyGuid, workspace.offlineUserId]);
   const canDraftAddress = workspace.offlineUserId !== 'anonymous' && !!workspace.draft.counterpartyGuid;
-  const canAddAddress = canDraftAddress && addressList?.scope === addressScope && addressList.canAdd;
+  const canAddAddress = addressFlags.allowAddressCreate && canDraftAddress && (!workspace.online || (addressList?.scope === addressScope && addressList.canAdd));
   const addressActionBusy = !addressOperation.loaded || addressOperation.working || !!addressOperation.pending;
-  const openAddressEditor = React.useCallback((address: ClientOrderDeliveryAddressOption | null) => {
+  const openAddressEditor = React.useCallback((address: ClientOrderDeliveryAddressOption | null, commentOnly = false) => {
     Keyboard.dismiss();
     addressOperation.clearMessage();
-    setAddressEditor({ scope: addressScope, address });
+    setAddressEditor({ scope: addressScope, address, commentOnly });
   }, [addressOperation, addressScope]);
   const deleteAddress = React.useCallback((address: ClientOrderDeliveryAddressOption) => {
     const addressId = deliveryAddressIdentity(address);
@@ -1743,6 +1751,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     pickerLoadSignatureRef.current = '';
     pickerSkipNextResetLoadRef.current = false;
     setPickerKind(null);
+    setShowHidden(false);
     setLinePriceTarget(null);
     setAddressEditor(null);
     setPickerLoading(false);
@@ -2790,7 +2799,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     const isSelected = !pickupSelected && ((!!selectedPickerGuid && selectedPickerGuid === item.guid)
       || (isAddress && sameDeliveryAddress(workspace.selections.deliveryAddress, item)));
     const addressId = isAddress ? deliveryAddressIdentity(item) : null;
-    const showAddressActions = !!addressId && !addressActionBusy
+    const canManage = !!addressId && !addressActionBusy
       && (workspace.online ? item.canManage === true : canDraftAddress);
     const row = {
       title: getPickerItemTitle(item),
@@ -2800,23 +2809,32 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       warning: item.shipmentProhibited ? 'Долг' : undefined,
     };
     if (isAddress) {
+      const hidden = isHidden(addressCustomer, item);
       const addressActions: ContextMenuItem[] = [
-        { key: 'edit-address', label: 'Редактировать', icon: 'pencil-outline', onSelect: () => openAddressEditor(item) },
+        { key: 'comment-address', label: item.deliveryComment || item.comment ? 'Изменить комментарий' : 'Добавить комментарий',
+          icon: 'chatbubble-outline', visible: addressFlags.allowAddressComment && canManage && (!workspace.online || item.version != null),
+          onSelect: () => openAddressEditor(item, true) },
+        { key: 'hide-address', label: hidden ? 'Показать адрес' : 'Скрыть адрес', icon: hidden ? 'eye-outline' : 'eye-off-outline',
+          visible: addressFlags.allowAddressHide && !!addressId && canDraftAddress,
+          onSelect: () => { void setHidden(addressCustomer, item, !hidden).catch(() => Alert.alert('Не удалось изменить видимость адреса')); } },
+        { key: 'edit-address', visible: canManage && addressFlags.allowAddressEdit, label: 'Редактировать', icon: 'pencil-outline', onSelect: () => openAddressEditor(item) },
         {
           key: 'delete-address',
           label: 'Удалить',
           icon: 'trash-outline',
           destructive: true,
-          visible: workspace.online,
+          visible: workspace.online && canManage && addressFlags.allowAddressDelete,
           onSelect: () => deleteAddress(item),
         },
       ];
+      const showAddressActions = addressActions.some(action => action.visible);
       return (
         <ContextMenuTrigger key={addressId ?? row.title} items={addressActions} disabled={!showAddressActions}>
           {(triggerProps) => (
             <AppPickerListRow
               {...triggerProps}
               {...row}
+              caption={hidden ? 'Скрыт' : undefined}
               selectedBackgroundColor={withColorOpacity(listColors.green, 0.15)}
               trailingIcon={sidePicker ? undefined : null}
               accessibilityHint={showAddressActions ? 'Удерживайте, чтобы открыть действия с адресом' : undefined}
@@ -2826,7 +2844,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       );
     }
     return <AppPickerListRow {...row} />;
-  }, [addressActionBusy, canDraftAddress, deleteAddress, listColors, openAddressEditor, pickerKind, pickupSelected, selectPickerItem, selectedPickerGuid, sidePicker, workspace.online, workspace.selections.deliveryAddress]);
+  }, [addressCustomer, addressFlags, isHidden, setHidden, addressActionBusy, canDraftAddress, deleteAddress, listColors, openAddressEditor, pickerKind, pickupSelected, selectPickerItem, selectedPickerGuid, sidePicker, workspace.online, workspace.selections.deliveryAddress]);
   const referencePickerHeader = React.useMemo(() => (
     pickerMissingOrderContext
       ? <InfoText styles={styles} text="Сначала выберите организацию и контрагента." />
@@ -3551,6 +3569,10 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
                 searchInputRef={pickerSearchInputRef}
                 autoFocus={!wideOrders && pickerShouldAutofocusSearch(pickerKind) && !pickerMissingOrderContext}
                 searchLoading={pickerSearchLoading}
+                filters={pickerKind === 'deliveryAddress' && addressFlags.allowAddressHide && canDraftAddress ? [{
+                  key: 'hidden', label: 'Скрытые', icon: 'eye-off-outline', selectedIcon: 'eye-outline', accessibilityLabel: 'Показать скрытые адреса',
+                  selected: showHidden, onPress: () => setShowHidden(value => !value),
+                }] : undefined}
                 data={visiblePickerItems}
                 extraData={`${pickerKind}:${pickupSelected}:${selectedPickerGuid || ''}:${addressActionBusy}:${workspace.online}`}
                 keyExtractor={(item, index) => String(item?.__warehouseGroupKey || item?.guid || item?.id || item?.name || item?.fullAddress || `${pickerKind}-${index}`)}
@@ -3562,7 +3584,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
                 ListFooterComponent={referencePickerFooter}
                 footer={pickerKind === 'deliveryAddress' && !pickerMissingOrderContext && (
                   addressSelectionNotice?.scope === addressScope || addressOperation.message || addressOperation.pending
-                  || (workspace.online ? canAddAddress : canDraftAddress)
+                  || canAddAddress
                 ) ? (
                   <View style={styles.pickerAddressFooter}>
                     {addressSelectionNotice?.scope === addressScope ? (
@@ -3580,7 +3602,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
                         {addressOperation.canRetry ? 'Повторить отправку' : 'Проверить подтверждение 1С'}
                       </PaperButton>
                     ) : null}
-                    {(workspace.online ? canAddAddress : canDraftAddress) && (
+                    {canAddAddress && (
                       <AppListPanelActionButton text="Добавить адрес" disabled={addressActionBusy} onPress={() => openAddressEditor(null)} />
                     )}
                   </View>
@@ -3598,7 +3620,13 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
         </View>
       ) : null}
 
-      {pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope ? (
+      {pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope && addressEditor.commentOnly && addressEditor.address && addressFlags.allowAddressComment ? (
+        <DeliveryAddressCommentSheet key={addressScope + deliveryAddressIdentity(addressEditor.address)} styles={styles}
+          address={addressEditor.address} userId={workspace.offlineUserId} customer={addressCustomer} online={workspace.online}
+          operation={addressOperation} onClose={() => setAddressEditor(null)} />
+      ) : null}
+      {pickerKind === 'deliveryAddress' && addressEditor?.scope === addressScope && !addressEditor.commentOnly &&
+       (addressEditor.address ? addressFlags.allowAddressEdit : addressFlags.allowAddressCreate) ? (
         <DeliveryAddressEditor
           sidePanel={guidedOrder}
           key={`${addressScope}:${deliveryAddressIdentity(addressEditor.address) || 'new'}`}

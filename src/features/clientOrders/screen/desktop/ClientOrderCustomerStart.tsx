@@ -160,7 +160,9 @@ export function ClientOrderCustomerStart({workspace, onOpenOrder, onOrderContext
   };
 
   const orders: any[] = workspace.allOrders || workspace.orders || [];
+  const visiblePoints = points.filter(item=>!customer || !workspace.addressPreferences?.isHidden(customer.guid,item));
   const localAddressMatches = query.trim() ? orders.filter(order => order.counterparty?.guid
+    && !workspace.addressPreferences?.isHidden(order.counterparty.guid,order.deliveryAddress)
     && addressText(order.deliveryAddress).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) : [];
   const shownCustomers = [...new Map([...customers, ...localAddressMatches.map(order => order.counterparty)].map(x => [x.guid, x])).values()];
   const matchingDrafts = point?.guid && customer ? orders.filter(order => !order.readOnly && order.status === 'DRAFT'
@@ -208,11 +210,11 @@ export function ClientOrderCustomerStart({workspace, onOpenOrder, onOrderContext
         <Typography sx={{fontWeight: 600, py: 1}}>{customer.name}</Typography>
         <TextField fullWidth size="small" placeholder="Точка доставки или адрес" value={pointQuery} disabled={locked}
           onChange={event => setPointQuery(event.target.value)} slotProps={{htmlInput: {'aria-label': 'Найти точку доставки'}}} />
-        {points.map(item => <Box component="button" key={item.guid!} disabled={locked} aria-pressed={point?.guid === item.guid}
+        {visiblePoints.map(item => <Box component="button" key={item.guid!} disabled={locked} aria-pressed={point?.guid === item.guid}
           onClick={() => setPoint(item)} sx={{...rowSx, bgcolor: point?.guid === item.guid ? 'var(--co-soft)' : 'transparent'}}>
           <Typography component="div" sx={{fontSize: 14}}>{addressText(item)}</Typography>
         </Box>)}
-        {loadingPoints ? <CircularProgress size={20} sx={{m: 2}} /> : !points.length ? <Typography sx={{py: 2, color: 'var(--co-muted)'}}>Точки доставки не найдены</Typography> : null}
+        {loadingPoints ? <CircularProgress size={20} sx={{m: 2}} /> : !visiblePoints.length ? <Typography sx={{py: 2, color: 'var(--co-muted)'}}>Точки доставки не найдены</Typography> : null}
         {pointMore ? <Button disabled={loadingPoints || locked} onClick={() => setPointOffset(points.length)}>Показать ещё</Button> : null}
         {orderActions}
       </Box> : null}
@@ -250,7 +252,7 @@ export function ClientOrderCustomerStart({workspace, onOpenOrder, onOrderContext
       </View>
       <View style={{flex:1,minHeight:0,display:tab==='points'?'flex':'none'}}>
       <ClientOrderDeliveryPoints active={focused&&tab==='points'} customerName={customer?.name} organizationControl={null}
-        scope={`${pointScope}:${retry}:${pointRetry}`} items={points} selectedGuid={point?.guid} query={pointQuery} loading={loadingPoints} hasMore={pointMore}
+        scope={`${pointScope}:${retry}:${pointRetry}`} items={visiblePoints} selectedGuid={point?.guid} query={pointQuery} loading={loadingPoints} hasMore={pointMore}
         disabled={locked} error={pointError} onQueryChange={setPointQuery} onSelect={setPoint} onLoadMore={()=>setPointOffset(points.length)} onRetry={()=>setPointRetry(x=>x+1)}
         footer={errorNotice||currentMatches||matchingDrafts.length||busy?<>{errorNotice}{customer?orderActions:null}</>:undefined}/>
       </View>

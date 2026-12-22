@@ -23,6 +23,7 @@ export type DeliveryAddressCommand = {
   operationId: string;
   counterpartyGuid: string;
   action: 'create' | 'update' | 'delete';
+  commentOnly?: boolean; // Local draft namespace only, never sent to 1C.
   addressId?: string;
   expectedVersion?: number;
   address?: DeliveryAddressEdit;
@@ -136,6 +137,20 @@ export function formatDeliveryAddressComment({ address, workingHours }: Delivery
   return from && to ? [`с ${from}-${to}`, comment].filter(Boolean).join('\n') : comment;
 }
 
+export function commentChange(address: ClientOrderDeliveryAddressOption, value: string) {
+  const fullAddress = deliveryAddressLabel(address);
+  const addressId = deliveryAddressIdentity(address);
+  if (!addressId || !fullAddress || address.version == null || !address.canManage) return null;
+  const stored = address.deliveryComment ?? address.comment ?? '';
+  const current = splitDeliveryAddressComment(stored);
+  // Preserve the exact hours prefix, including its original punctuation.
+  const prefix = current.workingHours.from ? stored.slice(0, stored.length - current.comment.length) : '';
+  const comment = value.trim() ? prefix + (prefix && !/\s$/.test(prefix) ? '\n' : '') + value.trim() : prefix.trimEnd();
+  return { action: 'update' as const, addressId, expectedVersion: address.version, commentOnly: true, address: { fullAddress, comment } };
+}
+
+export const commentDraftId = (id: string) => 'comment:' + id;
+
 const scope = (userId: string, counterpartyGuid: string) =>
   `lp:delivery-address:v1:${encodeURIComponent(userId)}:${encodeURIComponent(counterpartyGuid)}`;
 const formKey = (user: string, customer: string, addressId?: string | null) =>
@@ -216,9 +231,11 @@ export async function requestDeliveryAddressReceipt(
 ): Promise<ReceiptQuery> {
   const params = new URLSearchParams({ counterpartyGuid: command.counterpartyGuid, operationId: command.operationId });
   const path = method === 'POST' ? `${endpoint}/mutate` : `${endpoint}/operation?${params}`;
+  const body = { ...command };
+  delete body.commentOnly;
   const result = await apiClient<DeliveryAddressCommand, DeliveryAddressReceipt>(path, {
     method, expectedUserId: Number(userId), signal, timeoutMs: 15_000, networkRetryCount: 0,
-    ...(method === 'POST' ? { body: command } : {}),
+    ...(method === 'POST' ? { body } : {}),
   });
   if (!result.ok || !result.data) {
     if (method === 'GET' && result.status === 404) return { state: 'not-found' };

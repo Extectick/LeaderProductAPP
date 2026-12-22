@@ -1,3 +1,5 @@
+import { useDeliveryAddressPreferences } from './hooks/useDeliveryAddressPreferences';
+import { visibleCustomers } from './lib/deliveryAddressPreferences';
 import { API_BASE_URL } from '@/utils/config';
 import { draftSelectionKey, DraftProductSelection } from './lib/draftProductSelection';
 import {
@@ -1609,6 +1611,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     () => String(auth?.profile?.id ?? 'anonymous'),
     [auth?.profile?.id]
   );
+  const addressPreferences = useDeliveryAddressPreferences(offlineUserId, serverStatus.isReachable);
   const [todayDateKey, setTodayDateKey] = React.useState(() => getOmskDateKey());
   const todaySummaryStorageKey = React.useMemo(
     () => auth?.profile?.id == null
@@ -5869,13 +5872,16 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     }
   }, [applyResolvedDefaults, draft.organizationGuid, resetPairDependentDraft, patchDraft]);
 
-  const searchCounterparties = React.useCallback((params?: Parameters<typeof searchClientOrderCounterparties>[0], readOptions?: Parameters<typeof searchClientOrderCounterparties>[1]) => (
-    searchClientOrderCounterparties({
+  const searchCounterparties = React.useCallback(async (params?: Parameters<typeof searchClientOrderCounterparties>[0], readOptions?: Parameters<typeof searchClientOrderCounterparties>[1]) => {
+    const filter = (page: Awaited<ReturnType<typeof searchClientOrderCounterparties>>) =>
+      visibleCustomers(page, addressPreferences.isHidden, params?.offset, params?.limit);
+    const page = await searchClientOrderCounterparties({
       ...(params?.search?.trim() && !params.debtStatus ? {searchMode:'counterparties' as const} : {}),
       ...(params || {}),
       organizationGuid: params?.organizationGuid || draft.organizationGuid || undefined,
-    }, readOptions)
-  ), [draft.organizationGuid]);
+    }, readOptions?.onRefresh ? {...readOptions,onRefresh:fresh=>readOptions.onRefresh?.(filter(fresh))} : readOptions);
+    return filter(page);
+  }, [draft.organizationGuid,addressPreferences.isHidden]);
 
   const setAgreement = React.useCallback(async (agreement: ClientOrderAgreementOption | null) => {
     agreement = agreement ? sanitizeAgreementSuggestions(agreement) : null;
@@ -6845,6 +6851,7 @@ export function useClientOrdersWorkspace(options: UseClientOrdersWorkspaceOption
     refreshOfflineData,
     syncDeviceDrafts,
     syncingDeviceDrafts,
+    addressPreferences,
     online: serverStatus.isReachable,
     openLatestDraftIfAny: () => latestDraftOrder ? selectOrder(latestDraftOrder.guid) : Promise.resolve(),
     createDocument: createNewOrder,

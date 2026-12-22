@@ -2,6 +2,7 @@ import React from 'react';
 import { uuid } from 'expo';
 import {
   clearDeliveryAddressForm,
+  commentDraftId,
   clearPendingDeliveryAddress,
   readPendingDeliveryAddress,
   requestDeliveryAddressReceipt,
@@ -90,7 +91,7 @@ export function useDeliveryAddressOperation({ userId, counterpartyGuid, visible,
       if (result.state === 'received' && result.receipt.state === 'applied') {
         await onAppliedRef.current(command, result.receipt);
         if (command.action !== 'delete') {
-          await clearDeliveryAddressForm(userId, counterpartyGuid, command.addressId).catch(() => {});
+          await clearDeliveryAddressForm(userId, counterpartyGuid, command.commentOnly && command.addressId ? commentDraftId(command.addressId) : command.addressId).catch(() => {});
         }
       }
       await clearPendingDeliveryAddress(userId, counterpartyGuid);

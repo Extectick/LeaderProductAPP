@@ -1,3 +1,8 @@
+jest.mock('../src/features/clientOrders/hooks/useDeliveryAddressPreferences', () => {
+  const preferences = { isHidden: () => false };
+  return { useDeliveryAddressPreferences: () => preferences };
+});
+
 import * as invoiceHelpers from '../src/features/clientOrders/lib/clientOrderInvoices';
 import { DraftProductSelection, draftSelectionKey } from '../src/features/clientOrders/lib/draftProductSelection';
 import { API_BASE_URL } from '../utils/config';

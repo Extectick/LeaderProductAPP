@@ -109,7 +109,7 @@ export function createCounterpartyWindow(
         ids.push(id);
       }
     }
-    const end = offset + result.items.length;
+    const end = Math.max(offset + result.items.length, result.meta.nextOffset ?? 0);
     const more =
       result.meta.hasMore ?? (result.meta.total != null ? end < result.meta.total : result.items.length === limit);
     const next = more && end > offset ? Math.max(end, result.meta.nextOffset ?? end) : null;
@@ -198,6 +198,13 @@ export function createCounterpartyWindow(
       const refresh = result.localOffline && online !== false && params.managerOnly && result.items.length > 0;
       if (!offset) rememberFirst(result, !refresh);
       if (refresh) void refreshRestrictions(offset, result, controller);
+      // A filtered server page may contain only hidden addresses. FlashList
+      // won't emit another edge event until the number of visible rows changes.
+      const next = pages.at(-1)?.next;
+      if (!result.items.length && next != null && next > offset && pages.at(-1)?.offset === offset) {
+        busy = false;
+        return load(next);
+      }
     } catch (e) {
       if (controller.signal.aborted) return;
       if ([401, 403].includes(Number((e as { status?: number })?.status))) deny();
