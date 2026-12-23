@@ -8,11 +8,11 @@ import { kanbanStatusIcons } from './kanbanStatusIcons';
 
 type Palette = (typeof Colors)[ThemeKey];
 export const columnColors = [
-  '#38a6e3',
-  '#73a8f5',
-  '#f3bc70',
-  '#be9bed',
-  '#76c9a2',
+  '#C8EAF1',
+  '#D2DFFF',
+  '#F8E1BE',
+  '#EAD8F7',
+  '#CDEBD9',
 ];
 
 export function ColumnRibbon({ status, title, count, color, compact }: {
