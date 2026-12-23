@@ -39,8 +39,9 @@ export function AppListPanel({header,footer,renderList,scrollRef,scrollId,active
     const hide=Keyboard.addListener(Platform.OS==='ios'?'keyboardWillHide':'keyboardDidHide',()=>setKeyboardVisible(false));
     return()=>{show.remove();hide.remove();};
   },[bottomInset]);
+  const hasHeader=header!==undefined&&header!==null&&header!==false;
   const hasFooter=footer!==undefined&&footer!==null&&footer!==false;
-  const headerHeight=headerMeasurement.topInset===topInset&&headerMeasurement.key===headerKey?headerMeasurement.height:initialHeaderHeight;
+  const headerHeight=hasHeader?(headerMeasurement.topInset===topInset&&headerMeasurement.key===headerKey?headerMeasurement.height:initialHeaderHeight):0;
   const listInsets={paddingTop:headerHeight,paddingBottom:hasFooter?footerHeight+8:16};
   const listState=useAppListPanelState(loadState,active,listInsets);
   const measureHeader=(event:LayoutChangeEvent)=>{
@@ -57,10 +58,10 @@ export function AppListPanel({header,footer,renderList,scrollRef,scrollId,active
       <BlurTargetView ref={target} testID={ids.viewport??'app-list-panel-viewport'} style={{flex:1,minHeight:0}}>
         {renderList({...listInsets,...listState})}
       </BlurTargetView>
-      <AppHeaderOverlay id={ids.header??'app-list-panel-header'} backdropId={ids.backdrop??'app-list-panel-header-backdrop'} topInset={topInset} onLayout={measureHeader}
+      {hasHeader?<AppHeaderOverlay id={ids.header??'app-list-panel-header'} backdropId={ids.backdrop??'app-list-panel-header-backdrop'} topInset={topInset} onLayout={measureHeader}
         backdrop={active?<AppEdgeBlur target={target} edge="bottom" dark={colors.dark} backgroundColor={colors.background}/>:null}>
         {header}
-      </AppHeaderOverlay>
+      </AppHeaderOverlay>:null}
       {hasFooter?<View testID={ids.footer??'app-list-panel-footer'} onLayout={measureFooter}
         style={{position:'absolute',bottom:0,left:0,right:0,paddingHorizontal:16,paddingTop:8,paddingBottom:8+(keyboardVisible?0:bottomInset)}}>
         <View testID="app-list-panel-footer-backdrop" pointerEvents="none" style={[StyleSheet.absoluteFill,{top:8}]}>

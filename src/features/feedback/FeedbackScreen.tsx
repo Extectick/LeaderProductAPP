@@ -88,8 +88,8 @@ function Action({ label, onPress, selected, disabled }: {
 
 const feedbackDetailCheckedAt = new WeakMap<Detail, number>();
 
-function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, visible, entrySettled, canManage, onBack, onCreated, onRead }: {
-  userId: number; id: number | 'new'; kanbanSuggestion?: boolean; summary?: Ticket; visible: boolean; entrySettled: boolean; canManage: boolean; onBack: () => void; onCreated: (id: number) => void; onRead: (id: number) => void;
+export function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, visible, entrySettled, canManage, onBack, onCreated, onRead }: {
+  userId: number; id: number | 'new'; kanbanSuggestion?: boolean; summary?: Ticket; visible: boolean; entrySettled: boolean; canManage: boolean; onBack?: () => void; onCreated: (id: number) => void; onRead: (id: number) => void;
 }) {
   const api = useMemo(() => feedbackApi(userId), [userId]);
   const chat = kanbanSuggestion ? 'kanban-new' : String(id);
