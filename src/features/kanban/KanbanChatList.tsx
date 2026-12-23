@@ -67,7 +67,7 @@ export function KanbanChatList({
       }} />}
       renderItem={({ item }) => (
         <HelpTicketRow
-          highlightOnHover
+          hoverBackgroundColor={colors.dark ? '#398DFF0D' : '#3289FF06'}
           selected={selected === item.id}
           ticket={asHelpTicket({ ...item, createdAt: item.createdAt ?? item.updatedAt })}
           badge={statusLabels[item.status]}
