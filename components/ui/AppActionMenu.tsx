@@ -26,17 +26,24 @@ export function AppActionMenu({children,colors:c,reducedMotion=false,onClose,lab
 }
 
 export type AppActionMenuItemProps={
-  colors:{text:string;soft:string};
+  colors:{text:string;soft:string;muted?:string;danger?:string};
   label:string;
   accessibilityLabel?:string;
   icon:keyof typeof Ionicons.glyphMap;
+  trailing?:keyof typeof Ionicons.glyphMap;
+  destructive?:boolean;
   onPress:()=>void;
   disabled?:boolean;
   testID?:string;
 };
 
-export function AppActionMenuItem({colors:c,label,accessibilityLabel=label,icon,onPress,disabled=false,testID}:AppActionMenuItemProps){
+export function AppActionMenuItem({
+  colors:c,label,accessibilityLabel=label,icon,trailing,destructive=false,onPress,disabled=false,testID,
+}:AppActionMenuItemProps){
+  const foreground=destructive ? c.danger??c.text : c.text;
   return <Pressable {...appWebControlProps('row')} testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={({pressed})=>({minHeight:48,paddingHorizontal:12,borderRadius:10,flexDirection:'row',alignItems:'center',gap:12,opacity:disabled ? .38 : 1,backgroundColor:pressed?c.soft:'transparent'})}>
-    <Ionicons {...appWebControlContentProps()} name={icon} size={22} color={c.text}/><Text {...appWebControlContentProps()} style={{flexShrink:1,color:c.text,fontSize:16,lineHeight:22}}>{label}</Text>
+    <Ionicons {...appWebControlContentProps()} name={icon} size={22} color={foreground}/>
+    <Text {...appWebControlContentProps()} style={{flexShrink:1,flexGrow:trailing?1:0,color:foreground,fontSize:16,lineHeight:22}}>{label}</Text>
+    {trailing ? <Ionicons {...appWebControlContentProps()} name={trailing} size={14} color={c.muted??c.text} accessible={false}/> : null}
   </Pressable>;
 }

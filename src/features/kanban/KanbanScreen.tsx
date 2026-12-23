@@ -1,6 +1,7 @@
 import { resolveProfileAvatar, UserAvatar } from '@/components/Profile/UserAvatar';
 import { useEntityCards } from '@/src/features/entityCards/EntityCardContext';
 import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
+import { HelpDropdownAction } from '../help/components/HelpDropdown';
 import { HelpSheetAction, HelpSheetHandle } from '../help/components/HelpPrimitives';
 import { clearDeletedFeedbackMarker } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,8 +11,9 @@ import { AuthContext } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { httpRequest } from '@/src/shared/api/httpClient';
 import { Ionicons } from '@expo/vector-icons';
+import { useIsFocused } from 'expo-router/react-navigation';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ComponentProps } from 'react';
 import {
   BackHandler, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
@@ -21,6 +23,7 @@ import { KanbanHeader, KanbanHeaderAction, KanbanViewSwitch } from './KanbanHead
 import { ColumnRibbon, KanbanCard, columnColors } from './KanbanBoardPresentation';
 import { KanbanDetailsLayer, KanbanMenuLayer } from './KanbanLayers';
 import { KanbanChatList } from './KanbanChatList';
+import { kanbanStatusIcons } from './kanbanStatusIcons';
 import { KanbanTrashIcon } from './KanbanTrashIcon';
 import { connectKanban } from './kanbanSocket';
 
@@ -61,6 +64,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const { width, height } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
   const router = useRouter();
+  const focused = useIsFocused();
   const entities = useEntityCards();
   const lastService = useOptionalLastServiceRoute();
   const [viewMode, setViewMode] = useState<'board' | 'list' | 'trash'>('board');
@@ -80,7 +84,6 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     viewportWidth: boardWidth, columnWidth, minColumnWidth, maxColumnWidth,
     onColumnWidthChange: setZoomColumnWidth,
   });
-  const menuWidth = Math.min(288, width - 24);
   const [board, renderBoard] = useState<Board | null>(null);
   const boardRef = useRef<Board | null>(null);
   const setBoard = useCallback((next: Board | null | ((current: Board | null) => Board | null)) => {
@@ -366,14 +369,35 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     if (!busy) setDetails(null);
   }, [busy]);
 
+  function handleBack() {
+    if (entities.isOpen) entities.back();
+    else if (deletion) setDeletion(null);
+    else if (rename) {
+      if (!busy) setRename(null);
+    } else if (assignmentTicket) setAssignmentId(null);
+    else if (menu) setMenu(null);
+    else if (detailsOpen) closeDetails();
+    else {
+      const openHome = () => {
+        lastService?.clearLastServiceRoute();
+        router.replace('/services');
+      };
+      // In-flight writes own their queue and continue after the screen loses focus.
+      if (moving.current || pending.current) openHome();
+      else void continueBoard(openHome);
+    }
+  }
+
+  const backHandler = useRef(handleBack);
+  backHandler.current = handleBack;
   useFocusEffect(useCallback(() => {
-    if (Platform.OS === 'web' || !detailsOpen || entities.isOpen) return;
+    if (Platform.OS !== 'android') return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      closeDetails();
+      backHandler.current();
       return true;
     });
     return () => subscription.remove();
-  }, [closeDetails, detailsOpen, entities.isOpen]));
+  }, []));
   const dragged = projected.find(ticket => ticket.id === dragId);
   const viewerId = board?.userId ?? userId;
   const choices = selected ? allowedStatuses(selected, viewerId) : [];
@@ -740,45 +764,61 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const undoable = actions.filter(action => action.action === 'delete' && action.requestId !== queuedUndo).filter(action => action.mode === "untilNextAction" || (action.remainingMs ?? 0) > 0);
   const canDropDelete = Boolean(dragged?.canDelete);
 
-  const MenuAction = mobileMenu ? HelpSheetAction : Action;
-  const menuActions = selected && menu ? <>
-      {menu.page === 'move' ? <>
-        <MenuAction label="Назад" icon="chevron-back" colors={colors} onPress={() => setMenu({ ...menu, page: undefined })} />
-        {columns.filter(column => choices.includes(column.key)).map(column =>
-          <MenuAction key={column.key} label={column.title} colors={colors} onPress={() => void enqueueMove(selected.id, { status: column.key, beforeId: null })} />)}
-      </> : <>
-        <MenuAction label="Подробнее" icon="information-circle-outline" colors={colors}
-          onPress={() => {
-            setMenu(null);
-            setError('');
-            setDetails({ id: selected.id, updatedAt: selected.updatedAt, comment: selected.adminComment ?? '' });
-          }} />
-        {choices.length > 0 ? <MenuAction label="Переместить" icon="swap-horizontal" trailing="chevron-forward" colors={colors}
-          onPress={() => setMenu({ ...menu, page: 'move' })} /> : null}
-        {canAssign(selected) ? <MenuAction label="Назначить исполнителя" icon="person-add-outline" trailing="chevron-forward" colors={colors}
-          onPress={() => void openAssignees(selected)} /> : null}
-        {selected.canRename ? <MenuAction label="Переименовать таску" icon="pencil-outline" colors={colors}
-          onPress={() => { setMenu(null); setError(''); setRename({ ticket: selected, subject: selected.subject }); }} /> : null}
-        {selected.canDelete ? <MenuAction label="Удалить" icon="trash-outline" colors={colors} destructive
-          onPress={() => { setMenu(null); setDeletion(selected); }} /> : null}
-      </>}
-  </> : null;
+  type MenuAction = ComponentProps<typeof HelpSheetAction> & { icon: keyof typeof Ionicons.glyphMap };
+  const menuActions: MenuAction[] = [];
+  if (selected && menu?.page === 'move') {
+    menuActions.push({ label: 'Назад', icon: 'chevron-back', onPress: () => setMenu({ ...menu, page: undefined }) });
+    columns.filter(column => choices.includes(column.key)).forEach(column => {
+      menuActions.push({
+        label: column.title,
+        icon: kanbanStatusIcons[column.key],
+        onPress: () => void enqueueMove(selected.id, { status: column.key, beforeId: null }),
+      });
+    });
+  } else if (selected && menu) {
+    menuActions.push({
+      label: 'Подробнее', icon: 'information-circle-outline', onPress: () => {
+        setMenu(null);
+        setError('');
+        setDetails({ id: selected.id, updatedAt: selected.updatedAt, comment: selected.adminComment ?? '' });
+      },
+    });
+    if (choices.length) menuActions.push({
+      label: 'Переместить', icon: 'swap-horizontal', trailing: 'chevron-forward',
+      onPress: () => setMenu({ ...menu, page: 'move' }),
+    });
+    if (canAssign(selected)) menuActions.push({
+      label: 'Назначить исполнителя', icon: 'person-add-outline', trailing: 'chevron-forward',
+      onPress: () => openAssignees(selected),
+    });
+    if (selected.canRename) menuActions.push({
+      label: 'Переименовать таску', icon: 'pencil-outline',
+      onPress: () => { setMenu(null); setError(''); setRename({ ticket: selected, subject: selected.subject }); },
+    });
+    if (selected.canDelete) menuActions.push({
+      label: 'Удалить', icon: 'trash-outline', destructive: true,
+      onPress: () => { setMenu(null); setDeletion(selected); },
+    });
+  }
 
-  return (
-    <View style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
-      <KanbanHeader
+  const feedback = error || loadError ? (
+    <Text accessibilityLiveRegion="polite" style={[styles.feedback, { color: colors.error }]}>{error || loadError}</Text>
+  ) : null;
+  const header = (
+    <KanbanHeader
         title={viewMode === 'board' ? 'Канбан' : viewMode === 'list' ? 'Входящие' : 'Корзина'}
-        onBack={() => void continueBoard(() => {
-          lastService?.clearLastServiceRoute();
-          if (router.canGoBack()) router.back();
-          else router.replace('/services');
-        })}
+        onBack={handleBack}
         actions={<>
           <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={openNewTask} />
           <KanbanViewSwitch colors={colors} listSelected={viewMode === 'list'}
             onChange={list => selectView(list ? 'list' : 'board')} />
         </>}
       />
+  );
+
+  return (
+    <View style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
+      {header}
       {!board ? (
         <View style={styles.center}>
           {loadError ? <Text accessibilityRole="alert" style={{ color: colors.text }}>{loadError}</Text>
@@ -786,9 +826,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         </View>
       ) : (
         <>
-          {error || loadError ? (
-            <Text accessibilityLiveRegion="polite" style={[styles.feedback, { color: colors.error }]}>{error || loadError}</Text>
-          ) : null}
+          {feedback}
           {viewMode === 'trash' ? <ScrollView contentContainerStyle={styles.chatList}>
             {trashLoading ? <ActivityIndicator color={colors.tint} /> : null}
             {!trashLoading && visibleTrash.length === 0 ? <Text style={{ color: colors.secondaryText }}>Корзина пуста</Text> : null}
@@ -799,7 +837,8 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                 onPress={() => void mutate(ticket, 'restore')} /> : null}
             </View>)}
           </ScrollView> : viewMode === 'list' ? <KanbanChatList
-            tickets={ticketsOnBoard} onOpen={openTicket} canOpenMenu={canOpenMenu}
+            tickets={ticketsOnBoard} focused={focused}
+            onOpen={openTicket} canOpenMenu={canOpenMenu}
             onMenu={(ticket, anchor) => { if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor }); }}
           /> : <BoardPinch><ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
@@ -857,23 +896,13 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
           </View>
         </View>
       ) : null}
-      {selected && menu ? <KanbanMenuLayer mobile={mobileMenu} anchored={Boolean(menu.anchor)} onClose={() => setMenu(null)}>
+      {selected && menu ? <KanbanMenuLayer mobile={mobileMenu} anchor={menu.anchor} actionCount={menuActions.length} onClose={() => setMenu(null)}>
         {mobileMenu ? (
           <ScrollView style={{ flexGrow: 0, maxHeight: Math.max(60, height - top - Math.max(24, bottom + 16) - 104) }}
-            contentContainerStyle={styles.menuActions}>{menuActions}</ScrollView>
-        ) : (
-          <View accessibilityViewIsModal style={[
-            styles.dialog, styles.contextMenu, { backgroundColor: colors.cardBackground, borderColor: colors.inputBorder, width: menuWidth },
-            menu.anchor && {
-              position: 'absolute',
-              left: Math.max(8, Math.min(menu.anchor.x, width - menuWidth - 8)),
-              top: Math.max(8, Math.min(menu.anchor.y, height - 250)),
-            },
-          ]}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]} numberOfLines={1}>{selected.subject}</Text>
-            {menuActions}
-          </View>
-        )}
+            contentContainerStyle={styles.menuActions}>
+            {menuActions.map(action => <HelpSheetAction key={action.label} {...action} />)}
+          </ScrollView>
+        ) : menuActions.map(action => <HelpDropdownAction key={action.label} {...action} />)}
       </KanbanMenuLayer> : null}
       {details && detailTicket ? <KanbanDetailsLayer mobile={mobileMenu} onClose={closeDetails} covered={entities.isOpen}>
           <View accessibilityViewIsModal testID={mobileMenu ? 'kanban-details-sheet' : undefined}
@@ -1016,6 +1045,5 @@ const styles = StyleSheet.create({
   dialog: { width: '100%', maxWidth: 420, gap: 4, padding: 10, borderRadius: 12, borderWidth: 1 },
   input: { borderWidth: 1, borderRadius: 8, padding: 10 },
   messageInput: { minHeight: 90, textAlignVertical: 'top' },
-  contextMenu: { padding: 6, elevation: 8, boxShadow: '0 8px 30px #0003' },
   heading: { fontSize: 15, fontWeight: '700', flexShrink: 1 },
 });

@@ -1,43 +1,70 @@
 import { Ionicons } from '@expo/vector-icons';
-import { FlatList } from 'react-native';
+import { useMemo, useRef } from 'react';
+import { FlatList, Platform } from 'react-native';
 
-import { FeedbackListRow } from '../feedback/FeedbackListRow';
+import { AppListPanel } from '@/components/ui/AppListPanel';
+import { asHelpTicket, statusLabels } from '../feedback/feedbackApi';
 import { HelpEmptyConversation } from '../help/components/HelpEmptyConversation';
+import { HelpTicketRow } from '../help/components/HelpTicketRow';
+import { useHelpTheme } from '../help/helpTheme';
 import type { MenuAnchor } from './KanbanDrag';
 import type { Ticket } from './board';
 import { kanbanStatusIcons } from './kanbanStatusIcons';
 
+const scrollId = 'kanban-chat-scroll';
+
 type Props = {
   tickets: Ticket[];
+  focused: boolean;
   onOpen: (ticket: Ticket) => void;
   onMenu: (ticket: Ticket, anchor: MenuAnchor) => void;
   canOpenMenu: (ticket: Ticket) => boolean;
 };
 
-export function KanbanChatList({ tickets, onOpen, onMenu, canOpenMenu }: Props) {
+export function KanbanChatList({ tickets, focused, onOpen, onMenu, canOpenMenu }: Props) {
+  const colors = useHelpTheme();
+  const scrollRef = useRef<FlatList<Ticket>>(null);
   const dateNow = Date.now();
-  const sorted = [...tickets].sort((a, b) =>
-    (b.chatUpdatedAt ?? b.updatedAt).localeCompare(a.chatUpdatedAt ?? a.updatedAt) || b.id - a.id);
-  return (
+  const sorted = useMemo(() => [...tickets].sort((a, b) =>
+    (b.chatUpdatedAt ?? b.updatedAt).localeCompare(a.chatUpdatedAt ?? a.updatedAt) || b.id - a.id), [tickets]);
+  const renderList = ({ paddingTop, paddingBottom }: { paddingTop: number; paddingBottom: number }) => (
     <FlatList
-      style={{ flex: 1 }}
+      ref={scrollRef}
+      nativeID={scrollId}
+      testID="kanban-chat-list"
+      style={{ flex: 1, backgroundColor: colors.background }}
       data={sorted}
       keyExtractor={ticket => String(ticket.id)}
-      contentContainerStyle={!sorted.length ? { flexGrow: 1, justifyContent: 'center' } : undefined}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={Platform.OS !== 'web'}
+      contentContainerStyle={[{ paddingTop, paddingBottom }, !sorted.length && { flexGrow: 1, justifyContent: 'center' }]}
       ListEmptyComponent={<HelpEmptyConversation content={{
         icon: <Ionicons name="chatbubbles-outline" size={36} color="#fff" />,
         title: 'Пока нет чатов',
-        subtitle: 'Создайте задачу, чтобы начать переписку.'
+        subtitle: 'Создайте задачу, чтобы начать переписку.',
       }} />}
       renderItem={({ item }) => (
-        <FeedbackListRow
-          ticket={{ ...item, createdAt: item.createdAt ?? item.updatedAt }}
+        <HelpTicketRow
+          ticket={asHelpTicket({ ...item, createdAt: item.createdAt ?? item.updatedAt })}
+          badge={statusLabels[item.status]}
           badgeIcon={kanbanStatusIcons[item.status]}
+          hideMessagePreview={item.status === 'CLOSED' && item.lastMessage?.authorRole === 'SYSTEM' &&
+            item.lastMessage.text === `Статус: ${statusLabels.CLOSED}`}
+          leadingUser={item.assigneeId !== null
+            ? { id: item.assigneeId, name: item.assigneeName || 'ИТ', avatarUrl: item.assigneeAvatarUrl ?? null }
+            : { id: item.ownerId, name: item.ownerName || 'Автор', avatarUrl: item.ownerAvatarUrl ?? null }}
           dateNow={dateNow}
-          onOpen={() => onOpen(item)}
-          onMenu={canOpenMenu(item) ? (_id, anchor) => onMenu(item, anchor) : undefined}
+          diagnostics={false}
+          anchorLongPress
+          onPress={() => onOpen(item)}
+          onMenu={canOpenMenu(item) ? anchor => { if (anchor) onMenu(item, anchor); } : undefined}
         />
       )}
     />
   );
+  if (Platform.OS === 'web') {
+    return <AppListPanel header={null} initialHeaderHeight={0} active={focused} scrollRef={scrollRef} scrollId={scrollId}
+      scrollbarLabel="Прокрутка списка обращений" renderList={renderList} ids={{ root: 'kanban-chat-panel' }} />;
+  }
+  return renderList({ paddingTop: 0, paddingBottom: 0 });
 }
