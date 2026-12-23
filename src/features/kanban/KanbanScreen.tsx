@@ -3,7 +3,7 @@ import { useEntityCards } from '@/src/features/entityCards/EntityCardContext';
 import { useAppSurfaceTheme } from '@/components/ui/appSurfaceTokens';
 import { HelpDropdownAction } from '../help/components/HelpDropdown';
 import { HelpSheetAction, HelpSheetHandle } from '../help/components/HelpPrimitives';
-import { clearDeletedFeedbackMarker } from '../feedback/feedbackSession';
+import { clearDeletedFeedbackMarker, useFeedbackSession } from '../feedback/feedbackSession';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useOptionalLastServiceRoute } from '@/src/features/navigation/LastServiceRouteContext';
 import { Colors, type ThemeKey } from '@/constants/Colors';
@@ -26,13 +26,16 @@ import { KanbanChatList } from './KanbanChatList';
 import { kanbanStatusIcons } from './kanbanStatusIcons';
 import { KanbanTrashIcon } from './KanbanTrashIcon';
 import { connectKanban } from './kanbanSocket';
+import { appLayoutMode } from '@/src/shared/layout/appLayout';
+import { effectSnapshot, projectHistory, projectTicket, type Direction, type HistoryEffect, type HistoryEntry } from './kanbanHistory';
 
-import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type TicketMove, type BoardPerson, type DeletedTicket, nextTicketId, restorePosition } from './board';
+import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type BoardPerson, type DeletedTicket, nextTicketId } from './board';
 
-type HistoryEntry = { ticketId: number; historyId: string };
 type TicketChange = { ok: boolean; updatedAt: string; status: Status; assigneeId: number | null; assigneeName?: string | null; assigneeAvatarUrl?: string | null; historyId?: string; subject?: string; adminComment?: string | null; beforeId?: number | null; trashed?: boolean; ticket?: Ticket };
 type Assignee = BoardPerson;
-type Change = Move | { comment: string } | 'delete' | 'restore' | { assignee: Assignee | null } | { subject: string } | { replay: 'undo' | 'redo'; entry: HistoryEntry };
+type Edit = Move | { comment: string } | 'delete' | 'restore' | { assignee: Assignee | null } | { subject: string };
+type Change = Edit | { replay: Direction; entry: HistoryEntry };
+type Operation = { ticket: DeletedTicket; change: Change; effect?: HistoryEffect };
 const HISTORY_LIMIT = 100;
 const historyByProfile = new Map<number, { undo: HistoryEntry[]; redo: HistoryEntry[]; versions: Map<number, string>; trashed: Map<number, DeletedTicket> }>();
 
@@ -60,6 +63,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const userId = viewer.id;
   const { theme } = useTheme();
   const colors = Colors[theme as ThemeKey] ?? Colors.light;
+  const feedbackSession = useFeedbackSession();
   const surface = useAppSurfaceTheme();
   const { width, height } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
@@ -68,9 +72,19 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const entities = useEntityCards();
   const lastService = useOptionalLastServiceRoute();
   const [viewMode, setViewMode] = useState<'board' | 'list' | 'trash'>('board');
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const [listActive, setListActive] = useState<number | 'new' | null>(null);
+  const knownListTicket = useRef<number | null>(null);
+  const listSplit = viewMode === 'list' && Platform.OS === 'web' && appLayoutMode(width) === 'wide' &&
+    (workspaceWidth || width) >= 960;
   const showTrash = useRef(false);
   const trashRead = useRef<AbortController | null>(null);
-  const [trash, setTrash] = useState<Ticket[]>([]);
+  const [trash, renderTrash] = useState<Ticket[]>([]);
+  const trashRef = useRef<Ticket[]>([]);
+  const setTrash = useCallback((next: Ticket[] | ((current: Ticket[]) => Ticket[])) => {
+    trashRef.current = typeof next === 'function' ? next(trashRef.current) : next;
+    renderTrash(trashRef.current);
+  }, []);
   const [trashLoading, setTrashLoading] = useState(false);
   const [boardWidth, setBoardWidth] = useState(width);
   const [zoomColumnWidth, setZoomColumnWidth] = useState<number | null>(null);
@@ -90,17 +104,14 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     boardRef.current = typeof next === 'function' ? next(boardRef.current) : next;
     renderBoard(boardRef.current);
   }, []);
-  const queue = useRef<TicketMove[]>([]);
-  const [moves, setMoves] = useState<TicketMove[]>([]);
+  const queue = useRef<Operation[]>([]);
+  const [operations, setOperations] = useState<Operation[]>([]);
+  const writeFlight = useRef<Promise<void> | null>(null);
   const moving = useRef(false);
   const [actions, setActions] = useState<PendingAction[]>([]);
   const history = getHistory(userId);
-  const [restoring, setRestoring] = useState<DeletedTicket | null>(null);
-  const [hidden, setHidden] = useState<number | null>(null);
-  const [quick, setQuick] = useState<{ ticket: DeletedTicket; action: PendingAction['action']; entry?: HistoryEntry } | null>(null);
-  const quickInFlight = useRef(false);
+  const [quick, setQuick] = useState<HistoryEntry | null>(null);
   const [queuedUndo, setQueuedUndo] = useState<string | null>(null);
-  const undoRequested = useRef<string | null>(null);
   const [assignees, setAssignees] = useState<Assignee[] | null>(null);
   const assigneesCache = useRef<Assignee[] | null>(null);
   const assigneesRead = useRef<AbortController | null>(null);
@@ -141,9 +152,8 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     retry.current = null;
     setBoard(null);
     queue.current = [];
-    setMoves([]);
-    setRestoring(null);
-    setHidden(null);
+    setOperations([]);
+    setListActive(null);
     setQuick(null);
     trashRead.current?.abort();
     trashRead.current = null;
@@ -164,7 +174,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     setAssignmentId(null);
     setRename(null);
     setLoadError('Доступ к канбану выдаёт администратор.');
-  }, [setBoard, updateActions]);
+  }, [setBoard, setTrash, updateActions]);
 
   const loadTrash = useCallback(async () => {
     if (!active.current || !showTrash.current || pending.current) return;
@@ -194,7 +204,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         setTrashLoading(false);
       }
     }
-  }, [deny, userId]);
+  }, [deny, setTrash, userId]);
 
   const load = useCallback(async function refresh() {
     if (!active.current) return;
@@ -311,15 +321,27 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
             return false;
           }
           if (response.data.updatedAt) {
-            const ticket = board?.tickets.find(row => row.id === action.ticketId);
-            if (response.data.trashed && ticket) {
-              history.trashed.set(ticket.id, {
-                ...ticket, canRestore: ticket.canDelete, updatedAt: response.data.updatedAt,
-                beforeId: nextTicketId(boardRef.current?.tickets ?? [], ticket),
+            const change = response.data;
+            const ticket = boardRef.current?.tickets.find(row => row.id === action.ticketId);
+            const beforeId = ticket ? ticketPosition(ticket) : null;
+            const after = ticket ? {
+              ...ticket, ...change.ticket, updatedAt: change.updatedAt, status: change.status ?? ticket.status,
+              subject: change.subject ?? change.ticket?.subject ?? ticket.subject,
+              assigneeId: change.assigneeId === undefined ? ticket.assigneeId : change.assigneeId,
+              assigneeName: change.assigneeName === undefined ? ticket.assigneeName : change.assigneeName,
+              assigneeAvatarUrl: change.assigneeAvatarUrl === undefined ? ticket.assigneeAvatarUrl : change.assigneeAvatarUrl,
+              canRestore: change.trashed ? ticket.canDelete : false,
+              beforeId: change.beforeId === undefined ? beforeId : change.beforeId,
+            } : undefined;
+            if (change.trashed && after) history.trashed.set(after.id, after);
+            applyChange(action.ticketId, { ...change, ticket: after });
+            if (ticket && after) {
+              remember(ticket.id, change, {
+                ticketId: ticket.id,
+                before: { ticket: { ...ticket, beforeId }, trashed: false },
+                after: { ticket: after, trashed: Boolean(change.trashed) },
               });
             }
-            applyChange(action.ticketId, response.data);
-            remember(action.ticketId, response.data);
           } else {
             setBoard(current => current && { ...current, tickets: projectTickets(current.tickets, [action]) });
           }
@@ -362,7 +384,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
 
   const selected = board?.tickets.find((ticket) => ticket.id === menu?.id);
   const assignmentTicket = board?.tickets.find(ticket => ticket.id === assignmentId);
-  const projected = moves.reduce((tickets, move) => placeTicket(tickets, move, viewer), board?.tickets ?? []);
+  const projected = projectOperations(board?.tickets ?? [], operations, false);
   const detailTicket = board?.tickets.find(ticket => ticket.id === details?.id);
   const detailsOpen = Boolean(details && detailTicket);
   const closeDetails = useCallback(() => {
@@ -429,9 +451,10 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       : current);
   }
 
-  function remember(ticketId: number, change: TicketChange) {
-    if (change.historyId) {
-      history.undo.push({ ticketId, historyId: change.historyId });
+  function remember(ticketId: number, change: TicketChange, entry?: HistoryEntry) {
+    if (change.historyId && entry) {
+      entry.historyId = change.historyId;
+      history.undo.push(entry);
       if (history.undo.length > HISTORY_LIMIT) history.undo.shift();
     }
     history.versions.set(ticketId, change.updatedAt);
@@ -475,7 +498,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     updateActions(actionsRef.current.filter(row => row.requestId !== action.requestId));
   }
 
-  async function sendChange(ticket: DeletedTicket, change: Change) {
+  async function sendChange(ticket: DeletedTicket, change: Change, effect?: HistoryEffect) {
     const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
     const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
     const renameChange = typeof change === 'object' && 'subject' in change ? change : undefined;
@@ -499,6 +522,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       throw new Error('Обращение изменилось. Доска обновлена.');
     }
     if (!response.ok || !response.data?.ok) throw new Error(response.message || 'Не удалось изменить задачу.');
+    if (!boardRef.current) return;
     const result = response.data;
     const trashed = result.trashed ?? (change === 'delete' ? true : change === 'restore' ? false : undefined);
     const beforeId = result.beforeId === undefined
@@ -525,91 +549,150 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       history.versions.set(ticket.id, result.updatedAt);
     } else if (comment) {
       if (history.versions.has(ticket.id)) history.versions.set(ticket.id, result.updatedAt);
-    } else remember(ticket.id, result);
+    } else {
+      const entry = effect?.entry;
+      if (entry) {
+        const accepted = result.ticket ?? changedTicket;
+        entry.after = {
+          ticket: {
+            ...accepted, beforeId: beforeId === undefined ? entry.after.ticket.beforeId : beforeId,
+            assigneeName: result.assigneeName === undefined && assignment
+              ? assignment.assignee?.name ?? null : accepted.assigneeName,
+            assigneeAvatarUrl: result.assigneeAvatarUrl === undefined && assignment
+              ? assignment.assignee?.avatarUrl ?? null : accepted.assigneeAvatarUrl,
+          },
+          trashed: trashed ?? false, preservePosition: entry.after.preservePosition,
+        };
+      }
+      remember(ticket.id, result, entry);
+    }
     return result;
   }
 
-  async function mutate(ticket: Ticket, change: Change) {
-    if (pending.current || moving.current) return;
-    const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
-    const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
-    const renameChange = typeof change === 'object' && 'subject' in change ? change : undefined;
-    if (!replay && (change === 'delete' ? !ticket.canDelete : change === 'restore' ? !ticket.canRestore : assignment ? !canAssign(ticket) : renameChange ? !ticket.canRename :
-      'comment' in change && !ticket.canEditComment)) {
-      setError('У вас нет прав на это действие с обращением.');
-      return;
-    }
-    const kind = change === 'delete' ? 'delete' : null;
-    beginMutation();
-    quickInFlight.current = Boolean(kind);
-    const beforeId = nextTicketId(boardRef.current?.tickets ?? [], ticket);
-    const quickTicket = { ...ticket, beforeId };
-    setQuick(kind ? { ticket: quickTicket, action: kind } : null);
-    if (change === 'delete') setHidden(ticket.id);
-    else if (replay && ticket.canRestore) setRestoring(history.trashed.get(ticket.id) ?? ticket);
-    try {
-      if (!await commitActions()) { setQuick(null); return; }
-      const result = await sendChange(ticket, change);
-      if (!result) { setQuick(null); return; }
-      if (renameChange) setRename(null);
-      if (typeof change === 'object' && 'comment' in change) setDetails(null);
-      const entry = result.historyId ? { ticketId: ticket.id, historyId: result.historyId } : undefined;
-      if (kind && entry) {
-        if (undoRequested.current) {
-          try {
-            await sendChange({ ...ticket, updatedAt: result.updatedAt }, { replay: 'undo', entry });
-            setQuick(null);
-          } catch (failure) {
-            setQuick({ ticket: { ...quickTicket, updatedAt: result.updatedAt }, action: kind, entry });
-            throw failure;
-          }
-        } else setQuick({ ticket: { ...quickTicket, updatedAt: result.updatedAt }, action: kind, entry });
-      } else setQuick(null);
-    } catch (failure) {
-      if (!undoRequested.current) setQuick(null);
-      if (active.current) setError(failure instanceof Error ? failure.message : 'Не удалось изменить задачу.');
-    } finally {
-      undoRequested.current = null;
-      quickInFlight.current = false;
-      setQueuedUndo(null);
-      setRestoring(null);
-      setHidden(null);
-      finishMutation();
-    }
+  function ticketPosition(ticket: Ticket) {
+    return nextTicketId(boardRef.current?.tickets ?? [], ticket);
   }
 
-  async function undoQuick() {
-    if (!quick || undoRequested.current) return;
-    if (quickInFlight.current) {
-      undoRequested.current = String(quick.ticket.id);
-      setQueuedUndo('quick');
-      return;
-    }
-    if (quick.entry && !pending.current && !commitFlight.current) {
-      const latest = board?.tickets.find(ticket => ticket.id === quick.ticket.id)
-        ?? trash.find(ticket => ticket.id === quick.ticket.id) ?? history.trashed.get(quick.ticket.id);
-      if (!latest || latest.updatedAt !== quick.ticket.updatedAt) {
-        forgetTicketHistory(quick.ticket.id);
-        setQuick(null);
-        setError('Обращение изменилось. Это действие больше недоступно.');
-        return;
-      }
-      beginMutation();
-      setQueuedUndo('quick');
+  function projectOperations(tickets: Ticket[], operations: Operation[], trash: boolean) {
+    return operations.reduce((rows, operation) => operation.effect
+      ? projectTicket(rows, effectSnapshot(operation.effect), trash) : rows, tickets);
+  }
+
+  function currentTicket(id: number) {
+    return boardRef.current?.tickets.find(ticket => ticket.id === id)
+      ?? trashRef.current.find(ticket => ticket.id === id)
+      ?? history.trashed.get(id);
+  }
+
+  function queueOperation(operation: Operation) {
+    queue.current = [...queue.current, operation];
+    setOperations(queue.current);
+    if (writeFlight.current) return writeFlight.current;
+    moving.current = true;
+    trashRead.current?.abort();
+    trashRead.current = null;
+    setTrashLoading(false);
+    readRef.current?.abort();
+    readRef.current = null;
+    setError('');
+    const work = (async () => {
       try {
-        await sendChange(latest, { replay: 'undo', entry: quick.entry });
-        setQuick(null);
+        if (!await commitActions()) { setQuick(null); return; }
+        while (queue.current.length) {
+          const job = queue.current[0];
+          const { change } = job;
+          const replay = typeof change === 'object' && 'replay' in change ? change : undefined;
+          const latest = currentTicket(job.ticket.id);
+          const expectedVersion = replay ? history.versions.get(job.ticket.id)
+            : typeof change === 'object' && 'status' in change ? latest?.updatedAt
+            : job.ticket.updatedAt;
+          if (!latest || !expectedVersion || latest.updatedAt !== expectedVersion ||
+              (replay && (!replay.entry.historyId || history[replay.replay].at(-1) !== replay.entry))) {
+            forgetTicketHistory(job.ticket.id);
+            throw new Error('Обращение изменилось. Это действие больше недоступно.');
+          }
+          const accepted = await sendChange(latest, change, job.effect);
+          if (!accepted) return;
+          if (change === 'delete' && !accepted.historyId) setQuick(null);
+          if (typeof change === 'object' && 'comment' in change) setDetails(null);
+          queue.current = queue.current.slice(1);
+          setOperations(queue.current);
+        }
       } catch (failure) {
-        if (active.current) setError(failure instanceof Error ? failure.message : 'Не удалось отменить действие.');
+        setQuick(null);
+        if (active.current) setError(failure instanceof Error ? failure.message : 'Не удалось изменить задачу.');
       } finally {
-        setQueuedUndo(null);
+        queue.current = [];
+        setOperations([]);
+        moving.current = false;
+        writeFlight.current = null;
         finishMutation();
       }
+    })();
+    writeFlight.current = work;
+    return work;
+  }
+
+  function mutate(ticket: DeletedTicket, change: Edit) {
+    if (pending.current || moving.current || commitFlight.current) return Promise.resolve();
+    const assignment = typeof change === 'object' && 'assignee' in change ? change : undefined;
+    const renameChange = typeof change === 'object' && 'subject' in change ? change : undefined;
+    if (change === 'delete' ? !ticket.canDelete : change === 'restore' ? !ticket.canRestore : assignment ? !canAssign(ticket) : renameChange ? !ticket.canRename :
+      'comment' in change && !ticket.canEditComment) {
+      setError('У вас нет прав на это действие с обращением.');
+      return Promise.resolve();
     }
+    const before = change === 'restore' ? { ...ticket, beforeId: history.trashed.get(ticket.id)?.beforeId ?? ticket.beforeId }
+      : { ...ticket, beforeId: ticketPosition(ticket) };
+    const assigneeId = assignment ? assignment.assignee?.id ?? null : ticket.assigneeId;
+    if ((assignment && assigneeId === ticket.assigneeId) || renameChange?.subject === ticket.subject) {
+      if (renameChange) setRename(null);
+      if (assignment) setAssignmentId(null);
+      return Promise.resolve();
+    }
+    const status = !assignment || assigneeId === ticket.assigneeId || ticket.status === 'CLOSED' ? ticket.status
+      : assigneeId === null ? 'OPEN' : ticket.status === 'OPEN' ? 'IN_PROGRESS' : ticket.status;
+    const after = { ...before, status,
+      beforeId: status === ticket.status ? before.beforeId : boardRef.current?.tickets.find(row => row.status === status)?.id ?? null,
+      subject: renameChange?.subject ?? ticket.subject,
+      assigneeId,
+      assigneeName: assignment ? assignment.assignee?.name ?? null : ticket.assigneeName,
+      assigneeAvatarUrl: assignment ? assignment.assignee?.avatarUrl ?? null : ticket.assigneeAvatarUrl,
+      canRestore: change === 'delete' ? ticket.canDelete : false };
+    const preservePosition = Boolean(renameChange || (assignment && status === ticket.status));
+    const entry = typeof change === 'object' && 'comment' in change ? undefined : {
+      ticketId: ticket.id,
+      before: { ticket: before, trashed: change === 'restore', preservePosition },
+      after: { ticket: after, trashed: change === 'delete', preservePosition },
+    };
+    beginMutation();
+    if (renameChange) setRename(null);
+    setQuick(change === 'delete' ? entry ?? null : null);
+    return queueOperation({ ticket, change, effect: entry && { entry } });
+  }
+
+  function replayHistory(direction: Direction, required?: HistoryEntry) {
+    if (!boardRef.current || (commitFlight.current && !writeFlight.current) ||
+        (pending.current && !writeFlight.current)) return false;
+    const effects = queue.current.flatMap(operation => operation.effect ? [operation.effect] : []);
+    const entry = projectHistory(history, effects)[direction].at(-1);
+    if (!entry || (required && entry !== required)) return false;
+    const ticket = currentTicket(entry.ticketId);
+    if (!ticket || (!effects.some(effect => effect.entry.ticketId === ticket.id) &&
+        ticket.updatedAt !== history.versions.get(ticket.id))) {
+      forgetTicketHistory(entry.ticketId);
+      setQuick(null);
+      setError('Обращение изменилось. Это действие больше недоступно.');
+      return true;
+    }
+    setQuick(null);
+    setMenu(null);
+    void queueOperation({ ticket, change: { replay: direction, entry }, effect: { entry, direction } });
+    return true;
   }
 
   async function undo(action: PendingAction) {
-    if (pending.current || commitFlight.current || !actionsRef.current.some(row => row.requestId === action.requestId)) return;
+    if (pending.current || moving.current || commitFlight.current || !actionsRef.current.some(row => row.requestId === action.requestId)) return;
     beginMutation();
     setQueuedUndo(action.requestId);
     try {
@@ -634,74 +717,40 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     function onKeyDown(event: KeyboardEvent) {
       if (!active.current || menu || details || deletion || rename || assignmentId !== null || dragging.current || event.defaultPrevented ||
           event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)) return;
-      const target = event.target;
-      if (target instanceof HTMLElement && target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role=textbox]')) return;
+      if (event.composedPath().some(node => node instanceof HTMLElement &&
+        (node.isContentEditable || node.matches('input,textarea,select,[role=textbox]')))) return;
       const key = event.code === 'KeyZ' ? 'z' : event.code === 'KeyY' ? 'y' : event.key.toLowerCase();
       const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' && !event.shiftKey ? 'redo' : null;
       if (!direction) return;
-      if (direction === 'undo' && quick) {
-        event.preventDefault();
-        void undoQuick();
-        return;
-      }
-      const last = actions.filter(action => action.action === 'delete').at(-1);
-      if (direction === 'undo' && last) {
+      const last = actionsRef.current.filter(action => action.action === 'delete').at(-1);
+      if (direction === 'undo' && last && !writeFlight.current && !commitFlight.current &&
+          !pending.current) {
         event.preventDefault();
         void undo(last);
         return;
       }
-      if (pending.current || moving.current || commitFlight.current) return;
-      const entry = history[direction].at(-1);
-      if (!entry) return;
-      event.preventDefault();
-      const ticket = board?.tickets.find(row => row.id === entry.ticketId) ?? trash.find(row => row.id === entry.ticketId)
-        ?? history.trashed.get(entry.ticketId);
-      if (!ticket || ticket.updatedAt !== history.versions.get(entry.ticketId)) {
-        forgetTicketHistory(entry.ticketId);
-        setError('Обращение изменилось. Это действие больше недоступно.');
-        return;
-      }
-      void mutate(ticket, { replay: direction, entry });
+      if (replayHistory(direction)) event.preventDefault();
     }
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   });
 
-  async function enqueueMove(id: number, move: Move) {
+  function enqueueMove(id: number, move: Move) {
     if (pending.current || actionsRef.current.some(action => action.ticketId === id)) return;
-    const tickets = queue.current.reduce((current, queued) => placeTicket(current, queued, viewer), boardRef.current?.tickets ?? []);
+    const tickets = projectOperations(boardRef.current?.tickets ?? [], queue.current, false);
     const ticket = tickets.find(row => row.id === id);
     if (!ticket || !canMoveTicket(ticket, move.status, viewerId)) return;
-    const column = tickets.filter(row => row.status === move.status);
-    const index = column.findIndex(row => row.id === id);
-    if (index >= 0 && (column[index + 1]?.id ?? null) === move.beforeId) return;
-    queue.current = [...queue.current, { id, ...move }];
-    setMoves(queue.current);
+    const beforeId = nextTicketId(tickets, ticket);
+    if (ticket.status === move.status && beforeId === move.beforeId) return;
+    const moved = placeTicket([ticket], { id, ...move }, viewer)[0];
+    const entry = {
+      ticketId: id,
+      before: { ticket: { ...ticket, beforeId }, trashed: false },
+      after: { ticket: { ...moved, beforeId: move.beforeId }, trashed: false },
+    };
     setQuick(null);
     setMenu(null);
-    if (moving.current) return;
-    moving.current = true;
-    readRef.current?.abort();
-    readRef.current = null;
-    setError('');
-    try {
-      if (!await commitActions()) return;
-      while (queue.current.length) {
-        const { id: ticketId, ...destination } = queue.current[0];
-        const latest = boardRef.current?.tickets.find(row => row.id === ticketId);
-        if (!latest) break;
-        if (!await sendChange(latest, destination)) break;
-        queue.current = queue.current.slice(1);
-        setMoves(queue.current);
-      }
-    } catch (failure) {
-      if (active.current) setError(failure instanceof Error ? failure.message : 'Не удалось переместить обращение.');
-    } finally {
-      moving.current = false;
-      queue.current = [];
-      setMoves([]);
-      void load();
-    }
+    void queueOperation({ ticket, change: move, effect: { entry } });
   }
 
   function drop(id: number, action: Status | 'delete', beforeId: number | null = null) {
@@ -726,9 +775,13 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   }
 
   function openTicket(ticket: Ticket) {
-    void continueBoard(() => router.push({
-      pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' },
-    }));
+    void continueBoard(() => {
+      if (listSplit) {
+        knownListTicket.current = ticket.id;
+        setListActive(ticket.id);
+      }
+      else router.push({ pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' } });
+    });
   }
 
   function canAssign(ticket: Ticket) {
@@ -744,23 +797,31 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   }
 
   function openNewTask() {
-    void continueBoard(() => router.push({
-      pathname: '/services/feedback', params: { feedbackId: 'new', from: 'kanban' },
-    }));
+    void continueBoard(() => {
+      if (listSplit) setListActive('new');
+      else router.push({ pathname: '/services/feedback', params: { feedbackId: 'new', from: 'kanban' } });
+    });
   }
+
+  const handleChatRead = useCallback((id: number) => {
+    setBoard(current => current && {
+      ...current, tickets: current.tickets.map(ticket =>
+        ticket.id === id && ticket.unreadCount ? { ...ticket, unreadCount: 0 } : ticket),
+    });
+  }, [setBoard]);
 
   function canOpenMenu(ticket: Ticket) {
     return !busy && !moving.current && !actions.some(row => row.ticketId === ticket.id);
   }
 
-  const reverting = queuedUndo === 'quick' ? quick?.ticket : restoring;
-  const displayedTickets = projected.filter(ticket => ticket.id !== hidden || reverting?.id === ticket.id)
-    .map(ticket => ticket.id === reverting?.id ? reverting : ticket);
-  const ticketsOnBoard = projectTickets(
-    reverting ? restorePosition(displayedTickets, reverting) : displayedTickets,
-    actions.filter(action => action.requestId !== queuedUndo),
-  );
-  const visibleTrash = trash.filter(ticket => ticket.id !== reverting?.id);
+  const ticketsOnBoard = projectTickets(projected, actions.filter(action => action.requestId !== queuedUndo));
+  const selectionPresent = typeof listActive === 'number' && ticketsOnBoard.some(ticket => ticket.id === listActive);
+  useEffect(() => {
+    if (typeof listActive !== 'number') knownListTicket.current = null;
+    else if (selectionPresent) knownListTicket.current = listActive;
+    else if (knownListTicket.current === listActive) setListActive(null);
+  }, [listActive, selectionPresent]);
+  const visibleTrash = projectOperations(trash, operations, true);
   const undoable = actions.filter(action => action.action === 'delete' && action.requestId !== queuedUndo).filter(action => action.mode === "untilNextAction" || (action.remainingMs ?? 0) > 0);
   const canDropDelete = Boolean(dragged?.canDelete);
 
@@ -817,7 +878,8 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   );
 
   return (
-    <View style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
+    <View onLayout={event => setWorkspaceWidth(event.nativeEvent.layout.width)}
+      style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
       {header}
       {!board ? (
         <View style={styles.center}>
@@ -837,7 +899,10 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                 onPress={() => void mutate(ticket, 'restore')} /> : null}
             </View>)}
           </ScrollView> : viewMode === 'list' ? <KanbanChatList
-            tickets={ticketsOnBoard} focused={focused}
+            tickets={ticketsOnBoard} focused={focused} userId={userId} canManage={feedbackSession.canManage}
+            splitView={listSplit} active={listActive} onNew={openNewTask}
+            onCreated={id => { knownListTicket.current = null; setListActive(id); void load(); }}
+            onRead={handleChatRead}
             onOpen={openTicket} canOpenMenu={canOpenMenu}
             onMenu={(ticket, anchor) => { if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor }); }}
           /> : <BoardPinch><ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
@@ -876,7 +941,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       {dragged || dropTarget || quick || undoable.length > 0 ? (
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
           <View style={styles.targetSlot} pointerEvents="box-none">
-            {dragged || (queuedUndo !== 'quick' && (dropTarget || quick?.action === 'delete')) || undoable.some(action => action.action === 'delete') ? (
+            {dragged || ((dropTarget || quick)) || undoable.some(action => action.action === 'delete') ? (
               <DropColumn bare enabled={canDropDelete} onDropHover={setTrashHovered} onDropTask={id => drop(id, 'delete')}>
                 <View style={styles.target} accessibilityLabel="Удалить">
                   <KanbanTrashIcon color={colors.error} open={canDropDelete && trashHovered}
@@ -884,8 +949,8 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
                 </View>
               </DropColumn>
             ) : null}
-            {quick && queuedUndo !== 'quick' ? <Pressable accessibilityRole="button"
-              accessibilityLabel="Отменить" style={styles.undo} onPress={() => void undoQuick()}>
+            {quick ? <Pressable accessibilityRole="button"
+              accessibilityLabel="Отменить" style={styles.undo} onPress={() => replayHistory('undo', quick)}>
               <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
             </Pressable> : null}
             {undoable.map(action => <Pressable key={action.requestId} accessibilityRole="button" disabled={busy}
