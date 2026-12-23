@@ -1,26 +1,34 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { HelpDropdown } from '../help/components/HelpDropdown';
+import { helpTicketMenuFrame, type HelpTicketMenuAnchor } from '../help/helpTicketMenu';
 import { HelpMobileSheet } from '../help/components/HelpPrimitives';
 import { useHelpKeyboardInset } from '../help/useHelpKeyboardInset';
 import { KanbanMenuClickBoundary } from './KanbanMenuClickBoundary';
 
-export function KanbanMenuLayer({ children, mobile, anchored, onClose }: {
-  children: ReactNode; mobile: boolean; anchored: boolean; onClose: () => void;
+export function KanbanMenuLayer({ children, mobile, anchor, actionCount, onClose }: {
+  children: ReactNode;
+  mobile: boolean;
+  anchor?: HelpTicketMenuAnchor;
+  actionCount: number;
+  onClose: () => void;
 }) {
+  const viewport = useWindowDimensions();
   if (mobile) {
     return <HelpMobileSheet title="Действия с обращением" resizable={false} onClose={onClose} Boundary={KanbanMenuClickBoundary}>
       {children}
     </HelpMobileSheet>;
   }
+  const position = anchor ?? { x: (viewport.width - 264) / 2, y: (viewport.height - actionCount * 48 - 10) / 2 };
+  const frame = helpTicketMenuFrame(position, viewport, actionCount);
   return (
-    <Modal transparent visible animationType="none" onRequestClose={onClose}>
-      <View style={anchored ? styles.popupLayer : styles.centered}>
-        <Pressable style={[StyleSheet.absoluteFill, !anchored && styles.scrim]} onPress={onClose} accessibilityLabel="Закрыть меню" />
-        {children}
-      </View>
-    </Modal>
+    <HelpDropdown {...frame} testID="kanban-ticket-dropdown" label="Закрыть действия с обращением" onClose={onClose}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: Math.max(48, viewport.height - frame.top - 18) }}>
+        <KanbanMenuClickBoundary>{children}</KanbanMenuClickBoundary>
+      </ScrollView>
+    </HelpDropdown>
   );
 }
 
@@ -52,8 +60,6 @@ export function KanbanDetailsLayer({ children, covered, mobile, onClose }: {
 }
 
 const styles = StyleSheet.create({
-  popupLayer: { flex: 1 },
-  centered: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12 },
   scrim: { backgroundColor: '#0008' },
   detailsBounds: { flex: 1 },
   centeredDetails: { justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12 },

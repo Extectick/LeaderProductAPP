@@ -66,16 +66,9 @@ export function KanbanViewSwitch({ listSelected, colors, onChange }: {
           <Pressable key={String(list)} accessibilityRole="button" accessibilityState={{ selected }}
             onPress={() => onChange(list)}
             style={styles.segment}>
-            {({ pressed }) => (
-              <View style={[
-                styles.capsule,
-                { opacity: pressed ? 0.65 : 1 },
-              ]}>
-                <Text style={[styles.switchLabel, { color: colors.text, fontWeight: selected ? '700' : '400' }]}>
-                  {list ? 'Список' : 'Канбан'}
-                </Text>
-              </View>
-            )}
+            <Text style={[styles.switchLabel, { color: colors.text }]}>
+              {list ? 'Список' : 'Канбан'}
+            </Text>
           </Pressable>
         );
       })}
@@ -103,8 +96,7 @@ const styles = StyleSheet.create({
   switchRow: { flexDirection: 'row', maxWidth: '100%', paddingHorizontal: 1 },
   track: { position: 'absolute', top: 7, bottom: 7, left: 0, right: 0, borderRadius: 999 },
   highlight: { position: 'absolute', top: 9, bottom: 9, start: 2, borderRadius: 999 },
-  segment: { flex: 1, minHeight: 44, paddingVertical: 9, paddingHorizontal: 1 },
-  capsule: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4, borderRadius: 999 },
-  switchLabel: { fontSize: 12, textAlign: 'center' },
+  segment: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  switchLabel: { fontSize: 12, fontWeight: '600', textAlign: 'center' },
   label: { fontSize: 11, fontWeight: '600' },
 });
