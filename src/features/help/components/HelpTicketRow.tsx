@@ -1,4 +1,4 @@
-import React,{useMemo,useRef} from 'react';
+import React,{useMemo,useRef,useState} from 'react';
 import {Platform,Text,View} from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import {AppConversationListRow} from '@/components/ui/AppConversationListRow';
@@ -15,14 +15,16 @@ import {HelpAiIcon} from './HelpAiIcon';
 import {HelpAssistantAvatar} from './HelpAssistantAvatar';
 
 /** The ticket list and destination picker use one presentation and hit target. */
-export type HelpTicketRowProps = { badge?: string; badgeIcon?: keyof typeof Ionicons.glyphMap; hideMessagePreview?: boolean; anchorLongPress?: boolean; leadingUser?: HelpTicket['members'][number]['user']; selected?:boolean; ticket: HelpTicket; dateNow:number; typing?: HelpTypingUser[]; draft?:string; onPress: () => void; onMenu?: (anchor?:HelpTicketMenuAnchor) => void; disabled?: boolean; diagnostics?: boolean };
+export type HelpTicketRowProps = { hoverBackgroundColor?: string; badge?: string; badgeIcon?: keyof typeof Ionicons.glyphMap; hideMessagePreview?: boolean; anchorLongPress?: boolean; leadingUser?: HelpTicket['members'][number]['user']; selected?:boolean; ticket: HelpTicket; dateNow:number; typing?: HelpTypingUser[]; draft?:string; onPress: () => void; onMenu?: (anchor?:HelpTicketMenuAnchor) => void; disabled?: boolean; diagnostics?: boolean };
 export function HelpTicketRow(props: HelpTicketRowProps) {
   const latest=useRef(props);latest.current=props;
   const actions=useMemo(()=>({onPress:()=>latest.current.onPress(),onMenu:(anchor?:HelpTicketMenuAnchor)=>latest.current.onMenu?.(anchor)}),[]);
   return <MemoTicketRow {...props} onPress={actions.onPress} onMenu={props.onMenu?actions.onMenu:undefined}/>;
 }
-const MemoTicketRow = React.memo(function TicketRowBody({ ticket, dateNow, typing, draft, onPress, onMenu, selected, disabled=false, diagnostics=true, badge, badgeIcon, hideMessagePreview, anchorLongPress, leadingUser }: HelpTicketRowProps) {
+const MemoTicketRow = React.memo(function TicketRowBody({ ticket, dateNow, typing, draft, onPress, onMenu, selected, disabled=false, diagnostics=true, badge, badgeIcon, hideMessagePreview, anchorLongPress, leadingUser, hoverBackgroundColor }: HelpTicketRowProps) {
   const c=useHelpTheme(); const reduced=useHelpReducedMotion(); const members=ticket.members.filter(m=>m.role==='IT'); const preview=ticket.lastMessage; const closed=ticket.status==='CLOSED';
+  const [hovered,setHovered]=useState(false);
+  const hoverEnabled=Platform.OS==='web'&&hoverBackgroundColor&&!disabled;
   const previewText=useMemo(()=>helpMessagePreview(preview?.text||''),[preview?.text]);
   const leading = <>
       {members.length>1 ? members.slice(0,2).map((member,index)=><View key={member.userId} style={{position:'absolute',top:index===0 ? 2 : 16,left:index===0 ? 0 : 18,width:34,height:34,borderRadius:17,borderWidth:2,borderColor:c.background,zIndex:index}}><HelpAvatar id={member.userId} name={member.user.name} uri={member.user.avatarUrl} size={30} muted={closed} fallback={<HelpAiIcon size={18}/>}/></View>) : members.length===1 ? <HelpAvatar id={members[0].userId} name={members[0].user.name} uri={members[0].user.avatarUrl} size={46} muted={closed} fallback={<HelpAiIcon size={28}/>}/> : leadingUser ? <HelpAvatar id={leadingUser.id} name={leadingUser.name} uri={leadingUser.avatarUrl} size={46} muted={closed}/> : <HelpAssistantAvatar ticketId={ticket.id} size={46} muted={closed}/>}
@@ -39,6 +41,9 @@ const MemoTicketRow = React.memo(function TicketRowBody({ ticket, dateNow, typin
     {...(Platform.OS==='web'&&onMenu&&!disabled ? {onContextMenu:(event:any)=>{event.preventDefault();event.stopPropagation?.();if((event.pointerType??event.nativeEvent?.pointerType)!=='touch')onMenu(helpTicketMenuAnchor(event));},onKeyDown:(event:any)=>{if((event.shiftKey&&event.key==='F10')||event.key==='ContextMenu'){event.preventDefault();event.stopPropagation?.();onMenu(helpTicketMenuAnchor(event,true));}}} : {})}
     accessibilityLabel={`Обращение ${ticket.number}, ${ticket.title}${badge ? ', ' + badge : closed ? ', закрыто' : ''}${ticket.unreadCount ? `, непрочитанных: ${ticket.unreadCount}` : ''}`}
     selected={Boolean(selected)}
+    onHoverIn={hoverEnabled?()=>setHovered(true):undefined}
+    onHoverOut={hoverEnabled?()=>setHovered(false):undefined}
+    backgroundColor={hoverEnabled&&hovered?hoverBackgroundColor:undefined}
     muted={closed}
     reducedMotion={reduced}
     disabled={disabled}
