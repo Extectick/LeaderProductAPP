@@ -22,3 +22,5 @@ export async function syncProductCatalog() {
 export function scheduleProductCatalogSync() {
   // No-op on web: server search remains the source of truth.
 }
+
+export async function missingCatalogProducts(_ids: string[]) { return new Set<string>(); }

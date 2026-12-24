@@ -25,6 +25,16 @@ export function reviewFromError(error: unknown, warehouseGuid?: string | null): 
 
 export function draftReviewItemMessages(draft: DraftOrder, review: ClientOrder['draftReview']) {
   const messages: Record<string, string[]> = {};
+  if (review?.code === 'REFERENCE_STALE' && review.details?.kind === 'Товар') {
+    const guid = review.details.guid;
+    if (typeof guid !== 'string' || !guid) return messages;
+    for (const line of draft.items) {
+      if (!line.isCancelled && line.productGuid?.toLowerCase() === guid.toLowerCase()) {
+        messages[line.key] = ['Товар недоступен в каталоге 1С. Выберите другой товар или удалите строку.'];
+      }
+    }
+    return messages;
+  }
   if (review?.code === 'PRICE_REVIEW_REQUIRED') {
     if (review.warehouseGuid && review.warehouseGuid !== draft.warehouseGuid) return messages;
     for (const change of Array.isArray(review.details?.items) ? review.details.items : []) {

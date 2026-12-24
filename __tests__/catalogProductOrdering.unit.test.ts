@@ -386,3 +386,30 @@ it('rebuilds v6 FTS from products and maintains one searchable row per GUID thro
   expect(ids(await catalog.searchCatalogProducts('460123', 5, 0))).toEqual([]);
   expect(await db.getFirstAsync('SELECT COUNT(*) AS count FROM catalog_products_fts')).toEqual({ count: 1 });
 });
+
+it('retains purchase history but drops archived products from picker and flags copied lines until restored', async () => {
+  const store = require('../src/features/clientOrders/offline/customerPurchaseHistoryDatabase');
+  const changes = require('../src/features/productCatalog/catalogRevision');
+  expect(await catalog.missingCatalogProducts(['old'])).toEqual(new Set());
+  await products([product('old'), product('new')]);
+  await dataset('selling-prices', [price('old')]);
+  await dataset('stock', [stock('old')]);
+  await dataset('manager-stock', []);
+  await store.writeCustomerPurchaseHistory('u1', history(['old']));
+  expect(ids(await catalog.searchCatalogProducts('', 10, 0, historyContext))).toEqual(['old']);
+  const notify = jest.fn();
+  const unsubscribe = changes.subscribeCatalog(notify);
+  await catalog.applyCatalogChanges({ epoch: 'catalog', revision: '2', schemaVersion: 1, changes: [
+    { operation: 'UPSERT', revision: '2', productGuid: 'old', item: { ...product('old'), isActive: false } },
+  ] });
+  expect(notify).toHaveBeenCalledTimes(1);
+  unsubscribe();
+  expect(ids(await catalog.searchCatalogProducts('', 10, 0, historyContext))).toEqual([]);
+  expect(await catalog.missingCatalogProducts(['old', 'new'])).toEqual(new Set(['old']));
+  expect((await store.readCustomerPurchaseHistory('u1', 'org', 'client')).items).toEqual(history(['old']).items);
+  await catalog.applyCatalogChanges({ epoch: 'catalog', revision: '3', schemaVersion: 1, changes: [
+    { operation: 'UPSERT', revision: '3', productGuid: 'old', item: product('old') },
+  ] });
+  expect(await catalog.missingCatalogProducts(['old', 'new'])).toEqual(new Set());
+  expect(notify).toHaveBeenCalledTimes(1);
+});

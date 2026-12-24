@@ -58,3 +58,13 @@ test.each([null, {}, { productGuid: 'p', oldPrice: 'bad', currentPrice: 120 },
   const draft = { ...emptyDraft(), items: [{ ...line('a', '1'), basePrice: 110 }] };
   expect(draftReviewItemMessages(draft, { ...priceReview, details: { items: [change] } })).toEqual({});
 });
+
+it('matches stale rows by product even after reordering and clears on replacement', () => {
+  const draft = { ...emptyDraft(), items: [{ ...line('b','1'), productGuid: 'new' }, line('a','1'),
+    { ...line('gone','3'), isCancelled: true }, line('duplicate','2')] };
+  const stale = reviewFromError({ backendErrorCode: 'REFERENCE_STALE', message: 'Строка 1',
+    errorDetails: { kind: 'Товар', guid: 'P', lineGuid: 'a' } });
+  expect(Object.keys(draftReviewItemMessages(draft, stale))).toEqual(['a','duplicate']);
+  expect(draftReviewItemMessages({ ...draft, items: [{ ...line('a','1'), productGuid: 'replacement' }] }, stale)).toEqual({});
+  expect(draftReviewItemMessages(draft, { ...stale!, details: { kind: 'Склад', guid: 'P' } })).toEqual({});
+});

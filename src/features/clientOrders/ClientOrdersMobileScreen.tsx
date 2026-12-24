@@ -93,7 +93,8 @@ import { orderTitle, normalizeClientOrderUserErrorMessage, formatOrderProfitFigu
 import { OrdersListPageStatus } from './screen/mobile/OrdersListPageStatus';
 import { ORDERS_LIST_CARD_MIN_HEIGHT, OrderListCard, OrderListSeparator, type OrderListContextAction } from './screen/mobile/OrderListCard';
 import { setAutomaticUpdateChecksPaused } from '@/src/shared/appUpdate/automaticUpdateChecks';
-import { getCatalogProductsByGuids, scheduleProductCatalogSync } from '@/src/features/productCatalog';
+import { catalogRevision, subscribeCatalog } from '../productCatalog/catalogRevision';
+import { missingCatalogProducts, getCatalogProductsByGuids, scheduleProductCatalogSync } from '@/src/features/productCatalog';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { BlurTargetView } from 'expo-blur';
 import { ProductThumb } from './screen/mobile/ProductThumb';
@@ -832,7 +833,9 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
   const ordersViewportHeightRef = React.useRef(0);
   const ordersContentHeightRef = React.useRef(0);
 
+  const catalogVersion = React.useSyncExternalStore(subscribeCatalog, catalogRevision, catalogRevision);
   const productPickerContextSignature = React.useMemo(() => ([
+    catalogVersion,
     workspace.offlineUserId,
     workspace.draft.clientOrderId || workspace.draft.guid || '',
     workspace.online ? 'api' : 'local',
@@ -844,6 +847,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     inStockOnly ? 'stock' : 'all',
     purchasedOnly ? `purchased:${purchaseHistoryRevision}` : 'any-purchase',
   ].join(':')), [
+    catalogVersion,
     inStockOnly,
     purchasedOnly,
     purchaseHistoryRevision,
@@ -3049,6 +3053,33 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     invoiceListLoading, invoiceListLoadingAction, invoiceRequesting, invoiceGenerationPending,
     selectedInvoiceRequestPending,
   ]);
+  // Copied orders keep their historical lines. A local miss is advisory: the
+  // server may already have a newer product than this device.
+  const checkCatalog = renderItemsPage && !workspace.readOnly
+    && (!workspace.selectedOrder || workspace.selectedOrder.status === 'DRAFT' || workspace.selectedOrder.origin === 'device');
+  const membershipKey = React.useMemo(() => checkCatalog
+    ? JSON.stringify([...new Set(workspace.draft.items.filter(line => !line.isCancelled && line.productGuid)
+      .map(line => line.productGuid.toLowerCase()))]) : '', [checkCatalog, workspace.draft.items]);
+  const [unlisted, setUnlisted] = React.useState<{ key: string; version: number; missing: Set<string> } | null>(null);
+  React.useEffect(() => {
+    if (!membershipKey || membershipKey === '[]') return;
+    let active = true;
+    void missingCatalogProducts(JSON.parse(membershipKey)).then(missing => {
+      if (active) setUnlisted({ key: membershipKey, version: catalogVersion, missing });
+    }).catch(() => { if (active) setUnlisted(null); });
+    return () => { active = false; };
+  }, [membershipKey, catalogVersion, workspace.offlineUserId]);
+  const itemWarnings = React.useMemo(() => {
+    const warnings = workspace.validation.itemWarnings;
+    if (!unlisted?.missing.size || unlisted.key !== membershipKey || unlisted.version !== catalogVersion) return warnings;
+    const result = { ...warnings };
+    for (const line of workspace.draft.items) {
+      if (!line.isCancelled && unlisted.missing.has(line.productGuid?.toLowerCase()) && !workspace.validation.itemMessages[line.key]?.length) {
+        result[line.key] = [...(warnings[line.key] ?? []), 'Товара нет в каталоге устройства. Проверьте позицию перед отправкой.'];
+      }
+    }
+    return result;
+  }, [unlisted, catalogVersion, membershipKey, workspace.validation.itemWarnings, workspace.validation.itemMessages, workspace.draft.items]);
   const editorItemsPage = React.useMemo(() => !renderItemsPage ? null : (
     <ItemsSection
       listRef={editorItemsScrollRef}
@@ -3063,7 +3094,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
       pendingItemPriceKeys={workspace.pendingItemPriceKeys}
       pendingItemMetadataKeys={workspace.pendingItemMetadataKeys}
       itemMessages={workspace.validation.itemMessages}
-      itemWarnings={workspace.validation.itemWarnings}
+      itemWarnings={itemWarnings}
       onEditItem={openLineEditor}
       onRemoveItem={workspace.removeItem}
       onOpenImages={openProductGallery}
@@ -3072,7 +3103,7 @@ export default function ClientOrdersMobileScreen({ onExit, routeLeaving, registe
     renderItemsPage, editorItemsScrollProps, section, workspace.enrichVisibleItems,
     editorItemsContentStyle, filteredItems, workspace.draft.generalDiscountPercent, workspace.draft.currency,
     workspace.readOnly, workspace.mutationLocked, workspace.pendingItemPriceKeys, workspace.pendingItemMetadataKeys,
-    workspace.validation.itemMessages, workspace.validation.itemWarnings,
+    workspace.validation.itemMessages, itemWarnings,
     openLineEditor, workspace.removeItem, openProductGallery,
   ]);
   const editorPages = React.useMemo(() => !renderEditor ? null : (

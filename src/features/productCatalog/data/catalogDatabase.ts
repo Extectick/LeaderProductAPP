@@ -1,3 +1,4 @@
+import { catalogCommitted } from '../catalogRevision';
 import { Platform } from 'react-native';
 import { API_BASE_URL } from '@/utils/config';
 import * as SQLite from 'expo-sqlite';
@@ -481,6 +482,7 @@ export async function replaceCatalog(input: {
       await tx.runAsync("DELETE FROM catalog_meta WHERE key='snapshotGeneration'");
       input.assertSession?.();
     });
+    catalogCommitted();
     return true;
   } catch (error) {
     // A replacement runtime may already own another stage. Never delete its work.
@@ -513,7 +515,7 @@ export async function applyCatalogChanges(input: {
     // instead of scanning the whole index once for each incoming product.
     const latest = new Map<string, CatalogProduct | null>();
     for (const change of input.changes) {
-      const item = change.operation === 'DELETE' ? null : change.item;
+      const item = change.operation === 'DELETE' || change.item?.isActive === false ? null : change.item;
       latest.set(item?.guid ?? change.productGuid, item);
     }
     const guids = [...latest.keys()];
@@ -535,7 +537,24 @@ export async function applyCatalogChanges(input: {
     await setMeta(tx, 'lastSyncedAt', new Date().toISOString());
     input.assertSession?.();
   });
+  if (input.changes.length) catalogCommitted();
   return true;
+}
+
+// Only the active product ids are needed here. Avoid loading prices and stocks for the whole draft.
+export async function missingCatalogProducts(ids: string[]) {
+  const missing = new Set<string>();
+  const db = await getCatalogDatabase();
+  if (!db || !ids.length || !(await readCatalogMeta()).productCount) return missing;
+  for (let start = 0; start < ids.length; start += 400) {
+    const batch = ids.slice(start, start + 400);
+    const rows = await db.getAllAsync<{ guid: string }>(
+      `SELECT guid FROM catalog_products WHERE is_active = 1 AND guid IN (${batch.map(() => '?').join(',')})`,
+      ...batch);
+    const active = new Set(rows.map(row => row.guid.toLowerCase()));
+    for (const guid of batch) if (!active.has(guid)) missing.add(guid);
+  }
+  return missing;
 }
 
 type ProductRow = {
