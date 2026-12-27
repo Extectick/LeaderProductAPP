@@ -1,4 +1,4 @@
-import { allowedStatuses, columns, projectTickets, placeTicket, canMoveTicket, nextTicketId, restorePosition, type Ticket } from '../src/features/kanban/board';
+import { allowedStatuses, columns, projectTickets, placeTicket, canMoveTicket, nextTicketId, restorePosition, archiveReturnStatus, selectTickets, type Ticket } from '../src/features/kanban/board';
 
 const ticket: Ticket = {
   id: 5, subject: 'Обращение', category: 'BUG', status: 'OPEN',
@@ -6,12 +6,12 @@ const ticket: Ticket = {
   updatedAt: '2026-12-19T01:00:00.000Z', unreadCount: 0,
 };
 
-test('shows all five feedback statuses in workflow order', () => {
-  expect(columns.map(({ key }) => key)).toEqual(['OPEN', 'IN_PROGRESS', 'NEEDS_INFO', 'PLANNED', 'CLOSED']);
+test('shows the four active statuses on the board in workflow order', () => {
+  expect(columns.map(({ key }) => key)).toEqual(['OPEN', 'IN_PROGRESS', 'NEEDS_INFO', 'PLANNED']);
 });
 
 test.each([null, 1, 2])('owner can move from any status when assignee is %s', assigneeId => {
-  const statuses = columns.map(({ key }) => key);
+  const statuses = [...columns.map(({ key }) => key), 'CLOSED' as const];
   for (const status of statuses) {
     expect(allowedStatuses({ ...ticket, status, assigneeId }, 1))
       .toEqual(statuses.filter(target => target !== status));
@@ -76,4 +76,28 @@ test('restores a deleted card at its previous position before the remaining neig
   const tickets = [ticket, { ...ticket, id: 6 }, { ...ticket, id: 7 }];
   const deleted = { ...tickets[1], beforeId: nextTicketId(tickets, tickets[1]) };
   expect(restorePosition([tickets[0], tickets[2]], deleted)).toEqual(tickets);
+});
+
+test('returns archived cards to the status for their assignment when the viewer can move them', () => {
+  const closed = { ...ticket, status: 'CLOSED' as const };
+  expect(archiveReturnStatus(closed, 2)).toBe('OPEN');
+  expect(archiveReturnStatus({ ...closed, assigneeId: 2 }, 2)).toBe('IN_PROGRESS');
+  expect(archiveReturnStatus({ ...closed, assigneeId: 2 }, 1)).toBe('IN_PROGRESS');
+  expect(archiveReturnStatus({ ...closed, assigneeId: 2 }, 3)).toBeNull();
+  expect(archiveReturnStatus(ticket, 1)).toBeNull();
+});
+
+test('filters active and archived cards by assignment while keeping board order', () => {
+  const rows: Ticket[] = [
+    { ...ticket, id: 8, assigneeId: 2 },
+    ticket,
+    { ...ticket, id: 6, status: 'CLOSED', assigneeId: 3 },
+    { ...ticket, id: 9, assigneeId: 3 },
+    { ...ticket, id: 7, status: 'CLOSED' },
+    { ...ticket, id: 4, status: 'CLOSED', assigneeId: 2 },
+  ];
+  expect(selectTickets(rows, false, null).map(row => row.id)).toEqual([8, 5, 9]);
+  expect(selectTickets(rows, false, 2).map(row => row.id)).toEqual([8, 5]);
+  expect(selectTickets(rows, true, null).map(row => row.id)).toEqual([6, 7, 4]);
+  expect(selectTickets(rows, true, 2).map(row => row.id)).toEqual([7, 4]);
 });
