@@ -5,11 +5,11 @@ export const columns = [
   { key: 'IN_PROGRESS', title: 'В работе' },
   { key: 'NEEDS_INFO', title: 'Нужно уточнение' },
   { key: 'PLANNED', title: 'Запланировано' },
-  { key: 'CLOSED', title: 'Закрыто' },
 ] as const;
 
 export const categoryLabels = { BUG: 'Ошибка', SUGGESTION: 'Предложение' } as const;
-export type Status = (typeof columns)[number]['key'];
+export type Status = (typeof columns)[number]['key'] | 'CLOSED';
+const statuses: Status[] = [...columns.map(column => column.key), 'CLOSED'];
 export type Ticket = {
   id: number;
   subject: string;
@@ -59,7 +59,18 @@ export function allowedStatuses(ticket: Ticket, viewerId: number): Status[] {
   const owner = ticket.ownerId === viewerId;
   if (!owner && ticket.assigneeId !== null && ticket.assigneeId !== viewerId) return [];
   if (!owner && ticket.status === 'CLOSED') return [ticket.assigneeId === null ? 'OPEN' : 'IN_PROGRESS'];
-  return columns.map(({ key }) => key).filter((key) => key !== ticket.status);
+  return statuses.filter(status => status !== ticket.status);
+}
+
+export function archiveReturnStatus(ticket: Ticket, viewerId: number) {
+  if (ticket.status !== 'CLOSED') return null;
+  const status = ticket.assigneeId === null ? 'OPEN' : 'IN_PROGRESS';
+  return canMoveTicket(ticket, status, viewerId) ? status : null;
+}
+
+export function selectTickets(tickets: Ticket[], archived: boolean, assigneeFilter: number | null): Ticket[] {
+  return tickets.filter(ticket => (ticket.status === 'CLOSED') === archived &&
+    (assigneeFilter === null || ticket.assigneeId === assigneeFilter || ticket.assigneeId === null));
 }
 
 export type Move = { status: Status; beforeId: number | null };

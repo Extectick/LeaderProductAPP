@@ -12,8 +12,18 @@ export const columnColors = [
   '#D2DFFF',
   '#F8E1BE',
   '#EAD8F7',
-  '#CDEBD9',
 ];
+
+export function KanbanCompleteIcon({ color, hovered, disabled }: {
+  color: string; hovered: boolean; disabled: boolean;
+}) {
+  return (
+    <View pointerEvents="none" style={{ opacity: disabled ? 0.35 : 1 }}>
+      <Ionicons name={hovered && !disabled ? 'checkmark-circle' : 'checkmark-circle-outline'}
+        size={50} color={color} accessible={false} />
+    </View>
+  );
+}
 
 export function ColumnRibbon({ status, title, count, color, compact }: {
   status: Status; title: string; count: number; color: string; compact: boolean;

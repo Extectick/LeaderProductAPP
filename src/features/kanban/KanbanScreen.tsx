@@ -19,8 +19,8 @@ import {
 } from 'react-native';
 import { ActivityIndicator } from 'react-native-paper';
 import { BoardPinch, ColumnScroll, Draggable, DropColumn, DropPlaceholder, useBoardDragScroll, type MenuAnchor } from './KanbanDrag';
-import { KanbanHeader, KanbanHeaderAction, KanbanViewSwitch } from './KanbanHeader';
-import { ColumnRibbon, KanbanCard, columnColors } from './KanbanBoardPresentation';
+import { KanbanAssigneeSwitch, KanbanHeader, KanbanHeaderAction, KanbanViewSwitch } from './KanbanHeader';
+import { ColumnRibbon, KanbanCard, KanbanCompleteIcon, columnColors } from './KanbanBoardPresentation';
 import { KanbanDetailsLayer, KanbanMenuLayer } from './KanbanLayers';
 import { KanbanChatList } from './KanbanChatList';
 import { kanbanStatusIcons } from './kanbanStatusIcons';
@@ -29,7 +29,7 @@ import { connectKanban } from './kanbanSocket';
 import { appLayoutMode } from '@/src/shared/layout/appLayout';
 import { effectSnapshot, projectHistory, projectTicket, type Direction, type HistoryEffect, type HistoryEntry } from './kanbanHistory';
 
-import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type BoardPerson, type DeletedTicket, nextTicketId } from './board';
+import { columns, allowedStatuses, categoryLabels, type Ticket, type Status, type Board, type PendingAction, projectTickets, placeTicket, canMoveTicket, type Move, type BoardPerson, type DeletedTicket, nextTicketId, archiveReturnStatus, selectTickets } from './board';
 
 type TicketChange = { ok: boolean; updatedAt: string; status: Status; assigneeId: number | null; assigneeName?: string | null; assigneeAvatarUrl?: string | null; historyId?: string; subject?: string; adminComment?: string | null; beforeId?: number | null; trashed?: boolean; ticket?: Ticket };
 type Assignee = BoardPerson;
@@ -71,13 +71,15 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const focused = useIsFocused();
   const entities = useEntityCards();
   const lastService = useOptionalLastServiceRoute();
-  const [viewMode, setViewMode] = useState<'board' | 'list' | 'trash'>('board');
+  const [viewMode, setViewMode] = useState<'board' | 'list' | 'archive' | 'trash'>('board');
+  const [mineOnly, setMineOnly] = useState(false);
+  const [chatFromBoard, setChatFromBoard] = useState(false);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [listActive, setListActive] = useState<number | 'new' | null>(null);
   const knownListTicket = useRef<number | null>(null);
   const canSplitChat = Platform.OS === 'web' && appLayoutMode(width) === 'wide' &&
     (workspaceWidth || width) >= 960;
-  const listSplit = viewMode === 'list' && canSplitChat;
+  const chatView = viewMode === 'list' || viewMode === 'archive';
   const showTrash = useRef(false);
   const trashRead = useRef<AbortController | null>(null);
   const [trash, renderTrash] = useState<Ticket[]>([]);
@@ -129,6 +131,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const currentDragId = useRef<number | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
   const [trashHovered, setTrashHovered] = useState(false);
+  const [completeHovered, setCompleteHovered] = useState(false);
   const [dropTarget, setDropTarget] = useState<PendingAction['action'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -155,6 +158,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     queue.current = [];
     setOperations([]);
     setListActive(null);
+    setChatFromBoard(false);
     setQuick(null);
     trashRead.current?.abort();
     trashRead.current = null;
@@ -380,6 +384,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     dragging.current = id !== null;
     setDragId(id);
     setTrashHovered(false);
+    setCompleteHovered(false);
     if (id === null && dirty.current) void load();
   }
 
@@ -400,6 +405,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     } else if (assignmentTicket) setAssignmentId(null);
     else if (menu) setMenu(null);
     else if (detailsOpen) closeDetails();
+    else if (chatFromBoard && listActive !== null) closeChat();
     else {
       const openHome = () => {
         lastService?.clearLastServiceRoute();
@@ -749,7 +755,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       before: { ticket: { ...ticket, beforeId }, trashed: false },
       after: { ticket: { ...moved, beforeId: move.beforeId }, trashed: false },
     };
-    setQuick(null);
+    setQuick(move.status === 'CLOSED' || ticket.status === 'CLOSED' ? entry : null);
     setMenu(null);
     void queueOperation({ ticket, change: move, effect: { entry } });
   }
@@ -757,7 +763,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   function drop(id: number, action: Status | 'delete', beforeId: number | null = null) {
     if (!dragging.current || id !== currentDragId.current) return;
     const ticket = projected.find(item => item.id === id);
-    if (action !== 'delete') void enqueueMove(id, { status: action, beforeId });
+    if (action !== 'delete') enqueueMove(id, { status: action, beforeId });
     else if (!moving.current && ticket && !pending.current && !actions.some(row => row.ticketId === id)) {
       setDropTarget('delete');
       void mutate(ticket, action).finally(() => setDropTarget(null));
@@ -765,6 +771,10 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   }
 
   function selectView(mode: typeof viewMode) {
+    if (mode === viewMode) return;
+    setListActive(null);
+    setChatFromBoard(false);
+    knownListTicket.current = null;
     showTrash.current = mode === 'trash';
     setViewMode(mode);
     if (showTrash.current && board) void loadTrash();
@@ -775,15 +785,23 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     }
   }
 
+  function closeChat() {
+    if (chatFromBoard) selectView('board');
+    else setListActive(null);
+  }
+
   function openTicket(ticket: Ticket) {
     void continueBoard(() => {
-      if (canSplitChat) {
-        knownListTicket.current = ticket.id;
-        setListActive(ticket.id);
-        selectView('list');
-      } else {
+      if (!canSplitChat) {
         router.push({ pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' } });
+        return;
       }
+      if (viewMode === 'board') {
+        selectView('list');
+        setChatFromBoard(true);
+      }
+      knownListTicket.current = ticket.id;
+      setListActive(ticket.id);
     });
   }
 
@@ -801,7 +819,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
 
   function openNewTask() {
     void continueBoard(() => {
-      if (listSplit) setListActive('new');
+      if (viewMode === 'list' && canSplitChat) setListActive('new');
       else router.push({ pathname: '/services/feedback', params: { feedbackId: 'new', from: 'kanban' } });
     });
   }
@@ -817,16 +835,32 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
     return !busy && !moving.current && !actions.some(row => row.ticketId === ticket.id);
   }
 
-  const ticketsOnBoard = projectTickets(projected, actions.filter(action => action.requestId !== queuedUndo));
-  const selectionPresent = typeof listActive === 'number' && ticketsOnBoard.some(ticket => ticket.id === listActive);
+  const visibleTickets = projectTickets(projected, actions.filter(action => action.requestId !== queuedUndo));
+  const visibleTasks = selectTickets(visibleTickets, viewMode === 'archive', mineOnly ? viewerId : null);
+  const selectionPresent = typeof listActive === 'number' && visibleTasks.some(ticket => ticket.id === listActive);
   useEffect(() => {
     if (typeof listActive !== 'number') knownListTicket.current = null;
     else if (selectionPresent) knownListTicket.current = listActive;
-    else if (knownListTicket.current === listActive) setListActive(null);
+    else if (knownListTicket.current === listActive) {
+      setListActive(null);
+      setChatFromBoard(false);
+    }
   }, [listActive, selectionPresent]);
   const visibleTrash = projectOperations(trash, operations, true);
-  const undoable = actions.filter(action => action.action === 'delete' && action.requestId !== queuedUndo).filter(action => action.mode === "untilNextAction" || (action.remainingMs ?? 0) > 0);
+  const undoable = actions.filter(action => action.requestId !== queuedUndo &&
+    (action.mode === 'untilNextAction' || (action.remainingMs ?? 0) > 0));
   const canDropDelete = Boolean(dragged?.canDelete);
+  const canDropComplete = Boolean(dragged && dragged.status !== 'CLOSED' && canMoveTicket(dragged, 'CLOSED', viewerId));
+  const archiveStatus = selected ? archiveReturnStatus(selected, viewerId) : null;
+
+  function canReturnFromArchive(ticket: Ticket) {
+    return canOpenMenu(ticket) && archiveReturnStatus(ticket, viewerId) !== null;
+  }
+
+  function returnFromArchive(ticket: Ticket) {
+    const status = archiveReturnStatus(ticket, viewerId);
+    if (status && canOpenMenu(ticket)) enqueueMove(ticket.id, { status, beforeId: null });
+  }
 
   type MenuAction = ComponentProps<typeof HelpSheetAction> & { icon: keyof typeof Ionicons.glyphMap };
   const menuActions: MenuAction[] = [];
@@ -847,7 +881,15 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         setDetails({ id: selected.id, updatedAt: selected.updatedAt, comment: selected.adminComment ?? '' });
       },
     });
-    if (choices.length) menuActions.push({
+    if (archiveStatus) menuActions.push({
+      label: 'Вернуть из архива', icon: 'arrow-undo-outline',
+      onPress: () => returnFromArchive(selected),
+    });
+    if (selected.status !== 'CLOSED' && choices.includes('CLOSED')) menuActions.push({
+      label: 'Завершить', icon: 'checkmark-circle-outline',
+      onPress: () => enqueueMove(selected.id, { status: 'CLOSED', beforeId: null }),
+    });
+    if (selected.status !== 'CLOSED' && columns.some(column => choices.includes(column.key))) menuActions.push({
       label: 'Переместить', icon: 'swap-horizontal', trailing: 'chevron-forward',
       onPress: () => setMenu({ ...menu, page: 'move' }),
     });
@@ -870,12 +912,15 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   ) : null;
   const header = (
     <KanbanHeader
-        title={viewMode === 'board' ? 'Канбан' : viewMode === 'list' ? 'Входящие' : 'Корзина'}
+        title={{ board: 'Канбан', list: 'Входящие', archive: 'Архив', trash: 'Корзина' }[viewMode]}
         onBack={handleBack}
         actions={<>
-          <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={openNewTask} />
-          <KanbanViewSwitch colors={colors} listSelected={viewMode === 'list'}
+          {viewMode !== 'archive' && <KanbanHeaderAction icon="add" label="Новая задача" colors={colors} onPress={openNewTask} />}
+          <KanbanViewSwitch colors={colors} listSelected={viewMode === 'archive' || viewMode === 'trash' ? null : viewMode === 'list'}
             onChange={list => selectView(list ? 'list' : 'board')} />
+          <KanbanHeaderAction icon="archive-outline" label="Архив" colors={colors}
+            selected={viewMode === 'archive'} onPress={() => selectView('archive')} />
+          {viewMode !== 'trash' && <KanbanAssigneeSwitch colors={colors} mineOnly={mineOnly} onChange={setMineOnly} />}
         </>}
       />
   );
@@ -883,7 +928,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   return (
     <View onLayout={event => setWorkspaceWidth(event.nativeEvent.layout.width)}
       style={[styles.page, { backgroundColor: colors.background, paddingBottom: bottom }]}>
-      {header}
+      {(!board || !chatView) && header}
       {!board ? (
         <View style={styles.center}>
           {loadError ? <Text accessibilityRole="alert" style={{ color: colors.text }}>{loadError}</Text>
@@ -891,7 +936,7 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
         </View>
       ) : (
         <>
-          {feedback}
+          {!chatView && feedback}
           {viewMode === 'trash' ? <ScrollView contentContainerStyle={styles.chatList}>
             {trashLoading ? <ActivityIndicator color={colors.tint} /> : null}
             {!trashLoading && visibleTrash.length === 0 ? <Text style={{ color: colors.secondaryText }}>Корзина пуста</Text> : null}
@@ -901,16 +946,19 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
               {ticket.canRestore ? <Action label="Восстановить" icon="arrow-undo-outline" colors={colors} compact disabled={busy}
                 onPress={() => void mutate(ticket, 'restore')} /> : null}
             </View>)}
-          </ScrollView> : viewMode === 'list' ? <KanbanChatList
-            tickets={ticketsOnBoard} focused={focused} userId={userId} canManage={feedbackSession.canManage}
-            splitView={listSplit} active={listActive} onNew={openNewTask}
+          </ScrollView> : chatView ? <KanbanChatList
+            header={<>{header}{feedback}</>} archived={viewMode === 'archive'}
+            tickets={visibleTasks} focused={focused} userId={userId} canManage={feedbackSession.canManage}
+            splitView={canSplitChat} active={listActive}
+            onBack={chatFromBoard ? closeChat : undefined}
+            onRestore={returnFromArchive} canRestore={canReturnFromArchive}
             onCreated={id => { knownListTicket.current = null; setListActive(id); void load(); }}
             onRead={handleChatRead}
             onOpen={openTicket} canOpenMenu={canOpenMenu}
             onMenu={(ticket, anchor) => { if (canOpenMenu(ticket)) setMenu({ id: ticket.id, anchor }); }}
           /> : <BoardPinch><ScrollView horizontal {...dragScroll} onLayout={(event) => setBoardWidth(event.nativeEvent.layout.width)} style={styles.board} contentContainerStyle={styles.columns}>
             {columns.map((column, index) => {
-              const tickets = ticketsOnBoard.filter(ticket => ticket.status === column.key);
+              const tickets = visibleTasks.filter(ticket => ticket.status === column.key);
               const ribbon = columnColors[index];
               return (
                 <View key={column.key} style={[
@@ -943,15 +991,20 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
       )}
       {dragged || dropTarget || quick || undoable.length > 0 ? (
         <View style={[styles.targets, { bottom: bottom + 20 }]} pointerEvents="box-none">
+          {(dragged || dropTarget) && <View style={styles.targetRow} pointerEvents="box-none">
+            <DropColumn bare enabled={canDropDelete} onDropHover={setTrashHovered} onDropTask={id => drop(id, 'delete')}>
+              <View testID="kanban-delete-target" style={styles.target} accessibilityLabel="Удалить">
+                <KanbanTrashIcon color={colors.error} open={canDropDelete && trashHovered}
+                  disabled={Boolean(dragged && !canDropDelete)} />
+              </View>
+            </DropColumn>
+            <DropColumn bare enabled={canDropComplete} onDropHover={setCompleteHovered} onDropTask={id => drop(id, 'CLOSED')}>
+              <View testID="kanban-complete-target" style={styles.target} accessibilityLabel="Завершить">
+                <KanbanCompleteIcon color={colors.tint} hovered={completeHovered} disabled={!canDropComplete} />
+              </View>
+            </DropColumn>
+          </View>}
           <View style={styles.targetSlot} pointerEvents="box-none">
-            {dragged || ((dropTarget || quick)) || undoable.some(action => action.action === 'delete') ? (
-              <DropColumn bare enabled={canDropDelete} onDropHover={setTrashHovered} onDropTask={id => drop(id, 'delete')}>
-                <View style={styles.target} accessibilityLabel="Удалить">
-                  <KanbanTrashIcon color={colors.error} open={canDropDelete && trashHovered}
-                    disabled={Boolean(dragged && !canDropDelete)} />
-                </View>
-              </DropColumn>
-            ) : null}
             {quick ? <Pressable accessibilityRole="button"
               accessibilityLabel="Отменить" style={styles.undo} onPress={() => replayHistory('undo', quick)}>
               <Text style={[styles.undoLabel, { color: colors.tint, backgroundColor: colors.background }]}>Отменить</Text>
@@ -1098,7 +1151,8 @@ const styles = StyleSheet.create({
   targets: { position: 'absolute', alignSelf: 'center', width: 240, maxWidth: '96%', alignItems: 'center' },
   menuActions: { gap: 10 },
   target: { minWidth: 78, minHeight: 64, alignItems: 'center', justifyContent: 'center' },
-  targetSlot: { width: 108, minHeight: 108, alignItems: 'center' },
+  targetRow: { flexDirection: 'row', width: 192, minHeight: 64 },
+  targetSlot: { alignItems: 'center' },
   undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
   undoLabel: { fontWeight: '700', fontSize: 15, fontVariant: ['tabular-nums'], padding: 4, borderRadius: 4 },
   overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 12, backgroundColor: '#0008' },
