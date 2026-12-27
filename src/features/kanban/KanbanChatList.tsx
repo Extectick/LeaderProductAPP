@@ -3,6 +3,7 @@ import { useMemo, useRef } from 'react';
 import { FlatList, Platform, Text, View } from 'react-native';
 
 import { APP_LAYOUT } from '@/src/shared/layout/appLayout';
+import { APP_CONVERSATION_ROW_MIN_HEIGHT } from '@/components/ui/AppConversationListRow';
 import { AppListPanel } from '@/components/ui/AppListPanel';
 import { FeedbackChat } from '../feedback/FeedbackScreen';
 import { asHelpTicket, statusLabels } from '../feedback/feedbackApi';
@@ -48,6 +49,7 @@ export function KanbanChatList({
   }, [selected, tickets]);
   const sorted = useMemo(() => [...tickets].sort((a, b) =>
     (b.chatUpdatedAt ?? b.updatedAt).localeCompare(a.chatUpdatedAt ?? a.updatedAt) || b.id - a.id), [tickets]);
+  const initialScrollIndex = useRef(sorted.findIndex(ticket => ticket.id === selected));
   const renderList = ({ paddingTop, paddingBottom }: { paddingTop: number; paddingBottom: number }) => (
     <FlatList
       ref={scrollRef}
@@ -56,6 +58,12 @@ export function KanbanChatList({
       style={{ flex: 1, backgroundColor: colors.background }}
       data={sorted}
       extraData={selected}
+      initialScrollIndex={splitView && initialScrollIndex.current > 0 ? initialScrollIndex.current : undefined}
+      getItemLayout={splitView ? (_, index) => ({
+        index,
+        length: APP_CONVERSATION_ROW_MIN_HEIGHT,
+        offset: paddingTop + index * APP_CONVERSATION_ROW_MIN_HEIGHT,
+      }) : undefined}
       keyExtractor={ticket => String(ticket.id)}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={Platform.OS !== 'web'}
@@ -102,9 +110,11 @@ export function KanbanChatList({
         <View testID="kanban-conversation-pane" style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
           {selected !== null && userId ? (
             <HelpPhotoPortalProvider>
-              <HelpKeyboardFrame enabled={focused} style={{ flex: 1 }}>
+              <HelpKeyboardFrame enabled={focused} style={{
+                flex: 1, width: '100%', maxWidth: APP_LAYOUT.chatMaxWidth, alignSelf: 'center',
+              }}>
                 <FeedbackChat key={`${userId}:${selected}`} id={selected} userId={userId} summary={summary}
-                  kanbanSuggestion={selected === 'new'} visible={focused} entrySettled canManage={canManage}
+                  kanbanSuggestion={selected === 'new'} visible={focused} entrySettled canManage={canManage} dockComposer
                   onCreated={onCreated} onRead={onRead} />
               </HelpKeyboardFrame>
             </HelpPhotoPortalProvider>

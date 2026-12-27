@@ -3,6 +3,8 @@ import { Pressable, StyleSheet, View, type PressableProps } from 'react-native';
 import { APP_TOOLBAR_LAYOUT } from './appToolbarLayout';
 import { useAppSurfaceTheme } from './appSurfaceTokens';
 
+export const APP_CONVERSATION_ROW_MIN_HEIGHT = 76;
+
 type Props = PressableProps & {
   children: React.ReactNode;
   leading?: React.ReactNode;
@@ -58,7 +60,7 @@ export function AppConversationListRow({
 
 const styles = StyleSheet.create({
   row: {
-    minHeight: 76,
+    minHeight: APP_CONVERSATION_ROW_MIN_HEIGHT,
     paddingHorizontal: APP_TOOLBAR_LAYOUT.inset,
     paddingVertical: 12,
     gap: 12,
