@@ -21,7 +21,7 @@ import { useAppSceneUnderlayMotion } from '@/components/Navigation/AppSceneTrans
 import { HelpChatEntry, type HelpChatEntryHandle } from '../help/components/HelpChatEntry';
 import { HelpEmptyConversation } from '../help/components/HelpEmptyConversation';
 import { OrderDocumentSegmentedTrack } from '../clientOrders/components/OrderDocumentSegmentedTrack';
-import { HelpIcon, HelpPrimaryButton } from '../help/components/HelpPrimitives';
+import { HelpDock, HelpIcon, HelpPrimaryButton } from '../help/components/HelpPrimitives';
 import { HelpTimeline } from '../help/components/HelpTimeline';
 import { FeedbackListRow } from './FeedbackListRow';
 import { publishHelpActivity } from '../help/helpActivity';
@@ -88,8 +88,8 @@ function Action({ label, onPress, selected, disabled }: {
 
 const feedbackDetailCheckedAt = new WeakMap<Detail, number>();
 
-export function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, visible, entrySettled, canManage, onBack, onCreated, onRead }: {
-  userId: number; id: number | 'new'; kanbanSuggestion?: boolean; summary?: Ticket; visible: boolean; entrySettled: boolean; canManage: boolean; onBack?: () => void; onCreated: (id: number) => void; onRead: (id: number) => void;
+export function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, visible, entrySettled, canManage, dockComposer = false, onBack, onCreated, onRead }: {
+  userId: number; id: number | 'new'; kanbanSuggestion?: boolean; summary?: Ticket; visible: boolean; entrySettled: boolean; canManage: boolean; dockComposer?: boolean; onBack?: () => void; onCreated: (id: number) => void; onRead: (id: number) => void;
 }) {
   const api = useMemo(() => feedbackApi(userId), [userId]);
   const chat = kanbanSuggestion ? 'kanban-new' : String(id);
@@ -470,6 +470,15 @@ export function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, vi
         onReaction={noop} onQuote={noop} onImage={(images, index) => setGallery({ images, index })}
         onFile={noop} onCloseTicket={noop} onRequestIt={noop} onError={setError} />, [api.resolve, userId]);
 
+  const composerInput = canSend && (!pending || needsFiles) ? (
+    <HelpComposer disabled={busy || (kanbanSuggestion && !ready)}
+      disableVoice={(id === 'new' && !draft.category) || Boolean(pending && !needsVoice)} mode="message" rating={0} onRating={noop} onCancelMode={noop} onCancelQuote={noop} voiceDraftKey={`feedback:${userId}:${chat}`}
+      onResize={noop} value={pending ? '' : draft.text} onChange={text => { if (!pending) recordDraft({ text }); }}
+      files={visibleFiles} onFiles={selectFiles} onSend={send} busy={busy} screenActive={focused}
+      inputHint={needsVoice ? 'Запишите голосовое заново' : needsFiles ? 'Прикрепите скриншоты заново' : 'Сообщение'}
+      sendBlocked={(id === 'new' && !draft.category) || (needsFiles && !needsVoice && !visibleFiles.length)} error={setError} />
+  ) : null;
+
   return <FeedbackPlayback userId={userId} ticketId={focused && id !== 'new' ? id : null} onError={setError}>
     <HelpChatHeader onBack={onBack} number={id === 'new' ? undefined : id}
       title={ticket?.subject || (id === 'new' ? 'Новое обращение' : 'Обращение')}
@@ -510,12 +519,7 @@ export function FeedbackChat({ userId, id, kanbanSuggestion = false, summary, vi
     {id === 'new' && !kanbanSuggestion && <FeedbackSegments<Category> labels={categoryLabels} value={draft.category}
       disabled={busy || Boolean(pending)} onSelect={category => recordDraft({ category })} />}
     {canSend && pending && !needsFiles ? <Action label={busy ? 'Отправляется…' : 'Повторить отправку'} disabled={busy} onPress={() => void send()} /> : null}
-    {canSend && (!pending || needsFiles) && <HelpComposer disabled={busy || (kanbanSuggestion && !ready)}
-      disableVoice={(id === 'new' && !draft.category) || Boolean(pending && !needsVoice)} mode="message" rating={0} onRating={noop} onCancelMode={noop} onCancelQuote={noop} voiceDraftKey={`feedback:${userId}:${chat}`}
-      onResize={noop} value={pending ? '' : draft.text} onChange={text => { if (!pending) recordDraft({ text }); }}
-      files={visibleFiles} onFiles={selectFiles} onSend={send} busy={busy} screenActive={focused}
-      inputHint={needsVoice ? 'Запишите голосовое заново' : needsFiles ? 'Прикрепите скриншоты заново' : 'Сообщение'}
-      sendBlocked={(id === 'new' && !draft.category) || (needsFiles && !needsVoice && !visibleFiles.length)} error={setError} />}
+    {dockComposer && composerInput ? <HelpDock>{composerInput}</HelpDock> : composerInput}
     {focused && gallery && <HelpGallery attachments={gallery.images} initialIndex={gallery.index} resolve={api.resolve}
       onClose={() => setGallery(undefined)} onError={setError} />}
     {focused && ticket && menu && <FeedbackTicketMenu ticket={ticket} anchor={menu} busy={busy} userId={userId}

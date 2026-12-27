@@ -75,8 +75,9 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [listActive, setListActive] = useState<number | 'new' | null>(null);
   const knownListTicket = useRef<number | null>(null);
-  const listSplit = viewMode === 'list' && Platform.OS === 'web' && appLayoutMode(width) === 'wide' &&
+  const canSplitChat = Platform.OS === 'web' && appLayoutMode(width) === 'wide' &&
     (workspaceWidth || width) >= 960;
+  const listSplit = viewMode === 'list' && canSplitChat;
   const showTrash = useRef(false);
   const trashRead = useRef<AbortController | null>(null);
   const [trash, renderTrash] = useState<Ticket[]>([]);
@@ -776,11 +777,13 @@ function KanbanBoard({ viewer }: { viewer: BoardPerson }) {
 
   function openTicket(ticket: Ticket) {
     void continueBoard(() => {
-      if (listSplit) {
+      if (canSplitChat) {
         knownListTicket.current = ticket.id;
         setListActive(ticket.id);
+        selectView('list');
+      } else {
+        router.push({ pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' } });
       }
-      else router.push({ pathname: '/services/feedback', params: { feedbackId: String(ticket.id), from: 'kanban' } });
     });
   }
 
